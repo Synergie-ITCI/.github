@@ -4674,7 +4674,7 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
 FIELDZILLA_IOS_RELEASE_WORKFLOW_PATH = ".github/workflows/fieldzilla-ios-testflight.yml"
 FIELDZILLA_IOS_RELEASE_SCRIPT_PATH = "apps/mobile/scripts/ios-testflight-release.sh"
 FIELDZILLA_IOS_RELEASE_WORKFLOW_SHA256 = "0650f421b6d154e380de8823aa120ffae9019e7ee0d16aa1bd8dfd4ee6dbebe4"
-FIELDZILLA_IOS_RELEASE_SCRIPT_SHA256 = "0fbb22fcebe56e24b65415d8853cf275cd6f201260ded325bd5015865460839d"
+FIELDZILLA_IOS_RELEASE_SCRIPT_SHA256 = "e2ed9899d3b0ae3c35ac8f90a9e75bea9ccd52f110cbe54bd5b25b1b7b1fe660"
 
 
 def fieldzilla_ios_release_details(ctx: PRContext, path: str, text: str) -> bool:
