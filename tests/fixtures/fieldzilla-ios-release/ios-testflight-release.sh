@@ -70,7 +70,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_path/Info.plis
 app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Info.plist")
 [[ "$app_version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]
 codesign --verify --deep --strict "$app_path"
-codesign -d --entitlements "$signing_dir/archive-entitlements.plist" "$app_path" 2>/dev/null
+codesign -d --entitlements - --xml "$app_path" > "$signing_dir/archive-entitlements.plist" 2>/dev/null
+plutil -lint "$signing_dir/archive-entitlements.plist" >/dev/null
 archive_app_id=$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' "$signing_dir/archive-entitlements.plist")
 archive_team_id=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$signing_dir/archive-entitlements.plist")
 test "$archive_app_id" = "$APPLE_TEAM_ID.$IOS_BUNDLE_ID"
