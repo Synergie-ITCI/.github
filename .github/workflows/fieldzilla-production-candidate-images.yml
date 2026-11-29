@@ -42,7 +42,7 @@ jobs:
   build:
     name: Build and verify unpublished PR 893 OCI candidates
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
@@ -145,7 +145,7 @@ jobs:
   prepare-publication:
     name: Prepare exact candidate digest approval manifest
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare-publication'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       actions: read
@@ -184,7 +184,7 @@ jobs:
   publish:
     name: Promote only approved immutable OCI candidates
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 55
     environment: synergie-app-production
     permissions:
@@ -257,11 +257,10 @@ jobs:
             --artifact-id "${{ inputs.prepared-artifact-id }}" --artifact-run-id "${{ inputs.prepared-run-id }}" \
             --approval-comment-id "${{ inputs.approval-comment-id }}" \
             --output "${RUNNER_TEMP}/fieldzilla-approved-candidates"
-      - name: Install signed distribution OCI copier before AWS
+      - name: Verify runner-provided OCI copier before AWS
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends skopeo
+          command -v skopeo
           skopeo --version
       - name: Assume only the separately approved image publisher role
         uses: aws-actions/configure-aws-credentials@v4
