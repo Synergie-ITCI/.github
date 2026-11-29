@@ -2725,6 +2725,23 @@
       "expires_after": "2026-11-29T03:20:20Z",
       "authorization_id": "50686209-de09-4fdb-9fa6-a802faf526ed",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 893,
+      "expected_head_sha": "2ca496646c82ea82a3d3b60de9e8ed4e225e4316",
+      "expected_base_sha": "29124c8a6b7b039c493ce74fb13e5158c84779ca",
+      "head_ref": "feat/sync-bootstrap-performance",
+      "base_ref": "main",
+      "allowed_effective_additions": 1729,
+      "allowed_changed_files": 32,
+      "purpose": "Exact reviewed PR #893 low-bandwidth synchronisation release, merged as 08b9c6b49715362fa2f9148cd965cd37d13141eb. Permit image and release metadata preparation only for the exact PR head and base; the separately approved execution manifest must bind that merged caller SHA. No QA relaxation, migration, image publication, ECS action or mobile release is authorised by this record.",
+      "issued_at": "2026-11-29T06:45:18Z",
+      "expires_after": "2026-11-29T18:45:18Z",
+      "authorization_id": "2ac1cdac-6cf6-46d3-94a7-fc9301496682",
+      "relaxations": []
     }
   ]
 }
