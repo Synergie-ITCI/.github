@@ -570,26 +570,28 @@ class Executor:
         """Check aggregate outbox counts before changing any live service."""
         if not self.has_worker or self.manifest.get("promotion_pr") != 893:
             raise ExecutionError("Pre-stop queue proof is limited to PR #893 production")
-        prior = self.manifest["prior_tasks"]["api"]
+        prior = self.manifest["prior_tasks"]["worker"]
         reply = self.aws("ecs", "describe-task-definition", {"taskDefinition": prior})
         definition = reply.get("taskDefinition", {})
         containers = definition.get("containerDefinitions", [])
         if definition.get("taskDefinitionArn") != prior or len(containers) != 1:
-            raise ExecutionError("Prior API task definition differs")
+            raise ExecutionError("Prior Worker task definition differs")
         container = containers[0]
         image = container.get("image", "")
         logs = container.get("logConfiguration", {})
         options = logs.get("options", {})
         prefix = options.get("awslogs-stream-prefix", "")
-        if (container.get("name") != "api"
+        if (container.get("name") != "worker"
                 or not re.fullmatch(re.escape(REGISTRY + "/api@") + r"sha256:[0-9a-f]{64}", image)
+                or image.split("@", 1)[1] != self.manifest["worker_digest"]
+                or container.get("portMappings") != []
                 or logs.get("logDriver") != "awslogs"
-                or options.get("awslogs-group") != "/synergie/fieldzilla/production/api"
+                or options.get("awslogs-group") != "/synergie/fieldzilla/production/worker"
                 or options.get("awslogs-region") != REGION
                 or not re.fullmatch(r"[0-9a-f]{40}", prefix)):
-            raise ExecutionError("Prior API image or log identity differs")
+            raise ExecutionError("Prior Worker image, port or log identity differs")
         self.attest_queue(
-            "pre-stop", task_definition=prior, expected_digest=image.split("@", 1)[1],
+            "pre-stop", task_definition=prior, expected_digest=self.manifest["worker_digest"],
             log_prefix=prefix,
         )
         # The one-off task must leave the cluster before the three-writer fence
@@ -612,14 +614,15 @@ class Executor:
     ):
         if not self.has_worker or phase not in {"pre-stop", "before", "after"}:
             raise ExecutionError("Unknown queue attestation phase")
+        kind = "worker" if phase == "pre-stop" else "api"
         row = self.task(
-            "api", command=["python", "-c", QUEUE_ATTESTATION], phase="queue-" + phase,
+            kind, command=["python", "-c", QUEUE_ATTESTATION], phase="queue-" + phase,
             task_definition=task_definition, expected_digest=expected_digest,
         )
         task_id = row["taskArn"].rsplit("/", 1)[-1]
         request = {
-            "logGroupName": "/synergie/fieldzilla/production/api",
-            "logStreamName": (log_prefix or self.plan["source_sha"]) + "/api/" + task_id,
+            "logGroupName": "/synergie/fieldzilla/production/" + kind,
+            "logStreamName": (log_prefix or self.plan["source_sha"]) + "/" + kind + "/" + task_id,
             "startFromHead": True,
         }
         observed = []
