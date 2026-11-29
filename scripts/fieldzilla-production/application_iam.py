@@ -113,7 +113,9 @@ def deployment_policy(manifest: dict) -> dict:
         allow("ReadPriorWorkerDefinition", ["ecs:DescribeTaskDefinition"], ["*"])
     run_families = [definitions[2]]
     if scope == "production":
-        run_families.append(definitions[0])  # read-only queue attestor, exact API image
+        run_families.append(definitions[0])  # post-stop queue attestor, exact API image
+        if manifest.get("promotion_pr") == 893:
+            run_families.append(worker_family)  # pre-stop probe, prior Worker definition
     allow("RunOnlyAttestationAndMigrationFamilies", ["ecs:RunTask"], run_families, condition)
     roles = {row["executionRoleArn"] for row in plan["task_definitions"]}
     roles.add(plan["task_definitions"][0]["taskRoleArn"])
@@ -143,15 +145,18 @@ def deployment_policy(manifest: dict) -> dict:
         ],
     )
     log_kinds = ["migration", "api"] if scope == "production" else ["migration"]
-    allow(
-        "ReadOnlyCandidateAttestations",
-        ["logs:GetLogEvents"],
-        [
-            f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/synergie/fieldzilla/{scope}/{kind}:"
-            f"log-stream:{plan['source_sha']}/{kind}/*"
-            for kind in log_kinds
-        ],
-    )
+    log_streams = [
+        f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/synergie/fieldzilla/{scope}/{kind}:"
+        f"log-stream:{plan['source_sha']}/{kind}/*"
+        for kind in log_kinds
+    ]
+    if scope == "production" and manifest.get("promotion_pr") == 893:
+        # PR893's prior Worker:4 log prefix was verified against its live definition.
+        log_streams.append(
+            f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/synergie/fieldzilla/production/worker:"
+            "log-stream:bfd3315a3847e3723940ec8548852d4e9c4c43fa/worker/*"
+        )
+    allow("ReadOnlyCandidateAttestations", ["logs:GetLogEvents"], log_streams)
     if scope == "production":
         snapshot = manifest.get("snapshot_id", "")
         if not re.fullmatch(r"fieldzilla-production-[a-z0-9-]+", snapshot):
