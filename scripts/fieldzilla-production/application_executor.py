@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from application_plan import REGISTRY, ACCOUNT, REGION, render
+from issued_windows import PR893_MERGE, SQL_FREE_PR893_BASE, SQL_FREE_PR893_SOURCE
 
 
 class ExecutionError(RuntimeError):
@@ -28,6 +29,16 @@ class ExecutionError(RuntimeError):
 
 class RuntimeNotReady(ExecutionError):
     """Expected bounded startup delay, never an identity mismatch."""
+
+
+def registry_source_tag(manifest: dict[str, Any]) -> str:
+    """PR #893's reviewed head has the same tree as its published merge image."""
+    source = manifest["application"]["source_sha"]
+    if manifest.get("scope") == "production" and manifest.get("promotion_pr") == 893:
+        if source != SQL_FREE_PR893_SOURCE or manifest.get("base_sha") != SQL_FREE_PR893_BASE:
+            raise ExecutionError("PR #893 reviewed source/base differs")
+        return PR893_MERGE
+    return source
 
 
 class Aws:
@@ -285,7 +296,7 @@ class Executor:
                 "describe-images",
                 {
                     "repositoryName": "synergie/fieldzilla/production/" + kind,
-                    "imageIds": [{"imageTag": self.plan["source_sha"]}],
+                    "imageIds": [{"imageTag": registry_source_tag(self.manifest)}],
                 },
             )
             rows = reply.get("imageDetails", [])

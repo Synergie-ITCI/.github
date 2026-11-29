@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
-from application_executor import Aws, ExecutionError, Executor
+from application_executor import Aws, ExecutionError, Executor, registry_source_tag
+from issued_windows import PR893_MERGE, SQL_FREE_PR893_BASE, SQL_FREE_PR893_SOURCE
 from application_plan import render
 
 spec = importlib.util.spec_from_file_location(
@@ -108,6 +109,26 @@ class Cloud:
 
 
 class ExecutorTests(unittest.TestCase):
+    def test_pr893_registry_tag_is_exact_reviewed_merge_only(self):
+        manifest = {
+            "scope": "production", "promotion_pr": 893,
+            "base_sha": SQL_FREE_PR893_BASE,
+            "application": {"source_sha": SQL_FREE_PR893_SOURCE},
+        }
+        self.assertEqual(registry_source_tag(manifest), PR893_MERGE)
+        for key, value in (("base_sha", "0" * 40), ("promotion_pr", 892)):
+            changed = copy.deepcopy(manifest)
+            changed[key] = value
+            if key == "promotion_pr":
+                self.assertEqual(registry_source_tag(changed), SQL_FREE_PR893_SOURCE)
+            else:
+                with self.assertRaises(ExecutionError):
+                    registry_source_tag(changed)
+        changed = copy.deepcopy(manifest)
+        changed["application"]["source_sha"] = "0" * 40
+        with self.assertRaises(ExecutionError):
+            registry_source_tag(changed)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
