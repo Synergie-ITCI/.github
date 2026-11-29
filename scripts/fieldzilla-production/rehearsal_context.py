@@ -51,6 +51,21 @@ def verify_image_context(*, manifest, environment, api, central_checkout_sha):
     )
 
 
+def verify_candidate_image_context(*, manifest, environment, api, central_checkout_sha):
+    """Allow only a read-only, main-called build of reviewed image candidates."""
+    if manifest.get("operation") != "prepare":
+        raise ValueError("Candidate images require an exact preparation request")
+    return _verify_context(
+        manifest=manifest,
+        environment=environment,
+        api=api,
+        central_checkout_sha=central_checkout_sha,
+        scope="production-images",
+        workflow="fieldzilla-production-candidate-images.yml",
+        allow_merged=True,
+    )
+
+
 def verify_production_context(*, manifest, environment, api, central_checkout_sha):
     """Require a merged Gate C candidate at the current protected main caller."""
     if manifest.get("scope") != "production" or manifest.get("operation") != "rollout":

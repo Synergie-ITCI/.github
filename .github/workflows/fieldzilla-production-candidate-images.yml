@@ -1,0 +1,289 @@
+name: FieldZilla exact reviewed candidate images
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      workflow-tag:
+        type: string
+        required: true
+      central-sha:
+        type: string
+        required: true
+      caller-sha:
+        type: string
+        required: true
+      execution-manifest:
+        type: string
+        required: true
+      manifest-sha256:
+        type: string
+        required: true
+      prepared-artifact-id:
+        type: string
+        required: false
+      prepared-run-id:
+        type: string
+        required: false
+      approval-comment-id:
+        type: string
+        required: false
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  id-token: write
+  pull-requests: read
+
+jobs:
+  build:
+    name: Build and verify unpublished PR 893 OCI candidates
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/${{ inputs.workflow-tag }}
+      EXPECTED_CALLER: ${{ inputs.caller-sha }}
+      EXPECTED_CENTRAL: ${{ inputs.central-sha }}
+      EXPECTED_TAG: ${{ inputs.workflow-tag }}
+    steps:
+      - name: Verify protected caller and immutable build identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          def central(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/Synergie-ITCI/.github/git/' + path,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          tagged = central('ref/tags/' + os.environ['EXPECTED_TAG']).get('object', {})
+          if tagged.get('type') != 'tag' or not re.fullmatch(r'[0-9a-f]{40}', tagged.get('sha', '')):
+              raise SystemExit('Immutable candidate workflow tag object unavailable')
+          release = central('tags/' + tagged['sha'])
+          if release.get('object', {}).get('sha') != os.environ['EXPECTED_CENTRAL']:
+              raise SystemExit('Candidate workflow central release differs')
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': 'fieldzilla-production-image-build'})
+          request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          expected = {
+              'aud': 'fieldzilla-production-image-build',
+              'repository_id': '1315697868',
+              'repository_owner_id': '209829096',
+              'ref': 'refs/heads/main',
+              'sha': os.environ['EXPECTED_CALLER'],
+              'job_workflow_ref': os.environ['CENTRAL_WORKFLOW_REF'],
+              'job_workflow_sha': tagged['sha'],
+          }
+          wrong = [key for key, value in expected.items() if str(claims.get(key)) != value]
+          if wrong or claims.get('environment') is not None:
+              raise SystemExit('Candidate build identity mismatch; no production environment or AWS access permitted')
+          print('Protected caller and immutable credential-free builder verified')
+          PY
+      - name: Initialize isolated credential-free Docker config
+        run: |
+          set -euo pipefail
+          config="${RUNNER_TEMP}/fieldzilla-candidate-docker-config"
+          mkdir -m 700 "${config}"
+          printf 'DOCKER_CONFIG=%s\n' "${config}" >> "${GITHUB_ENV}"
+      - name: Checkout immutable central candidate builder
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify central release and exact PR 893 merge checkout
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${EXPECTED_CENTRAL}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${EXPECTED_TAG}" --commit "${EXPECTED_CENTRAL}"
+      - name: Checkout only approved application merge
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/programme-management-platform
+          ref: 08b9c6b49715362fa2f9148cd965cd37d13141eb
+          path: .candidate
+          persist-credentials: false
+      - name: Enable ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Set up isolated Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build exact unpublished OCI archives and verify provenance
+        run: |
+          set -euo pipefail
+          python3 .central-framework/scripts/fieldzilla-production/candidate_images.py \
+            --central-sha "${EXPECTED_CENTRAL}" \
+            --manifest-sha256 "${{ inputs.manifest-sha256 }}" \
+            --candidate .candidate --output "${RUNNER_TEMP}/fieldzilla-candidate-images"
+      - name: Preserve exact private OCI candidates and review manifest
+        id: archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-pr893-candidate-images-08b9c6b49715362fa2f9148cd965cd37d13141eb
+          path: |
+            ${{ runner.temp }}/fieldzilla-candidate-images/api.oci.tar
+            ${{ runner.temp }}/fieldzilla-candidate-images/admin-web.oci.tar
+            ${{ runner.temp }}/fieldzilla-candidate-images/images.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  prepare-publication:
+    name: Prepare exact candidate digest approval manifest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare-publication'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/${{ inputs.workflow-tag }}
+    steps:
+      - name: Checkout immutable candidate verifier
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify exact release and candidate artifact without AWS
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${{ inputs.central-sha }}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${{ inputs.workflow-tag }}" --commit "${{ inputs.central-sha }}"
+          python3 .central-framework/scripts/fieldzilla-production/candidate_publication.py prepare \
+            --central-sha "${{ inputs.central-sha }}" \
+            --manifest-sha256 "${{ inputs.manifest-sha256 }}" \
+            --output "${RUNNER_TEMP}/execution-manifest.json"
+      - name: Preserve only exact reviewed publication metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-application-execution-manifest
+          path: ${{ runner.temp }}/execution-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Promote only approved immutable OCI candidates
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: synergie-app-production
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      deployments: write
+      id-token: write
+      issues: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/${{ inputs.workflow-tag }}
+      EXPECTED_CALLER: ${{ inputs.caller-sha }}
+      EXPECTED_CENTRAL: ${{ inputs.central-sha }}
+      EXPECTED_TAG: ${{ inputs.workflow-tag }}
+    steps:
+      - name: Verify exact protected production publisher identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          def central(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/Synergie-ITCI/.github/git/' + path,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          tagged = central('ref/tags/' + os.environ['EXPECTED_TAG']).get('object', {})
+          if tagged.get('type') != 'tag' or not re.fullmatch(r'[0-9a-f]{40}', tagged.get('sha', '')):
+              raise SystemExit('Immutable image publisher tag object unavailable')
+          release = central('tags/' + tagged['sha'])
+          if release.get('object', {}).get('sha') != os.environ['EXPECTED_CENTRAL']:
+              raise SystemExit('Image publisher release differs')
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': 'sts.amazonaws.com'})
+          request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          expected = {
+              'aud': 'sts.amazonaws.com', 'repository_id': '1315697868',
+              'repository_owner_id': '209829096', 'ref': 'refs/heads/main',
+              'sha': os.environ['EXPECTED_CALLER'], 'environment': 'synergie-app-production',
+              'sub': 'repo:Synergie-ITCI@209829096/programme-management-platform@1315697868:environment:synergie-app-production',
+              'job_workflow_ref': os.environ['CENTRAL_WORKFLOW_REF'],
+              'job_workflow_sha': tagged['sha'],
+          }
+          if [key for key, value in expected.items() if str(claims.get(key)) != value]:
+              raise SystemExit('Production publisher identity mismatch; no AWS role may be assumed')
+          print('Exact protected image publisher identity verified')
+          PY
+      - name: Checkout immutable candidate publisher
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify release and load approved OCI bytes before AWS
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${EXPECTED_CENTRAL}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${EXPECTED_TAG}" --commit "${EXPECTED_CENTRAL}"
+          python3 .central-framework/scripts/fieldzilla-production/candidate_publication.py validate \
+            --central-sha "${EXPECTED_CENTRAL}" --manifest-sha256 "${{ inputs.manifest-sha256 }}" \
+            --artifact-id "${{ inputs.prepared-artifact-id }}" --artifact-run-id "${{ inputs.prepared-run-id }}" \
+            --approval-comment-id "${{ inputs.approval-comment-id }}" \
+            --output "${RUNNER_TEMP}/fieldzilla-approved-candidates"
+      - name: Install signed distribution OCI copier before AWS
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --version
+      - name: Assume only the separately approved image publisher role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::918870682888:role/SynergieFieldzillaProductionImagePublisher
+          aws-region: ap-south-1
+          role-duration-seconds: 3600
+      - name: Promote exact approved OCI bytes and verify ECR digests
+        env:
+          AWS_REGION: ap-south-1
+        run: |
+          set -euo pipefail
+          python3 .central-framework/scripts/fieldzilla-production/candidate_publication.py publish \
+            --central-sha "${EXPECTED_CENTRAL}" --manifest-sha256 "${{ inputs.manifest-sha256 }}" \
+            --artifact-id "${{ inputs.prepared-artifact-id }}" --artifact-run-id "${{ inputs.prepared-run-id }}" \
+            --approval-comment-id "${{ inputs.approval-comment-id }}" \
+            --output "${RUNNER_TEMP}/fieldzilla-approved-candidates"
+      - name: Preserve acknowledgement or partial outcome metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-candidate-publication-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/fieldzilla-approved-candidates/registry-receipt.json
+          retention-days: 1
+          if-no-files-found: warn
