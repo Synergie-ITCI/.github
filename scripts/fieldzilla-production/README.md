@@ -85,7 +85,8 @@ The production rollout manifest binds the prior API, Admin and Worker task
 revisions and the Worker's executing image digest. Before consuming its one-use
 approval, the executor verifies that these are the only three running tasks on
 the approved host, with no pending cluster task. After approval it registers
-a PR #893 one-off task from the prior immutable API definition to read only
+a PR #893 one-off task from the prior immutable no-port Worker definition
+to read only
 tenant-scoped aggregate outbox counts. Nonempty due or processing work aborts
 before any service changes, and the probe must leave the cluster. The executor
 then registers candidate definitions, stops API and Admin, and waits for their

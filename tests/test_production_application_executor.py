@@ -303,19 +303,21 @@ class LiveWorkerCloud(Cloud):
         self.queue_due = 0
         self.after_processing = 0
         self.queue_tasks = {}
+        self.probe_ports = []
 
     def __call__(self, service, action, request):
-        if action == "describe-task-definition" and request["taskDefinition"] == self.manifest["prior_tasks"]["api"]:
+        if action == "describe-task-definition" and request["taskDefinition"] == self.manifest["prior_tasks"]["worker"]:
             self.calls.append((service, action, copy.deepcopy(request)))
             return {"taskDefinition": {
                 "taskDefinitionArn": request["taskDefinition"],
                 "containerDefinitions": [{
-                    "name": "api",
-                    "image": "918870682888.dkr.ecr.ap-south-1.amazonaws.com/synergie/fieldzilla/production/api@sha256:" + "9" * 64,
+                    "name": "worker",
+                    "image": "918870682888.dkr.ecr.ap-south-1.amazonaws.com/synergie/fieldzilla/production/api@" + self.manifest["worker_digest"],
+                    "portMappings": self.probe_ports,
                     "logConfiguration": {"logDriver": "awslogs", "options": {
-                        "awslogs-group": "/synergie/fieldzilla/production/api",
+                        "awslogs-group": "/synergie/fieldzilla/production/worker",
                         "awslogs-region": "ap-south-1",
-                        "awslogs-stream-prefix": "d" * 40,
+                        "awslogs-stream-prefix": "b" * 40,
                     }},
                 }],
             }}
@@ -343,7 +345,7 @@ class LiveWorkerCloud(Cloud):
             self.calls.append((service, action, copy.deepcopy(request)))
             suffix = "d" if request["clientToken"].endswith("pre-stop") else ("e" if request["clientToken"].endswith("before") else "f")
             arn = "arn:aws:ecs:ap-south-1:918870682888:task/fieldzilla-production/" + suffix * 32
-            digest = ("sha256:" + "9" * 64) if suffix == "d" else self.manifest["application"]["api_digest"]
+            digest = self.manifest["worker_digest"] if suffix == "d" else self.manifest["application"]["api_digest"]
             self.queue_tasks[arn] = {"taskArn": arn, "taskDefinitionArn": request["taskDefinition"],
                                      "lastStatus": "STOPPED", "containers": [{"exitCode": 0, "imageDigest": digest}]}
             return {"tasks": [{"taskArn": arn}]}
@@ -398,9 +400,20 @@ class LiveWriterFenceTests(unittest.TestCase):
         self.assertEqual(self.cloud.registers, 0)
         self.assertFalse(any(action == "update-service" for _, action, _ in self.cloud.calls))
         probe = next(request for _, action, request in self.cloud.calls if action == "run-task")
-        self.assertEqual(probe["taskDefinition"], self.manifest["prior_tasks"]["api"])
+        self.assertEqual(probe["taskDefinition"], self.manifest["prior_tasks"]["worker"])
+        self.assertEqual(probe["overrides"]["containerOverrides"][0]["name"], "worker")
         logs = next(request for _, action, request in self.cloud.calls if action == "get-log-events")
-        self.assertTrue(logs["logStreamName"].startswith("d" * 40 + "/api/"))
+        self.assertTrue(logs["logStreamName"].startswith("b" * 40 + "/worker/"))
+
+    def test_pre_stop_rejects_fixed_port_before_launch(self):
+        self.manifest["promotion_pr"] = 893
+        self.cloud = LiveWorkerCloud(self.manifest)
+        self.cloud.probe_ports = [{"containerPort": 8000, "hostPort": 8000}]
+        engine = self.engine()
+        with self.assertRaisesRegex(ExecutionError, "Prior Worker image, port or log identity differs"):
+            engine.attest_queue_pre_stop()
+        self.assertFalse(any(action in {"run-task", "update-service", "register-task-definition"}
+                             for _, action, _ in self.cloud.calls))
 
     def test_pre_stop_queue_proof_accepts_empty_queue(self):
         self.manifest["promotion_pr"] = 893
