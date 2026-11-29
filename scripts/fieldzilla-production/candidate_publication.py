@@ -40,6 +40,7 @@ ARTIFACT_NAME = "fieldzilla-pr893-candidate-images-" + MERGE
 TREE = "32cd5ad4563b5105fd3ce9d089810eeced1c88d2"
 BUILDER_TAG = "pr-qa-v1-rc450"
 BUILDER_SHA = "c5aa7dddd77802b739596d678a92e96279bb9917"
+BUILDER_CALLER = "c31310eee291bc7f15aca3f12ed484d684c7d2f7"
 FIELDS = {"artifact_id", "run_id", "archive_sha256", "images"}
 
 
@@ -211,6 +212,7 @@ def verify_builder(metadata, manifest):
     if (
         metadata.get("central_tag") != BUILDER_TAG
         or metadata.get("central_sha") != BUILDER_SHA
+        or metadata.get("caller_sha") != BUILDER_CALLER
         or metadata.get("qa_evidence") != manifest["qa_evidence"]
         or metadata.get("recipes") != manifest["recipes"]
     ):
@@ -264,7 +266,7 @@ def prepare(raw, manifest, environment, central_sha, output: Path):
     candidate = validate_manifest(manifest)
     verify_release(manifest, environment, central_sha)
     metadata = extract_candidate(
-        candidate, output.parent / "checked-candidate", manifest["caller_sha"]
+        candidate, output.parent / "checked-candidate", BUILDER_CALLER
     )
     verify_builder(metadata, manifest)
     with output.open("xb") as handle:
@@ -297,7 +299,7 @@ def validate_approved(
     receipt = approved_receipt(raw, manifest, environment, comment_id)
     receipt.verify()
     metadata = extract_candidate(
-        candidate, output / "checked-candidate", manifest["caller_sha"]
+        candidate, output / "checked-candidate", BUILDER_CALLER
     )
     verify_builder(metadata, manifest)
     with (output / "validated.json").open("x") as handle:

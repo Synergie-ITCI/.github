@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 from candidate_images import BASE, HEAD, QA_RELEASE, QA_SHA
 from candidate_publication import (
+    BUILDER_CALLER,
     BUILDER_SHA,
     BUILDER_TAG,
     artifact_metadata,
@@ -152,6 +153,7 @@ class CandidatePublicationTests(unittest.TestCase):
         metadata = {
             "central_tag": BUILDER_TAG,
             "central_sha": BUILDER_SHA,
+            "caller_sha": BUILDER_CALLER,
             "qa_evidence": self.manifest["qa_evidence"],
             "recipes": self.manifest["recipes"],
         }
