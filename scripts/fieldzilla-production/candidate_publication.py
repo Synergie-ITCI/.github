@@ -38,6 +38,8 @@ from rehearsal_context import verify_candidate_image_context
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
 ARTIFACT_NAME = "fieldzilla-pr893-candidate-images-" + MERGE
 TREE = "32cd5ad4563b5105fd3ce9d089810eeced1c88d2"
+BUILDER_TAG = "pr-qa-v1-rc450"
+BUILDER_SHA = "c5aa7dddd77802b739596d678a92e96279bb9917"
 FIELDS = {"artifact_id", "run_id", "archive_sha256", "images"}
 
 
@@ -204,6 +206,58 @@ def extract_candidate(candidate, destination: Path, caller_sha: str):
     return metadata
 
 
+def verify_builder(metadata, manifest):
+    """A later publisher release must retain the exact original build identity."""
+    if (
+        metadata.get("central_tag") != BUILDER_TAG
+        or metadata.get("central_sha") != BUILDER_SHA
+        or metadata.get("qa_evidence") != manifest["qa_evidence"]
+        or metadata.get("recipes") != manifest["recipes"]
+    ):
+        raise ValueError("Candidate build provenance differs from approved request")
+
+
+def ecr_image_digest(kind):
+    """Read exact tag identity using the publisher's existing read permission."""
+    reply = json.loads(
+        command(
+            [
+                "aws", "ecr", "batch-get-image", "--region", REGION,
+                "--repository-name", "synergie/fieldzilla/production/" + kind,
+                "--image-ids", "imageTag=" + MERGE, "--output", "json",
+            ]
+        )
+    )
+    images, failures = reply.get("images"), reply.get("failures")
+    if (
+        images == []
+        and len(failures or []) == 1
+        and failures[0].get("failureCode") == "ImageNotFound"
+    ):
+        return None
+    if failures or not isinstance(images, list) or len(images) != 1:
+        raise ValueError("ECR image tag readback is ambiguous")
+    image_id = images[0].get("imageId", {})
+    digest = image_id.get("imageDigest")
+    if image_id.get("imageTag") != MERGE or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest)):
+        raise ValueError("ECR image tag identity differs")
+    return digest
+
+
+def verify_existing_images(manifest, candidate):
+    existing = {}
+    for kind in KINDS:
+        expected = manifest["existing_images"][kind]
+        approved = candidate["images"][kind]["image_digest"]
+        actual = ecr_image_digest(kind)
+        if expected is not None and expected != approved:
+            raise ValueError("Recovery digest differs from approved candidate")
+        if actual != expected:
+            raise ValueError("Existing immutable image differs from recovery manifest")
+        existing[kind] = actual
+    return existing
+
+
 def prepare(raw, manifest, environment, central_sha, output: Path):
     if any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS):
         raise ValueError("Publication metadata preparation may not receive AWS")
@@ -212,13 +266,7 @@ def prepare(raw, manifest, environment, central_sha, output: Path):
     metadata = extract_candidate(
         candidate, output.parent / "checked-candidate", manifest["caller_sha"]
     )
-    if (
-        metadata.get("central_tag") != manifest["central_tag"]
-        or metadata.get("central_sha") != central_sha
-        or metadata.get("qa_evidence") != manifest["qa_evidence"]
-        or metadata.get("recipes") != manifest["recipes"]
-    ):
-        raise ValueError("Candidate build framework differs from publication request")
+    verify_builder(metadata, manifest)
     with output.open("xb") as handle:
         os.chmod(output, 0o600)
         handle.write(raw)
@@ -251,12 +299,7 @@ def validate_approved(
     metadata = extract_candidate(
         candidate, output / "checked-candidate", manifest["caller_sha"]
     )
-    if (
-        metadata.get("central_sha") != central_sha
-        or metadata.get("qa_evidence") != manifest["qa_evidence"]
-        or metadata.get("recipes") != manifest["recipes"]
-    ):
-        raise ValueError("Candidate provenance or recipes differ")
+    verify_builder(metadata, manifest)
     with (output / "validated.json").open("x") as handle:
         os.chmod(output / "validated.json", 0o600)
         json.dump(
@@ -275,11 +318,11 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
     metadata = validated.get("metadata", {})
     if (
         validated.get("request_sha256") != hashlib.sha256(raw).hexdigest()
-        or metadata.get("central_sha") != central_sha
         or metadata.get("recipes") != manifest["recipes"]
         or metadata.get("build_run_id") != candidate["run_id"]
     ):
         raise ValueError("Previously validated candidate differs")
+    verify_builder(metadata, manifest)
     for kind in KINDS:
         path = output / "checked-candidate" / (kind + ".oci.tar")
         if (
@@ -320,6 +363,7 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
             or rows[0].get("repositoryUri") != REGISTRY + "/" + kind
         ):
             raise ValueError("Named immutable ECR repository differs")
+    existing = verify_existing_images(manifest, candidate)
     # The exact approval is consumed immediately before the first registry write.
     receipt.verify()
     receipt.consume()
@@ -342,46 +386,21 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
         for kind in KINDS:
             receipt.verify()
             expected = candidate["images"][kind]["image_digest"]
-            digestfile = output / (kind + ".digest")
-            command(
-                [
-                    "skopeo",
-                    "copy",
-                    "--all",
-                    "--preserve-digests",
-                    "--dest-authfile",
-                    str(auth),
-                    "--digestfile",
-                    str(digestfile),
-                    "oci-archive:"
-                    + str(output / "checked-candidate" / (kind + ".oci.tar")),
-                    "docker://" + REGISTRY + "/" + kind + ":" + MERGE,
-                ],
-                timeout=900,
-            )
-            if digestfile.read_text().strip() != expected:
-                raise ValueError(
-                    "Published digest differs from exact approved OCI artifact"
-                )
-            reply = json.loads(
+            if existing[kind] is None:
+                digestfile = output / (kind + ".digest")
                 command(
                     [
-                        "aws",
-                        "ecr",
-                        "describe-images",
-                        "--region",
-                        REGION,
-                        "--repository-name",
-                        "synergie/fieldzilla/production/" + kind,
-                        "--image-ids",
-                        "imageTag=" + MERGE,
-                        "--output",
-                        "json",
-                    ]
+                        "skopeo", "copy", "--all", "--preserve-digests",
+                        "--dest-authfile", str(auth), "--digestfile", str(digestfile),
+                        "oci-archive:"
+                        + str(output / "checked-candidate" / (kind + ".oci.tar")),
+                        "docker://" + REGISTRY + "/" + kind + ":" + MERGE,
+                    ],
+                    timeout=900,
                 )
-            )
-            rows = reply.get("imageDetails", [])
-            if len(rows) != 1 or rows[0].get("imageDigest") != expected:
+                if digestfile.read_text().strip() != expected:
+                    raise ValueError("Published digest differs from exact approved OCI artifact")
+            if ecr_image_digest(kind) != expected:
                 raise ValueError("ECR readback differs from approved image digest")
             published[kind] = expected
         output.joinpath("registry-receipt.json").write_text(
