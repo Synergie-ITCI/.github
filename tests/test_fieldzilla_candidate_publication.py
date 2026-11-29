@@ -8,7 +8,16 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 from candidate_images import BASE, HEAD, QA_RELEASE, QA_SHA
-from candidate_publication import artifact_metadata, validate_manifest
+from candidate_publication import (
+    BUILDER_CALLER,
+    BUILDER_SHA,
+    BUILDER_TAG,
+    artifact_metadata,
+    ecr_image_digest,
+    validate_manifest,
+    verify_builder,
+    verify_existing_images,
+)
 
 
 class CandidatePublicationTests(unittest.TestCase):
@@ -108,6 +117,50 @@ class CandidatePublicationTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     artifact_metadata(candidate, self.caller)
                 target[key] = original
+
+    def test_recovery_requires_exact_preexisting_api_and_absent_admin(self):
+        digest = self.manifest["candidate_images"]["images"]["api"]["image_digest"]
+        self.manifest["existing_images"]["api"] = digest
+        with patch("candidate_publication.ecr_image_digest", side_effect=[digest, None]):
+            self.assertEqual(
+                verify_existing_images(
+                    self.manifest, self.manifest["candidate_images"]
+                ),
+                {"api": digest, "admin-web": None},
+            )
+        for actual in (None, "sha256:" + "3" * 64):
+            with self.subTest(actual=actual), patch(
+                "candidate_publication.ecr_image_digest", side_effect=[actual, None]
+            ), self.assertRaises(ValueError):
+                verify_existing_images(self.manifest, self.manifest["candidate_images"])
+
+    def test_registry_readback_uses_existing_batch_get_permission(self):
+        digest = "sha256:" + "1" * 64
+        with patch("candidate_publication.command") as command:
+            command.return_value = (
+                '{"images":[{"imageId":{"imageTag":"08b9c6b49715362fa2f9148cd965cd37d13141eb",'
+                '"imageDigest":"' + digest + '"}}],"failures":[]}'
+            ).encode()
+            self.assertEqual(ecr_image_digest("api"), digest)
+            self.assertIn("batch-get-image", command.call_args.args[0])
+            command.return_value = b'{"images":[],"failures":[{"failureCode":"ImageNotFound"}]}'
+            self.assertIsNone(ecr_image_digest("admin-web"))
+            command.return_value = b'{"images":[],"failures":[{"failureCode":"AccessDenied"}]}'
+            with self.assertRaises(ValueError):
+                ecr_image_digest("admin-web")
+
+    def test_recovery_keeps_original_candidate_build_provenance(self):
+        metadata = {
+            "central_tag": BUILDER_TAG,
+            "central_sha": BUILDER_SHA,
+            "caller_sha": BUILDER_CALLER,
+            "qa_evidence": self.manifest["qa_evidence"],
+            "recipes": self.manifest["recipes"],
+        }
+        verify_builder(metadata, self.manifest)
+        metadata["central_sha"] = "0" * 40
+        with self.assertRaises(ValueError):
+            verify_builder(metadata, self.manifest)
 
 
 if __name__ == "__main__":
