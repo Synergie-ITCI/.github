@@ -1,0 +1,349 @@
+"""Build PR #893's exact merge tree as private, unpublished OCI candidates.
+
+The reviewed PR head supplies QA evidence. Its merge commit has the identical
+Git tree and is the only commit this short-lived builder accepts. No AWS
+credential, production environment, or registry operation is allowed here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+from application_runner import github_api
+from image_artifact import checksum
+from image_publication import KINDS, RECIPES, SOURCE, validate_request
+from image_runner import AWS_CREDENTIAL_INPUTS, command
+from issued_windows import verify_issued_windows
+from qa_policy_evidence import verify_qa_policy_evidence
+from rehearsal_context import verify_candidate_image_context
+
+MERGE = "08b9c6b49715362fa2f9148cd965cd37d13141eb"
+HEAD = "2ca496646c82ea82a3d3b60de9e8ed4e225e4316"
+BASE = "29124c8a6b7b039c493ce74fb13e5158c84779ca"
+QA_RELEASE = "pr-qa-v1-rc448"
+QA_SHA = "a0fa747716291a09f9411d1eac92449b1e60e758"
+MAX_IMAGE = 4 * 1024**3
+MAX_JSON = 1024 * 1024
+OCI_IMAGE = "application/vnd.oci.image.manifest.v1+json"
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+
+
+def digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def checked_json(data: bytes):
+    if len(data) > MAX_JSON:
+        raise ValueError("OCI metadata exceeds the bounded read")
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate OCI metadata key")
+            result[key] = value
+        return result
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def verify_oci(path: Path, source: str) -> dict:
+    """Hash every archive member and verify the single runnable ARM64 image."""
+    if (
+        not path.is_file()
+        or path.is_symlink()
+        or not 0 < path.stat().st_size <= MAX_IMAGE
+    ):
+        raise ValueError("OCI candidate size or file type differs")
+    with tarfile.open(path, "r:") as archive:
+        members = archive.getmembers()
+        if len(members) < 4 or any(
+            not member.isfile()
+            or member.size < 0
+            or member.name not in {"oci-layout", "index.json"}
+            and not re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name)
+            for member in members
+        ):
+            raise ValueError("OCI candidate contains unsupported members")
+        entries = {member.name: member for member in members}
+        if (
+            len(entries) != len(members)
+            or not {"oci-layout", "index.json"} <= entries.keys()
+        ):
+            raise ValueError("OCI candidate entries are missing or duplicated")
+
+        def read(name):
+            member = entries.get(name)
+            if member is None or member.size > MAX_JSON:
+                raise ValueError("Required OCI metadata blob is missing or oversized")
+            return archive.extractfile(member).read()
+
+        if checked_json(read("oci-layout")) != {"imageLayoutVersion": "1.0.0"}:
+            raise ValueError("OCI layout version differs")
+        for name, member in entries.items():
+            if not name.startswith("blobs/sha256/"):
+                continue
+            checksum = hashlib.sha256()
+            with archive.extractfile(member) as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    checksum.update(block)
+            if checksum.hexdigest() != name.rsplit("/", 1)[1]:
+                raise ValueError("OCI blob checksum differs")
+        index = checked_json(read("index.json"))
+        roots = index.get("manifests") if isinstance(index, dict) else None
+        if (
+            not isinstance(index, dict)
+            or index.get("schemaVersion") != 2
+            or not isinstance(roots, list)
+            or len(roots) != 1
+        ):
+            raise ValueError("OCI candidate must contain one exact root descriptor")
+        root = roots[0]
+        if not isinstance(root, dict) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", str(root.get("digest"))
+        ):
+            raise ValueError("OCI root digest is invalid")
+        runnable = []
+
+        def visit(descriptor, depth=0):
+            if depth > 2 or not isinstance(descriptor, dict):
+                raise ValueError("OCI manifest nesting differs")
+            name = "blobs/sha256/" + str(descriptor.get("digest", "")).removeprefix(
+                "sha256:"
+            )
+            raw = read(name)
+            if digest(raw) != descriptor.get("digest") or len(raw) != descriptor.get(
+                "size"
+            ):
+                raise ValueError("OCI descriptor does not bind its exact blob")
+            body = checked_json(raw)
+            if not isinstance(body, dict):
+                raise TypeError("OCI descriptor body differs")
+            media = descriptor.get("mediaType")
+            if media == OCI_INDEX:
+                if body.get("schemaVersion") != 2 or not isinstance(
+                    body.get("manifests"), list
+                ):
+                    raise ValueError("Nested OCI index differs")
+                for child in body["manifests"]:
+                    visit(child, depth + 1)
+            elif media == OCI_IMAGE:
+                if body.get("schemaVersion") != 2 or not isinstance(
+                    body.get("layers"), list
+                ):
+                    raise ValueError("OCI image manifest differs")
+                for layer in body["layers"]:
+                    if not isinstance(layer, dict):
+                        raise TypeError("OCI layer descriptor differs")
+                    layer_name = "blobs/sha256/" + str(
+                        layer.get("digest", "")
+                    ).removeprefix("sha256:")
+                    if layer_name not in entries or entries[
+                        layer_name
+                    ].size != layer.get("size"):
+                        raise ValueError(
+                            "OCI image layer is missing or has the wrong size"
+                        )
+                config = body.get("config", {})
+                config_raw = read(
+                    "blobs/sha256/"
+                    + str(config.get("digest", "")).removeprefix("sha256:")
+                )
+                if digest(config_raw) != config.get("digest") or len(
+                    config_raw
+                ) != config.get("size"):
+                    raise ValueError("OCI image config differs")
+                payload = checked_json(config_raw)
+                labels = payload.get("config", {}).get("Labels", {}) or {}
+                if (
+                    payload.get("os") == "linux"
+                    and payload.get("architecture") == "arm64"
+                ):
+                    if (
+                        labels.get("org.opencontainers.image.revision") != source
+                        or labels.get("org.opencontainers.image.source") != SOURCE
+                    ):
+                        raise ValueError("OCI image source labels differ")
+                    runnable.append(descriptor["digest"])
+            else:
+                raise ValueError("Unsupported OCI descriptor media type")
+
+        visit(root)
+        if len(runnable) != 1:
+            raise ValueError("OCI candidate must have one runnable ARM64 image")
+    return {"image_digest": root["digest"], "arm64_digest": runnable[0]}
+
+
+def verify_release(manifest, environment, central_sha):
+    validate_request(manifest)
+    if (
+        manifest["application"]["source_sha"] != HEAD
+        or manifest["base_sha"] != BASE
+        or manifest["promotion_pr"] != 893
+        or manifest["qa_evidence"]["policy_release"] != QA_RELEASE
+        or manifest["qa_evidence"]["policy_sha"] != QA_SHA
+        or any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS)
+        or environment.get("GITHUB_RUN_ATTEMPT") != "1"
+    ):
+        raise ValueError("Candidate build is outside the exact reviewed release")
+    checks = verify_candidate_image_context(
+        manifest=manifest,
+        environment=environment,
+        api=github_api,
+        central_checkout_sha=central_sha,
+    )
+    policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
+    verify_issued_windows(manifest, api=github_api, activated_policies=policies)
+    pr = github_api("repos/Synergie-ITCI/programme-management-platform/pulls/893")
+    if pr.get("merge_commit_sha") != MERGE:
+        raise ValueError("Approved merge SHA differs")
+    commits = [
+        github_api(
+            "repos/Synergie-ITCI/programme-management-platform/git/commits/" + sha
+        )
+        for sha in (HEAD, MERGE)
+    ]
+    parents = commits[1].get("parents", [])
+    if (
+        commits[0].get("tree", {}).get("sha") != commits[1].get("tree", {}).get("sha")
+        or not isinstance(parents, list)
+        or len(parents) != 2
+        or parents[1].get("sha") != HEAD
+    ):
+        raise ValueError("Merge tree differs from the exact QA-reviewed head")
+
+
+def build(manifest, candidate: Path, output: Path, environment: dict):
+    if command(
+        ["git", "rev-parse", "HEAD"], cwd=candidate
+    ).decode().strip() != MERGE or command(
+        ["git", "status", "--porcelain"], cwd=candidate
+    ):
+        raise ValueError("Candidate checkout is not the clean approved merge")
+    output.mkdir(mode=0o700)
+    toolchain = {
+        "docker": command(["docker", "--version"]).decode().strip(),
+        "buildx": command(["docker", "buildx", "version"]).decode().strip(),
+    }
+    metadata = {
+        "merge_sha": MERGE,
+        "reviewed_head_sha": HEAD,
+        "tree_sha": command(["git", "rev-parse", "HEAD^{tree}"], cwd=candidate)
+        .decode()
+        .strip(),
+        "caller_sha": manifest["caller_sha"],
+        "central_tag": manifest["central_tag"],
+        "central_sha": manifest["central_sha"],
+        "qa_evidence": manifest["qa_evidence"],
+        "recipes": manifest["recipes"],
+        "build_run_id": int(environment["GITHUB_RUN_ID"]),
+        "build_attempt": 1,
+        "platform": "linux/arm64",
+        "toolchain": toolchain,
+        "images": {},
+    }
+    build_environment = {
+        key: environment[key]
+        for key in ("PATH", "HOME", "TMPDIR")
+        if key in environment
+    }
+    config = Path(environment["RUNNER_TEMP"]) / "fieldzilla-candidate-docker-config"
+    if Path(environment.get("DOCKER_CONFIG", "")) != config or not config.is_dir():
+        raise ValueError("Build requires the isolated credential-free Docker config")
+    build_environment["DOCKER_CONFIG"] = str(config)
+    if environment.get("BUILDX_BUILDER"):
+        build_environment["BUILDX_BUILDER"] = environment["BUILDX_BUILDER"]
+    for kind in KINDS:
+        recipe = candidate / RECIPES[kind]
+        if (
+            recipe.is_symlink()
+            or hashlib.sha256(recipe.read_bytes()).hexdigest()
+            != manifest["recipes"][kind]["sha256"]
+        ):
+            raise ValueError("Approved image recipe differs")
+        tracked = command(
+            ["git", "ls-tree", "-r", "HEAD", "--", "apps/" + kind], cwd=candidate
+        ).splitlines()
+        if any(row.startswith(b"120000 ") for row in tracked):
+            raise ValueError("Candidate image context contains tracked symlinks")
+        path = output / (kind + ".oci.tar")
+        command(
+            [
+                "docker",
+                "buildx",
+                "build",
+                "--platform",
+                "linux/arm64",
+                "--output",
+                "type=oci,dest=" + str(path),
+                "--label",
+                "org.opencontainers.image.revision=" + MERGE,
+                "--label",
+                "org.opencontainers.image.source=" + SOURCE,
+                "--file",
+                str(recipe),
+                str(candidate / "apps" / kind),
+            ],
+            env=build_environment,
+            timeout=1800,
+        )
+        result = verify_oci(path, MERGE)
+        metadata["images"][kind] = {
+            **result,
+            "archive_sha256": checksum(path),
+            "archive_bytes": path.stat().st_size,
+            "recipe_sha256": manifest["recipes"][kind]["sha256"],
+        }
+    # A revoked authorization or advanced caller must stop before artifact upload.
+    verify_release(manifest, environment, manifest["central_sha"])
+    with (output / "images.json").open("x") as handle:
+        os.chmod(output / "images.json", 0o600)
+        json.dump(metadata, handle, sort_keys=True, indent=2)
+    return metadata
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--central-sha", required=True)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    environment = dict(os.environ)
+    raw = environment.get("EXECUTION_MANIFEST", "").encode()
+    if hashlib.sha256(raw).hexdigest() != args.manifest_sha256 or len(raw) > 64 * 1024:
+        raise ValueError("Exact bounded image request differs")
+    manifest = checked_json(raw)
+    central = Path(__file__).resolve().parents[2]
+    if (
+        command(["git", "rev-parse", "HEAD"], cwd=central).decode().strip()
+        != args.central_sha
+    ):
+        raise ValueError("Executing central checkout differs")
+    verify_release(manifest, environment, args.central_sha)
+    build(manifest, args.candidate, args.output, environment)
+    print("Exact PR #893 OCI candidates built and verified without AWS or publication")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        print("Candidate image build blocked: " + str(error), file=sys.stderr)
+        raise SystemExit(1) from error
