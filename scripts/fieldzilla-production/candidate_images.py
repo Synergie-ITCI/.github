@@ -64,19 +64,30 @@ def verify_oci(path: Path, source: str) -> dict:
         raise ValueError("OCI candidate size or file type differs")
     with tarfile.open(path, "r:") as archive:
         members = archive.getmembers()
-        if len(members) < 4 or any(
-            not member.isfile()
-            or member.size < 0
-            or member.name not in {"oci-layout", "index.json"}
-            and not re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name)
-            for member in members
-        ):
-            raise ValueError("OCI candidate contains unsupported members")
-        entries = {member.name: member for member in members}
-        if (
-            len(entries) != len(members)
-            or not {"oci-layout", "index.json"} <= entries.keys()
-        ):
+        entries = {}
+        for member in members:
+            # BuildKit's OCI tar includes the standard layout directories. They
+            # are inert; only exact named regular files are ever read.
+            name = member.name.removeprefix("./")
+            if member.isdir():
+                if (
+                    name.rstrip("/") not in {"", ".", "blobs", "blobs/sha256"}
+                    or member.size
+                ):
+                    raise ValueError("OCI candidate contains an unexpected directory")
+                continue
+            if (
+                not member.isfile()
+                or member.size < 0
+                or name not in {"oci-layout", "index.json"}
+                and not re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", name)
+                or name in entries
+            ):
+                raise ValueError(
+                    "OCI candidate contains unsupported or duplicate files"
+                )
+            entries[name] = member
+        if len(entries) < 4 or not {"oci-layout", "index.json"} <= entries.keys():
             raise ValueError("OCI candidate entries are missing or duplicated")
 
         def read(name):

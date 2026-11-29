@@ -14,7 +14,7 @@ from candidate_images import MERGE, OCI_IMAGE, digest, verify_oci
 from image_publication import SOURCE
 
 
-def candidate(*, source=MERGE, architecture="arm64", tamper=False):
+def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=False):
     config = json.dumps(
         {
             "os": "linux",
@@ -72,6 +72,11 @@ def candidate(*, source=MERGE, architecture="arm64", tamper=False):
         files["blobs/sha256/" + digest(layer)[7:]] = b"wrong-bytes"
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
+        if directories:
+            for name in ("./", "blobs/", "blobs/sha256/"):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
         for name, data in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -87,7 +92,7 @@ class CandidateImagesTests(unittest.TestCase):
             return verify_oci(path, MERGE)
 
     def test_exact_oci_manifest_and_arm64_source(self):
-        archive, expected = candidate()
+        archive, expected = candidate(directories=True)
         result = self.inspect(archive)
         self.assertEqual(result["image_digest"], expected)
         self.assertEqual(result["arm64_digest"], expected)
