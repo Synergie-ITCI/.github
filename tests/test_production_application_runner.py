@@ -309,6 +309,21 @@ class RunnerTests(unittest.TestCase):
         self.assertIs(report["production_live"], False)
         self.assertIn("CUTOVER_AND_ACCEPTANCE_REQUIRED", report["status"])
 
+    def test_pr893_pre_stop_queue_proof_precedes_service_preparation(self):
+        self.manifest.update(
+            scope="production", operation="rollout", promotion_pr=893,
+            prior_tasks={"api": "old-api", "admin-web": "old-admin", "worker": "old-worker"},
+            worker_digest="sha256:" + "f" * 64,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            execute_production(
+                self.manifest, self.receipt, Path(folder) / "journal",
+                aws=lambda *args: None, executor=self.engine,
+            )
+        self.assertEqual(self.calls[:5], [
+            "constructed", "preflight", "consume", "attest_queue_pre_stop", "prepare",
+        ])
+
     def test_production_missing_worker_binding_never_constructs_executor(self):
         self.manifest.update(scope="production", operation="rollout")
         with tempfile.TemporaryDirectory() as folder:

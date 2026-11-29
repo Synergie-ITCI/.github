@@ -513,11 +513,14 @@ class Executor:
         self.quiet()
 
     def task(
-        self, kind: str, *, command: list[str] | None = None, phase: str = "migration"
+        self, kind: str, *, command: list[str] | None = None, phase: str = "migration",
+        task_definition: str | None = None, expected_digest: str | None = None,
     ) -> dict[str, Any]:
+        definition = task_definition or self.tasks[kind]
+        digest = expected_digest or self.manifest["application"]["api_digest"]
         request: dict[str, Any] = {
             "cluster": self.cluster,
-            "taskDefinition": self.tasks[kind],
+            "taskDefinition": definition,
             "count": 1,
             "launchType": "EC2",
             "clientToken": self.digest[:32] + phase,
@@ -550,9 +553,8 @@ class Executor:
                 if (
                     len(containers) != 1
                     or containers[0].get("exitCode") != 0
-                    or row.get("taskDefinitionArn") != self.tasks[kind]
-                    or containers[0].get("imageDigest")
-                    != self.manifest["application"]["api_digest"]
+                    or row.get("taskDefinitionArn") != definition
+                    or containers[0].get("imageDigest") != digest
                 ):
                     raise ExecutionError(
                         "Task failed; no automatic migration retry or database rollback"
@@ -564,15 +566,60 @@ class Executor:
             "Task outcome unresolved; hold writes and inspect, never replay blindly"
         )
 
-    def attest_queue(self, phase: str):
-        if not self.has_worker or phase not in {"before", "after"}:
+    def attest_queue_pre_stop(self):
+        """Check aggregate outbox counts before changing any live service."""
+        if not self.has_worker or self.manifest.get("promotion_pr") != 893:
+            raise ExecutionError("Pre-stop queue proof is limited to PR #893 production")
+        prior = self.manifest["prior_tasks"]["api"]
+        reply = self.aws("ecs", "describe-task-definition", {"taskDefinition": prior})
+        definition = reply.get("taskDefinition", {})
+        containers = definition.get("containerDefinitions", [])
+        if definition.get("taskDefinitionArn") != prior or len(containers) != 1:
+            raise ExecutionError("Prior API task definition differs")
+        container = containers[0]
+        image = container.get("image", "")
+        logs = container.get("logConfiguration", {})
+        options = logs.get("options", {})
+        prefix = options.get("awslogs-stream-prefix", "")
+        if (container.get("name") != "api"
+                or not re.fullmatch(re.escape(REGISTRY + "/api@") + r"sha256:[0-9a-f]{64}", image)
+                or logs.get("logDriver") != "awslogs"
+                or options.get("awslogs-group") != "/synergie/fieldzilla/production/api"
+                or options.get("awslogs-region") != REGION
+                or not re.fullmatch(r"[0-9a-f]{40}", prefix)):
+            raise ExecutionError("Prior API image or log identity differs")
+        self.attest_queue(
+            "pre-stop", task_definition=prior, expected_digest=image.split("@", 1)[1],
+            log_prefix=prefix,
+        )
+        # The one-off task must leave the cluster before the three-writer fence
+        # is revalidated. ECS task counts can lag its STOPPED readback briefly.
+        for _ in range(12):
+            reply = self.aws("ecs", "describe-clusters", {"clusters": [self.cluster]})
+            rows = reply.get("clusters", [])
+            if (not reply.get("failures") and len(rows) == 1
+                    and rows[0].get("clusterArn") == f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{self.cluster}"
+                    and rows[0].get("runningTasksCount") == 3
+                    and rows[0].get("pendingTasksCount") == 0):
+                break
+            self.sleep(5)
+        else:
+            raise ExecutionError("Pre-stop queue probe did not leave the writer cluster")
+
+    def attest_queue(
+        self, phase: str, *, task_definition: str | None = None,
+        expected_digest: str | None = None, log_prefix: str | None = None,
+    ):
+        if not self.has_worker or phase not in {"pre-stop", "before", "after"}:
             raise ExecutionError("Unknown queue attestation phase")
-        row = self.task("api", command=["python", "-c", QUEUE_ATTESTATION],
-                        phase="queue-" + phase)
+        row = self.task(
+            "api", command=["python", "-c", QUEUE_ATTESTATION], phase="queue-" + phase,
+            task_definition=task_definition, expected_digest=expected_digest,
+        )
         task_id = row["taskArn"].rsplit("/", 1)[-1]
         request = {
             "logGroupName": "/synergie/fieldzilla/production/api",
-            "logStreamName": self.plan["source_sha"] + "/api/" + task_id,
+            "logStreamName": (log_prefix or self.plan["source_sha"]) + "/api/" + task_id,
             "startFromHead": True,
         }
         observed = []
@@ -592,7 +639,7 @@ class Executor:
         if (type(facts.get("tenants")) is not int or facts["tenants"] < 1
                 or type(facts.get("processing")) is not int or facts["processing"] != 0
                 or type(facts.get("due")) is not int or facts["due"] < 0
-                or (phase == "before" and facts["due"] != 0)):
+                or (phase in {"pre-stop", "before"} and facts["due"] != 0)):
             raise ExecutionError("Outbox is not safely drained; keep writes fenced")
         self.record("queue_attested", phase=phase, tenants=facts["tenants"],
                     processing=facts["processing"], due=facts["due"])
