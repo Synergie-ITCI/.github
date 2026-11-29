@@ -84,9 +84,19 @@ class PolicyTests(unittest.TestCase):
         worker = "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-worker:*"
         self.assertEqual(after["Resource"], before["Resource"] + [worker])
         self.assertEqual(after["Condition"], before["Condition"])
+        log_sid = "ReadOnlyCandidateAttestations"
+        prior_logs = next(row for row in prior["Statement"] if row["Sid"] == log_sid)
+        current_logs = next(row for row in current["Statement"] if row["Sid"] == log_sid)
+        worker_log = (
+            "arn:aws:logs:ap-south-1:918870682888:log-group:"
+            "/synergie/fieldzilla/production/worker:"
+            "log-stream:bfd3315a3847e3723940ec8548852d4e9c4c43fa/worker/*"
+        )
+        self.assertEqual(current_logs["Resource"], prior_logs["Resource"] + [worker_log])
+        self.assertEqual(current_logs["Action"], ["logs:GetLogEvents"])
         self.assertEqual(
-            [row for row in current["Statement"] if row["Sid"] != sid],
-            [row for row in prior["Statement"] if row["Sid"] != sid],
+            [row for row in current["Statement"] if row["Sid"] not in {sid, log_sid}],
+            [row for row in prior["Statement"] if row["Sid"] not in {sid, log_sid}],
         )
 
     def test_production_worker_control_is_exactly_scoped(self):
