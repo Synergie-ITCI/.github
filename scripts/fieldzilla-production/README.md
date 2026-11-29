@@ -85,9 +85,12 @@ The production rollout manifest binds the prior API, Admin and Worker task
 revisions and the Worker's executing image digest. Before consuming its one-use
 approval, the executor verifies that these are the only three running tasks on
 the approved host, with no pending cluster task. After approval it registers
-the exact candidate definitions, stops API and Admin, and waits for their tasks
-to exit. A digest-pinned API one-off task then reads only tenant-scoped aggregate
-outbox counts under the same runtime role and tenant context as Worker. Worker
+a PR #893 one-off task from the prior immutable API definition to read only
+tenant-scoped aggregate outbox counts. Nonempty due or processing work aborts
+before any service changes, and the probe must leave the cluster. The executor
+then registers candidate definitions, stops API and Admin, and waits for their
+tasks to exit. A digest-pinned API one-off task rechecks aggregate counts under
+the same runtime role and tenant context as Worker. Worker
 is stopped only if no processing or due work remains. A second queue attestation
 after Worker stops requires zero processing claims; the cluster must then have
 zero tasks before migration. The worker is restored using its unchanged task

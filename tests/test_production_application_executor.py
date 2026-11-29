@@ -305,6 +305,20 @@ class LiveWorkerCloud(Cloud):
         self.queue_tasks = {}
 
     def __call__(self, service, action, request):
+        if action == "describe-task-definition" and request["taskDefinition"] == self.manifest["prior_tasks"]["api"]:
+            self.calls.append((service, action, copy.deepcopy(request)))
+            return {"taskDefinition": {
+                "taskDefinitionArn": request["taskDefinition"],
+                "containerDefinitions": [{
+                    "name": "api",
+                    "image": "918870682888.dkr.ecr.ap-south-1.amazonaws.com/synergie/fieldzilla/production/api@sha256:" + "9" * 64,
+                    "logConfiguration": {"logDriver": "awslogs", "options": {
+                        "awslogs-group": "/synergie/fieldzilla/production/api",
+                        "awslogs-region": "ap-south-1",
+                        "awslogs-stream-prefix": "d" * 40,
+                    }},
+                }],
+            }}
         if action == "list-tasks":
             self.calls.append((service, action, copy.deepcopy(request)))
             if "serviceName" in request:
@@ -327,9 +341,11 @@ class LiveWorkerCloud(Cloud):
             return {"tasks": rows}
         if action == "run-task":
             self.calls.append((service, action, copy.deepcopy(request)))
-            arn = "arn:aws:ecs:ap-south-1:918870682888:task/fieldzilla-production/" + ("e" if request["clientToken"].endswith("before") else "f") * 32
+            suffix = "d" if request["clientToken"].endswith("pre-stop") else ("e" if request["clientToken"].endswith("before") else "f")
+            arn = "arn:aws:ecs:ap-south-1:918870682888:task/fieldzilla-production/" + suffix * 32
+            digest = ("sha256:" + "9" * 64) if suffix == "d" else self.manifest["application"]["api_digest"]
             self.queue_tasks[arn] = {"taskArn": arn, "taskDefinitionArn": request["taskDefinition"],
-                                     "lastStatus": "STOPPED", "containers": [{"exitCode": 0, "imageDigest": self.manifest["application"]["api_digest"]}]}
+                                     "lastStatus": "STOPPED", "containers": [{"exitCode": 0, "imageDigest": digest}]}
             return {"tasks": [{"taskArn": arn}]}
         if action == "get-log-events":
             self.calls.append((service, action, copy.deepcopy(request)))
@@ -371,6 +387,30 @@ class LiveWriterFenceTests(unittest.TestCase):
                           journal=Path(self.temp.name) / "journal", sleep=lambda _: None)
         self.addCleanup(engine.close)
         return engine
+
+    def test_pre_stop_queue_proof_uses_prior_image_and_blocks_service_change(self):
+        self.manifest["promotion_pr"] = 893
+        self.cloud = LiveWorkerCloud(self.manifest)
+        self.cloud.queue_due = 1
+        engine = self.engine()
+        with self.assertRaisesRegex(ExecutionError, "Outbox is not safely drained"):
+            engine.attest_queue_pre_stop()
+        self.assertEqual(self.cloud.registers, 0)
+        self.assertFalse(any(action == "update-service" for _, action, _ in self.cloud.calls))
+        probe = next(request for _, action, request in self.cloud.calls if action == "run-task")
+        self.assertEqual(probe["taskDefinition"], self.manifest["prior_tasks"]["api"])
+        logs = next(request for _, action, request in self.cloud.calls if action == "get-log-events")
+        self.assertTrue(logs["logStreamName"].startswith("d" * 40 + "/api/"))
+
+    def test_pre_stop_queue_proof_accepts_empty_queue(self):
+        self.manifest["promotion_pr"] = 893
+        self.cloud = LiveWorkerCloud(self.manifest)
+        engine = self.engine()
+        engine.attest_queue_pre_stop()
+        events = [json.loads(line) for line in engine.journal.read_text().splitlines()]
+        self.assertTrue(any(event.get("event") == "queue_attested" and event.get("phase") == "pre-stop"
+                            and event.get("due") == 0 for event in events))
+        self.assertFalse(any(action == "update-service" for _, action, _ in self.cloud.calls))
 
     def test_live_three_service_fence_and_exact_worker_restoration(self):
         engine = self.engine()
