@@ -132,6 +132,38 @@ class IssuedWindowTests(unittest.TestCase):
         changed["database"]["after"] = ["20260909_0041", "20261121_0078"]
         self.assertFalse(is_sql_free_update(changed))
 
+    def test_pr893_sql_free_binding_requires_exact_0082_state(self):
+        from issued_windows import (
+            SQL_FREE_PR893_BASE,
+            SQL_FREE_PR893_REVISIONS,
+            SQL_FREE_PR893_SOURCE,
+        )
+
+        manifest = {
+            "scope": "production", "operation": "rollout", "promotion_pr": 893,
+            "base_sha": SQL_FREE_PR893_BASE,
+            "application": {"source_sha": SQL_FREE_PR893_SOURCE},
+            "review_authorizations": {"sql": None},
+            "database": {
+                "name": "fieldzilla_production", "role": "pmp_fieldzilla_prod_migrator",
+                "before": SQL_FREE_PR893_REVISIONS,
+                "after": SQL_FREE_PR893_REVISIONS,
+            },
+        }
+        self.assertTrue(is_sql_free_update(manifest))
+        for field, replacement in (
+            ("promotion_pr", 892), ("base_sha", "0" * 40)
+        ):
+            changed = copy.deepcopy(manifest)
+            changed[field] = replacement
+            self.assertFalse(is_sql_free_update(changed))
+        changed = copy.deepcopy(manifest)
+        changed["application"]["source_sha"] = "0" * 40
+        self.assertFalse(is_sql_free_update(changed))
+        changed = copy.deepcopy(manifest)
+        changed["database"]["before"] = CURRENT_PRODUCTION_REVISIONS
+        self.assertFalse(is_sql_free_update(changed))
+
     def test_pr857_requires_exact_migration_bytes_and_sql_review(self):
         from issued_windows import PR857_BASE, PR857_MIGRATION, PR857_SOURCE
 
