@@ -113,7 +113,9 @@ def deployment_policy(manifest: dict) -> dict:
         allow("ReadPriorWorkerDefinition", ["ecs:DescribeTaskDefinition"], ["*"])
     run_families = [definitions[2]]
     if scope == "production":
-        run_families.append(definitions[0])  # read-only queue attestor, exact API image
+        run_families.append(definitions[0])  # post-stop queue attestor, exact API image
+        if manifest.get("promotion_pr") == 893:
+            run_families.append(worker_family)  # pre-stop probe, prior Worker definition
     allow("RunOnlyAttestationAndMigrationFamilies", ["ecs:RunTask"], run_families, condition)
     roles = {row["executionRoleArn"] for row in plan["task_definitions"]}
     roles.add(plan["task_definitions"][0]["taskRoleArn"])

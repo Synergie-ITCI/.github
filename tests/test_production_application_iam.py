@@ -73,6 +73,22 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(any("-migration:" in resource for resource in rows["RunOnlyAttestationAndMigrationFamilies"]["Resource"]))
         self.assertTrue(any("-api:" in resource for resource in rows["RunOnlyAttestationAndMigrationFamilies"]["Resource"]))
 
+    def test_pr893_pre_stop_probe_can_run_only_the_worker_family(self):
+        inputs = copy.deepcopy(self.inputs)
+        inputs["promotion_pr"] = 893
+        prior = deployment_policy(self.inputs)
+        current = deployment_policy(inputs)
+        sid = "RunOnlyAttestationAndMigrationFamilies"
+        before = next(row for row in prior["Statement"] if row["Sid"] == sid)
+        after = next(row for row in current["Statement"] if row["Sid"] == sid)
+        worker = "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-worker:*"
+        self.assertEqual(after["Resource"], before["Resource"] + [worker])
+        self.assertEqual(after["Condition"], before["Condition"])
+        self.assertEqual(
+            [row for row in current["Statement"] if row["Sid"] != sid],
+            [row for row in prior["Statement"] if row["Sid"] != sid],
+        )
+
     def test_production_worker_control_is_exactly_scoped(self):
         rows = {row["Sid"]: row for row in deployment_policy(self.inputs)["Statement"]}
         worker = "arn:aws:ecs:ap-south-1:918870682888:service/fieldzilla-production/fieldzilla-production-worker"
