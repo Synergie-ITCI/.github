@@ -21,20 +21,41 @@ REPOSITORY = "Synergie-ITCI/programme-management-platform"
 HEAD = "2ca496646c82ea82a3d3b60de9e8ed4e225e4316"
 BASE = "29124c8a6b7b039c493ce74fb13e5158c84779ca"
 MERGE = "08b9c6b49715362fa2f9148cd965cd37d13141eb"
+ORIGINAL_ID = "2ac1cdac-6cf6-46d3-94a7-fc9301496682"
+RENEWAL_ID = "7d2461fd-364c-48ec-a137-18549b27f7ec"
 
 
-def review() -> dict:
+def review(authorization_id: str = ORIGINAL_ID) -> dict:
     policy = json.loads((ROOT / "policy/pr-qa-policy.json").read_text())
     matches = [
         row for row in policy["one_time_baseline_alignments"]
         if row.get("repository") == REPOSITORY and row.get("pr_number") == 893
     ]
-    if len(matches) != 1:
-        raise AssertionError("Expected one exact PR #893 authorization")
-    return matches[0]
+    if {row["authorization_id"] for row in matches} != {ORIGINAL_ID, RENEWAL_ID}:
+        raise AssertionError("Expected only the original and renewed PR #893 authorizations")
+    return next(row for row in matches if row["authorization_id"] == authorization_id)
 
 
 class FieldzillaPr893SyncReleaseAuthorizationTests(unittest.TestCase):
+    def test_renewal_preserves_exact_review_and_short_expiry(self) -> None:
+        original = review()
+        renewed = review(RENEWAL_ID)
+        for key in (
+            "repository", "repository_id", "pr_number", "expected_head_sha",
+            "expected_base_sha", "head_ref", "base_ref", "allowed_changed_files",
+            "allowed_effective_additions", "relaxations",
+        ):
+            self.assertEqual(renewed[key], original[key], key)
+        self.assertEqual(renewed["relaxations"], [])
+        self.assertIn("separate exact execution manifest", renewed["purpose"])
+        self.assertIn("no QA relaxation", renewed["purpose"])
+        issued = datetime.fromisoformat(renewed["issued_at"])
+        expires = datetime.fromisoformat(renewed["expires_after"])
+        self.assertEqual(expires - issued, timedelta(hours=12))
+        self.assertGreater(issued, datetime.fromisoformat(original["expires_after"]) - timedelta(hours=1))
+        schema = json.loads((ROOT / "schemas/one-time-baseline.schema.json").read_text())
+        self.assertEqual(schema_errors(renewed, schema), [])
+
     def test_exact_review_has_no_relaxation_or_execution_authority(self) -> None:
         row = review()
         self.assertIs(row["enabled"], True)
