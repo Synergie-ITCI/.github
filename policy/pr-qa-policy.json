@@ -388,6 +388,55 @@
           "fresh-backup-and-rollback"
         ],
         "risk": "critical"
+      },
+      {
+        "repository": "Synergie-ITCI/programme-management-platform",
+        "pr_number": 912,
+        "expected_base_sha": "7a3d88fc734398de6aa0f75c564e2e847057cdf7",
+        "expected_head_sha": "06651d3c4344ce8fc416dea0f04bf8b59ebccb76",
+        "paths": [
+          "deploy/production/migration-analysis/README.md",
+          "deploy/production/migration-analysis/backend.hcl",
+          "deploy/production/migration-analysis/iam-spec/analysis-task-policy.json",
+          "deploy/production/migration-analysis/iam-spec/executor-policy.json",
+          "deploy/production/migration-analysis/iam-spec/expiry-readonly-policy.json",
+          "deploy/production/migration-analysis/main.tf",
+          "deploy/production/migration-analysis/outputs.tf",
+          "deploy/production/migration-analysis/provision_readonly_role.sql",
+          "deploy/production/migration-analysis/test_verify_scripts.py",
+          "deploy/production/migration-analysis/variables.tf",
+          "deploy/production/migration-analysis/verify_expiry.py",
+          "deploy/production/migration-analysis/verify_isolation.py",
+          "deploy/production/migration-analysis/verify_plan.py",
+          "deploy/production/migration-analysis/versions.tf"
+        ],
+        "file_sha256": {
+          "deploy/production/migration-analysis/README.md": "fbb64a2859a9b4ee64693adb3beeab6bed547534400815cec93d5c89fe102b41",
+          "deploy/production/migration-analysis/backend.hcl": "f31671568e7a43ed06db313be40962edb7b0711c200fd6c9d7a89d966d753af0",
+          "deploy/production/migration-analysis/iam-spec/analysis-task-policy.json": "2e5f54a21d92e2a08560ca341fc6d8efaa1875c82881da4e2f3e06bfd2565a88",
+          "deploy/production/migration-analysis/iam-spec/executor-policy.json": "23a3cd1244526e488470e50fd1faadc1f76495576403332c1aad08a4dbe8f724",
+          "deploy/production/migration-analysis/iam-spec/expiry-readonly-policy.json": "b3615af7026306a7165fbc2e9a634c9a413333070ff96791d1058bd2422e4779",
+          "deploy/production/migration-analysis/main.tf": "8aba9932ed4c1dad15a61671ba3ef787b52cae0711a39da7dba95fc192551f54",
+          "deploy/production/migration-analysis/outputs.tf": "535c53c5b94674005d9c10c3532f45a2e5d8543d9a4d4cf3b604d179c85dbbc3",
+          "deploy/production/migration-analysis/provision_readonly_role.sql": "24a8ed5bef5eaef28f7595ce339fee6c9c24a0a58bde84ad71326e5dcac91f52",
+          "deploy/production/migration-analysis/test_verify_scripts.py": "1a55f8822b8bfb8a7652c07222c8f806795c59e019aeb7406bfe10bd26ee159f",
+          "deploy/production/migration-analysis/variables.tf": "a3e9c8f22a559903ac9ff993646c0ec794dfdcf8c5142616a710335064c128de",
+          "deploy/production/migration-analysis/verify_expiry.py": "2a51992b6ebef4b5e0338e00d1b8476959c0d5364a957f8f66595f1efff8fd70",
+          "deploy/production/migration-analysis/verify_isolation.py": "7e85417f1025ce87b883cf62ef7921c8075f63f1c8e1aae4126b1dc83f3e8ea9",
+          "deploy/production/migration-analysis/verify_plan.py": "8f2934e390276acb02d447a5e768e089abc199c9651776c893a8e79e95398a16",
+          "deploy/production/migration-analysis/versions.tf": "478fa6e06abf2f9cc541a19ae0f6efbc4fa61b86fad01e3d2dbd99979707769f"
+        },
+        "required_reviewers": [
+          "SaurabhVermaIN"
+        ],
+        "required_controls": [
+          "github-actions-oidc-only",
+          "plan-apply-separation",
+          "no-apply-from-pull-request",
+          "environment-approval-before-apply",
+          "exact-head-and-file-sha256"
+        ],
+        "risk": "critical"
       }
     ],
     "pr_consolidation_policy": {
