@@ -1,4 +1,4 @@
-"""Build PR #913's exact merge tree as private, unpublished OCI candidates.
+"""Build PR #915's exact merge tree as private, unpublished OCI candidates.
 
 The reviewed PR head supplies QA evidence. Its merge commit has the identical
 Git tree and is the only commit this short-lived builder accepts. No AWS
@@ -24,11 +24,11 @@ from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
 
-MERGE = "47e09e3b24cb1626502f6fd484b2c6829a4ef2c9"
-HEAD = "ae214e949b5247429ba44457048175de7b0d04fa"
-BASE = "7ddb93c056e9a72d44f97780777f20ae1793a333"
-QA_RELEASE = "pr-qa-v1-rc458"
-QA_SHA = "3bf0da3d8262c020e123c652b9805c03f9e31253"
+MERGE = "b42e5db02451b11f25de95c5fd0cd3bb3442ff06"
+HEAD = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
+BASE = "7a3d88fc734398de6aa0f75c564e2e847057cdf7"
+QA_RELEASE = "pr-qa-v1-rc460"
+QA_SHA = "5ac4941de808a23218be6d18cc9949432abd3f7e"
 MAX_IMAGE = 4 * 1024**3
 MAX_JSON = 1024 * 1024
 OCI_IMAGE = "application/vnd.oci.image.manifest.v1+json"
@@ -197,7 +197,7 @@ def verify_release(manifest, environment, central_sha):
     if (
         manifest["application"]["source_sha"] != HEAD
         or manifest["base_sha"] != BASE
-        or manifest["promotion_pr"] != 913
+        or manifest["promotion_pr"] != 915
         or manifest["qa_evidence"]["policy_release"] != QA_RELEASE
         or manifest["qa_evidence"]["policy_sha"] != QA_SHA
         or any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS)
@@ -212,7 +212,7 @@ def verify_release(manifest, environment, central_sha):
     )
     policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
     verify_issued_windows(manifest, api=github_api, activated_policies=policies)
-    pr = github_api("repos/Synergie-ITCI/programme-management-platform/pulls/913")
+    pr = github_api("repos/Synergie-ITCI/programme-management-platform/pulls/915")
     if pr.get("merge_commit_sha") != MERGE:
         raise ValueError("Approved merge SHA differs")
     commits = [
@@ -342,7 +342,7 @@ def main():
         raise ValueError("Executing central checkout differs")
     verify_release(manifest, environment, args.central_sha)
     build(manifest, args.candidate, args.output, environment)
-    print("Exact PR #913 OCI candidates built and verified without AWS or publication")
+    print("Exact PR #915 OCI candidates built and verified without AWS or publication")
 
 
 if __name__ == "__main__":
