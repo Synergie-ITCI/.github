@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
-from candidate_images import BASE, HEAD, QA_RELEASE, QA_SHA
+from candidate_publication import BASE, HEAD, QA_RELEASE, QA_SHA
 from candidate_publication import (
     BUILDER_CALLER,
     BUILDER_SHA,
