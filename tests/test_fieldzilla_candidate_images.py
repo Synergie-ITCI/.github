@@ -88,6 +88,9 @@ def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=F
 class CandidateImagesTests(unittest.TestCase):
     def test_builder_accepts_only_exact_pr929_review_merge_and_artifact_name(self):
         head, base, merge, qa_release, qa_sha = RELEASES[929]
+        self.assertEqual((qa_release, qa_sha), (
+            "pr-qa-v1-rc469", "0ed244f0ea555ea8b65f42d54eb9860dc7f121ba"
+        ))
         manifest = {
             "operation": "prepare", "scope": "production-images",
             "application": {"source_sha": head}, "caller_sha": "b" * 40,
