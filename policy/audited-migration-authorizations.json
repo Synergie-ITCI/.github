@@ -285,5 +285,25 @@
     "issued_at": "2026-11-28T04:20:20Z",
     "expires_at": "2026-11-29T03:20:20Z",
     "purpose": "Review exact PR #889 migration 0082 from production 0041+0081 to 0041+0082. It extends the report export dataset constraint and inserts two distinct, ungranted clinical export permissions. The downgrade deletes only those permissions after refusing any audit history or active grants. This review does not authorize production execution."
+  },
+  {
+    "authorization_id": "0b891788-b019-4508-8aef-b5f032499e71",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 913,
+    "expected_head_sha": "ae214e949b5247429ba44457048175de7b0d04fa",
+    "expected_base_sha": "7ddb93c056e9a72d44f97780777f20ae1793a333",
+    "head_ref": "feat/configurable-dashboard-completion",
+    "base_ref": "main",
+    "migration_path": "apps/api/alembic/versions/20261130_0083_dashboard_aggregate_export.py",
+    "migration_sha256": "383217777ed62d223dd267862c0b939d78f98d963a6c4726e333cac187541ab3",
+    "delete_fingerprints": [],
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-11-30T04:44:08Z",
+    "expires_at": "2026-11-30T16:44:08Z",
+    "purpose": "Review exact PR #913 migration 0083 from 0041+0082 to 0041+0083. It extends the report export dataset CHECK and inserts one ungranted dashboard aggregate export permission. The downgrade refuses when audit history or a grant exists. This record does not authorize production execution."
   }
 ]

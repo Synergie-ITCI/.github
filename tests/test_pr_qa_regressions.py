@@ -5939,6 +5939,22 @@ exit 0
         self.assertEqual(report_json["summary"]["gate_statuses"]["Migration Risk"], "FAIL")
         self.assertIn("CRITICAL migration risk", report)
 
+    def test_alembic_versions_are_counted_as_migrations(self) -> None:
+        repo, base = self.init_repo("alembic-versions-migration")
+        self.write(
+            repo / "apps" / "api" / "alembic" / "versions" / "0083_export.py",
+            "def upgrade():\n    op.create_check_constraint('ck_export', 'exports', 'enabled')\n",
+        )
+        self.commit(repo, "feat: add Alembic revision")
+
+        code, report, report_json, _ = self.run_engine_with_artifacts(
+            repo, base, static_only=True
+        )
+
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report_json["summary"]["baseline_alignment"]["migration_count"], 1)
+        self.assertEqual(report_json["summary"]["gate_statuses"]["Migration Risk"], "WARNING")
+
     def test_unknown_executable_language_fails(self) -> None:
         repo, base = self.init_repo("unknown-exec")
         self.write(repo / "src" / "server.js", "module.exports = () => 1\n")

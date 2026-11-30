@@ -5729,7 +5729,7 @@ def gate_database_safety(ctx: PRContext) -> list[CheckResult]:
         context_cache(ctx)["audited_migration_used"] = True
     if review_errors:
         return [failed("Migration Risk", None, "Audited migration approval failed closed.", review_errors, score=30)]
-    migration_patterns = ["**/migrations/**", "**/migration/**", "database/**", "db/migrate/**", "**/*.sql"]
+    migration_patterns = ["**/migrations/**", "**/migration/**", "**/alembic/versions/**", "database/**", "db/migrate/**", "**/*.sql"]
     migrations = [path for path in ctx.changed_files if match_any(path, migration_patterns)]
     if not migrations:
         return [passed("Migration Risk", None, "No database migration files changed.")]
@@ -7297,7 +7297,7 @@ def build_technical_baseline_summary(ctx: PRContext) -> dict[str, Any]:
 
 
 def build_baseline_summary(ctx: PRContext, git_context: dict[str, Any], results: list[CheckResult]) -> dict[str, Any]:
-    migration_patterns = ["**/migrations/**", "**/migration/**", "database/**", "db/migrate/**", "**/*.sql"]
+    migration_patterns = ["**/migrations/**", "**/migration/**", "**/alembic/versions/**", "database/**", "db/migrate/**", "**/*.sql"]
     env_files = [
         rel
         for rel in ctx.changed_files
