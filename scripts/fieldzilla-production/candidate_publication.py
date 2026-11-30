@@ -1,4 +1,4 @@
-"""Approve and promote immutable PR #893 OCI archives without rebuilding them.
+"""Approve and promote immutable PR #915 OCI archives without rebuilding them.
 
 The candidate artifact is private to the application repository. Its exact
 archive, inner image digests, build run, toolchain and QA identities are bound
@@ -36,20 +36,34 @@ from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
 
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
-# Publication remains pinned to the already reviewed PR #893 candidate lane in
-# this builder-only release. PR #913 publication needs a later immutable review
-# of its actual candidate digests and build provenance.
-MERGE = "08b9c6b49715362fa2f9148cd965cd37d13141eb"
-HEAD = "2ca496646c82ea82a3d3b60de9e8ed4e225e4316"
-BASE = "29124c8a6b7b039c493ce74fb13e5158c84779ca"
-QA_RELEASE = "pr-qa-v1-rc448"
-QA_SHA = "a0fa747716291a09f9411d1eac92449b1e60e758"
-ARTIFACT_NAME = "fieldzilla-pr893-candidate-images-" + MERGE
-TREE = "32cd5ad4563b5105fd3ce9d089810eeced1c88d2"
-BUILDER_TAG = "pr-qa-v1-rc450"
-BUILDER_SHA = "c5aa7dddd77802b739596d678a92e96279bb9917"
-BUILDER_CALLER = "c31310eee291bc7f15aca3f12ed484d684c7d2f7"
+# Publication accepts only the independently verified PR #915 build artifact.
+# A later reviewed manifest and separate owner approval remain mandatory.
+MERGE = "b42e5db02451b11f25de95c5fd0cd3bb3442ff06"
+HEAD = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
+BASE = "7a3d88fc734398de6aa0f75c564e2e847057cdf7"
+QA_RELEASE = "pr-qa-v1-rc460"
+QA_SHA = "5ac4941de808a23218be6d18cc9949432abd3f7e"
+ARTIFACT_NAME = "fieldzilla-pr915-candidate-images-" + MERGE
+TREE = "aeb229653700814486dc8a65da65b23cffb091d0"
+BUILDER_TAG = "pr-qa-v1-rc461"
+BUILDER_SHA = "0dbf53196a490e64275fb172d97feb17e71fd2a3"
+BUILDER_CALLER = "ccfa347669690944f9c4b901a69da1dc14d94886"
 FIELDS = {"artifact_id", "run_id", "archive_sha256", "images"}
+CANDIDATE_ARTIFACT_ID = 15352123079
+CANDIDATE_RUN_ID = 46364595396
+CANDIDATE_ARCHIVE_SHA256 = (
+    "dafc6f09fc72352bcc8f225128d7a0b2763b4afbe5389d0d5b55ace6d6313cba"
+)
+CANDIDATE_IMAGES = {
+    "api": {
+        "image_digest": "sha256:19f6f28148bb59feef7f1c13dc1a36bf7d8c82dfba0dab6a3653ad282cb0764c",
+        "archive_sha256": "4c0362892b7ca695dede30dd608ad58c80d3d61470d29a18b5d91c700997fadc",
+    },
+    "admin-web": {
+        "image_digest": "sha256:307b922e9b804a17b32c28ca1ff3e0119321deb07f0f092049a3d36ea706efe9",
+        "archive_sha256": "33d1af711cb5d9fd142c87626bd4f3aaa8057c49e962bd374aa7b03a2cbbdf0b",
+    },
+}
 
 
 def validate_manifest(manifest):
@@ -76,7 +90,7 @@ def validate_manifest(manifest):
     if (
         manifest["application"]["source_sha"] != HEAD
         or manifest["base_sha"] != BASE
-        or manifest["promotion_pr"] != 893
+        or manifest["promotion_pr"] != 915
         or manifest["qa_evidence"]["policy_release"] != QA_RELEASE
         or manifest["qa_evidence"]["policy_sha"] != QA_SHA
         or not isinstance(candidate, dict)
@@ -88,6 +102,12 @@ def validate_manifest(manifest):
         or not re.fullmatch(r"[0-9a-f]{64}", str(candidate["archive_sha256"]))
         or not isinstance(candidate["images"], dict)
         or set(candidate["images"]) != set(KINDS)
+        or candidate != {
+            "artifact_id": CANDIDATE_ARTIFACT_ID,
+            "run_id": CANDIDATE_RUN_ID,
+            "archive_sha256": CANDIDATE_ARCHIVE_SHA256,
+            "images": CANDIDATE_IMAGES,
+        }
     ):
         raise ValueError("Candidate release identity or artifact binding differs")
     for kind in KINDS:
@@ -111,7 +131,7 @@ def verify_release(manifest, environment, central_sha):
     )
     policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
     verify_issued_windows(manifest, api=github_api, activated_policies=policies)
-    pr = github_api(f"repos/{REPOSITORY}/pulls/893")
+    pr = github_api(f"repos/{REPOSITORY}/pulls/915")
     if pr.get("merge_commit_sha") != MERGE:
         raise ValueError("Approved merge identity differs")
 
@@ -288,7 +308,7 @@ def approved_receipt(raw, manifest, environment, comment_id):
         api=github_api,
         raw_manifest=raw,
         operation="prepare",
-        promotion_pr=893,
+        promotion_pr=915,
         comment_id=comment_id,
         expires_at=manifest["expires_at"],
         caller_sha=manifest["caller_sha"],

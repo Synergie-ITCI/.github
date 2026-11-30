@@ -1,5 +1,6 @@
 """Cross-run candidate publication accepts only the exact reviewed artifact."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +8,18 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
-from candidate_publication import BASE, HEAD, QA_RELEASE, QA_SHA
+from candidate_publication import (
+    ARTIFACT_NAME,
+    BASE,
+    CANDIDATE_ARCHIVE_SHA256,
+    CANDIDATE_ARTIFACT_ID,
+    CANDIDATE_IMAGES,
+    CANDIDATE_RUN_ID,
+    HEAD,
+    MERGE,
+    QA_RELEASE,
+    QA_SHA,
+)
 from candidate_publication import (
     BUILDER_CALLER,
     BUILDER_SHA,
@@ -29,20 +41,20 @@ class CandidatePublicationTests(unittest.TestCase):
             "application": {"source_sha": HEAD},
             "caller_sha": self.caller,
             "base_sha": BASE,
-            "central_tag": "pr-qa-v1-rc449",
+            "central_tag": "pr-qa-v1-rc462",
             "central_sha": "c" * 40,
-            "promotion_pr": 893,
-            "expires_at": "2026-11-29T12:00:00Z",
+            "promotion_pr": 915,
+            "expires_at": "2026-11-30T12:00:00Z",
             "review_authorizations": {
-                "baseline": "2ac1cdac-6cf6-46d3-94a7-fc9301496682",
-                "sql": None,
+                "baseline": "f9e28081-2e4d-498d-a4a4-8d1f27f3774a",
+                "sql": "840ede90-5881-46b2-82ae-d3bf585b3abf",
             },
             "qa_evidence": {
                 "policy_release": QA_RELEASE,
                 "policy_sha": QA_SHA,
-                "run_id": 46227791535,
-                "artifact_id": 15302120187,
-                "archive_sha256": "d" * 64,
+                "run_id": 46358616723,
+                "artifact_id": 15351500368,
+                "archive_sha256": "b6c2ed3acbcf14445574188dfc9abfa9e71b562ecaa6f7700e237389405f59e5",
             },
             "recipes": {
                 kind: {"path": "apps/" + kind + "/Dockerfile", "sha256": "e" * 64}
@@ -50,16 +62,10 @@ class CandidatePublicationTests(unittest.TestCase):
             },
             "existing_images": {"api": None, "admin-web": None},
             "candidate_images": {
-                "artifact_id": 123,
-                "run_id": 456,
-                "archive_sha256": "f" * 64,
-                "images": {
-                    kind: {
-                        "image_digest": "sha256:" + char * 64,
-                        "archive_sha256": char * 64,
-                    }
-                    for kind, char in (("api", "1"), ("admin-web", "2"))
-                },
+                "artifact_id": CANDIDATE_ARTIFACT_ID,
+                "run_id": CANDIDATE_RUN_ID,
+                "archive_sha256": CANDIDATE_ARCHIVE_SHA256,
+                "images": {kind: row.copy() for kind, row in CANDIDATE_IMAGES.items()},
             },
         }
 
@@ -67,24 +73,30 @@ class CandidatePublicationTests(unittest.TestCase):
         self.assertEqual(
             validate_manifest(self.manifest), self.manifest["candidate_images"]
         )
-        self.manifest["candidate_images"]["images"]["api"]["image_digest"] = (
-            "sha256:" + "3" * 64
-        )
-        # A different digest is a different approvable manifest; missing or malformed is rejected.
-        del self.manifest["candidate_images"]["images"]["admin-web"]["archive_sha256"]
-        with self.assertRaises(ValueError):
-            validate_manifest(self.manifest)
+        candidate = self.manifest["candidate_images"]
+        for target, key, wrong in (
+            (candidate, "artifact_id", CANDIDATE_ARTIFACT_ID + 1),
+            (candidate, "run_id", CANDIDATE_RUN_ID + 1),
+            (candidate, "archive_sha256", "0" * 64),
+            (candidate["images"]["api"], "image_digest", "sha256:" + "3" * 64),
+            (candidate["images"]["admin-web"], "archive_sha256", "4" * 64),
+        ):
+            original = target[key]
+            target[key] = wrong
+            with self.subTest(key=key, wrong=wrong), self.assertRaises(ValueError):
+                validate_manifest(self.manifest)
+            target[key] = original
 
     def test_artifact_rejects_wrong_run_branch_and_digest(self):
         candidate = self.manifest["candidate_images"]
         artifact = {
-            "id": 123,
-            "name": "fieldzilla-pr893-candidate-images-08b9c6b49715362fa2f9148cd965cd37d13141eb",
+            "id": CANDIDATE_ARTIFACT_ID,
+            "name": ARTIFACT_NAME,
             "expired": False,
-            "digest": "sha256:" + "f" * 64,
+            "digest": "sha256:" + CANDIDATE_ARCHIVE_SHA256,
             "size_in_bytes": 512,
             "workflow_run": {
-                "id": 456,
+                "id": CANDIDATE_RUN_ID,
                 "head_sha": self.caller,
                 "head_branch": "main",
                 "repository_id": 1315697868,
@@ -92,7 +104,7 @@ class CandidatePublicationTests(unittest.TestCase):
             },
         }
         run = {
-            "id": 456,
+            "id": CANDIDATE_RUN_ID,
             "head_sha": self.caller,
             "event": "workflow_dispatch",
             "run_attempt": 1,
@@ -138,7 +150,7 @@ class CandidatePublicationTests(unittest.TestCase):
         digest = "sha256:" + "1" * 64
         with patch("candidate_publication.command") as command:
             command.return_value = (
-                '{"images":[{"imageId":{"imageTag":"08b9c6b49715362fa2f9148cd965cd37d13141eb",'
+                '{"images":[{"imageId":{"imageTag":"' + MERGE + '",'
                 '"imageDigest":"' + digest + '"}}],"failures":[]}'
             ).encode()
             self.assertEqual(ecr_image_digest("api"), digest)
@@ -148,6 +160,23 @@ class CandidatePublicationTests(unittest.TestCase):
             command.return_value = b'{"images":[],"failures":[{"failureCode":"AccessDenied"}]}'
             with self.assertRaises(ValueError):
                 ecr_image_digest("admin-web")
+
+    def test_rc462_publisher_trust_changes_only_immutable_workflow_ref(self):
+        old = json.loads(
+            (ROOT / "iam/fieldzilla-pr893-rc451-publisher-trust.json").read_text()
+        )
+        new = json.loads(
+            (ROOT / "iam/fieldzilla-pr915-rc462-publisher-trust.json").read_text()
+        )
+        condition = new["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual(
+            condition["token.actions.githubusercontent.com:job_workflow_ref"],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc462",
+        )
+        old["Statement"][0]["Condition"]["StringEquals"][
+            "token.actions.githubusercontent.com:job_workflow_ref"
+        ] = condition["token.actions.githubusercontent.com:job_workflow_ref"]
+        self.assertEqual(new, old)
 
     def test_recovery_keeps_original_candidate_build_provenance(self):
         metadata = {
