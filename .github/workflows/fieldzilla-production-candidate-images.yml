@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   build:
-    name: Build and verify unpublished PR 893 OCI candidates
+    name: Build and verify unpublished PR 913 OCI candidates
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -104,7 +104,7 @@ jobs:
           ref: ${{ inputs.workflow-tag }}
           path: .central-framework
           persist-credentials: false
-      - name: Verify central release and exact PR 893 merge checkout
+      - name: Verify central release and exact PR 913 merge checkout
         run: |
           set -euo pipefail
           test "$(git -C .central-framework rev-parse HEAD)" = "${EXPECTED_CENTRAL}"
@@ -113,7 +113,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Synergie-ITCI/programme-management-platform
-          ref: 08b9c6b49715362fa2f9148cd965cd37d13141eb
+          ref: 47e09e3b24cb1626502f6fd484b2c6829a4ef2c9
           path: .candidate
           persist-credentials: false
       - name: Enable ARM64 emulation
@@ -133,7 +133,7 @@ jobs:
         id: archive
         uses: actions/upload-artifact@v4
         with:
-          name: fieldzilla-pr893-candidate-images-08b9c6b49715362fa2f9148cd965cd37d13141eb
+          name: fieldzilla-pr913-candidate-images-47e09e3b24cb1626502f6fd484b2c6829a4ef2c9
           path: |
             ${{ runner.temp }}/fieldzilla-candidate-images/api.oci.tar
             ${{ runner.temp }}/fieldzilla-candidate-images/admin-web.oci.tar

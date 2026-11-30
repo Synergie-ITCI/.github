@@ -19,7 +19,7 @@ from pathlib import Path
 
 from application_runner import github_api
 from approval_receipts import ApprovalReceipt
-from candidate_images import BASE, HEAD, MERGE, QA_RELEASE, QA_SHA, verify_oci
+from candidate_images import verify_oci
 from execution_artifact import _unique_object, read_manifest_artifact
 from image_artifact import MAX_ARCHIVE, MAX_UNCOMPRESSED, checksum
 from image_publication import (
@@ -36,6 +36,14 @@ from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
 
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
+# Publication remains pinned to the already reviewed PR #893 candidate lane in
+# this builder-only release. PR #913 publication needs a later immutable review
+# of its actual candidate digests and build provenance.
+MERGE = "08b9c6b49715362fa2f9148cd965cd37d13141eb"
+HEAD = "2ca496646c82ea82a3d3b60de9e8ed4e225e4316"
+BASE = "29124c8a6b7b039c493ce74fb13e5158c84779ca"
+QA_RELEASE = "pr-qa-v1-rc448"
+QA_SHA = "a0fa747716291a09f9411d1eac92449b1e60e758"
 ARTIFACT_NAME = "fieldzilla-pr893-candidate-images-" + MERGE
 TREE = "32cd5ad4563b5105fd3ce9d089810eeced1c88d2"
 BUILDER_TAG = "pr-qa-v1-rc450"
