@@ -73,11 +73,22 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(any("-migration:" in resource for resource in rows["RunOnlyAttestationAndMigrationFamilies"]["Resource"]))
         self.assertTrue(any("-api:" in resource for resource in rows["RunOnlyAttestationAndMigrationFamilies"]["Resource"]))
 
-    def test_pr893_pre_stop_probe_can_run_only_the_worker_family(self):
-        inputs = copy.deepcopy(self.inputs)
-        inputs["promotion_pr"] = 893
+    def test_reviewed_pre_stop_probe_can_run_only_the_worker_family(self):
         prior = deployment_policy(self.inputs)
-        current = deployment_policy(inputs)
+        for promotion_pr in (893, 915):
+            with self.subTest(promotion_pr=promotion_pr):
+                inputs = copy.deepcopy(self.inputs)
+                inputs["promotion_pr"] = promotion_pr
+                current = deployment_policy(inputs)
+                self.assertEqual(
+                    [row for row in current["Statement"] if row["Sid"] != "ReadOnlyCandidateAttestations"],
+                    [row for row in deployment_policy({**self.inputs, "promotion_pr": 893})["Statement"] if row["Sid"] != "ReadOnlyCandidateAttestations"],
+                )
+                self.assertEqual(
+                    next(row for row in current["Statement"] if row["Sid"] == "ReadOnlyCandidateAttestations"),
+                    next(row for row in deployment_policy({**self.inputs, "promotion_pr": 893})["Statement"] if row["Sid"] == "ReadOnlyCandidateAttestations"),
+                )
+        current = deployment_policy({**self.inputs, "promotion_pr": 915})
         sid = "RunOnlyAttestationAndMigrationFamilies"
         before = next(row for row in prior["Statement"] if row["Sid"] == sid)
         after = next(row for row in current["Statement"] if row["Sid"] == sid)

@@ -20,7 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from application_plan import REGISTRY, ACCOUNT, REGION, render
-from issued_windows import PR893_MERGE, SQL_FREE_PR893_BASE, SQL_FREE_PR893_SOURCE
+from issued_windows import (
+    PR893_MERGE,
+    PR915_BASE,
+    PR915_MERGE,
+    PR915_SOURCE,
+    SQL_FREE_PR893_BASE,
+    SQL_FREE_PR893_SOURCE,
+)
 
 
 class ExecutionError(RuntimeError):
@@ -32,12 +39,16 @@ class RuntimeNotReady(ExecutionError):
 
 
 def registry_source_tag(manifest: dict[str, Any]) -> str:
-    """PR #893's reviewed head has the same tree as its published merge image."""
+    """Exact reviewed heads use their verified, identical-tree merge images."""
     source = manifest["application"]["source_sha"]
     if manifest.get("scope") == "production" and manifest.get("promotion_pr") == 893:
         if source != SQL_FREE_PR893_SOURCE or manifest.get("base_sha") != SQL_FREE_PR893_BASE:
             raise ExecutionError("PR #893 reviewed source/base differs")
         return PR893_MERGE
+    if manifest.get("scope") == "production" and manifest.get("promotion_pr") == 915:
+        if source != PR915_SOURCE or manifest.get("base_sha") != PR915_BASE:
+            raise ExecutionError("PR #915 reviewed source/base differs")
+        return PR915_MERGE
     return source
 
 
@@ -568,8 +579,8 @@ class Executor:
 
     def attest_queue_pre_stop(self):
         """Check aggregate outbox counts before changing any live service."""
-        if not self.has_worker or self.manifest.get("promotion_pr") != 893:
-            raise ExecutionError("Pre-stop queue proof is limited to PR #893 production")
+        if not self.has_worker or self.manifest.get("promotion_pr") not in {893, 915}:
+            raise ExecutionError("Pre-stop queue proof is limited to reviewed production releases")
         prior = self.manifest["prior_tasks"]["worker"]
         reply = self.aws("ecs", "describe-task-definition", {"taskDefinition": prior})
         definition = reply.get("taskDefinition", {})

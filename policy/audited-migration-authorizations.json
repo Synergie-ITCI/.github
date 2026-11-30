@@ -305,5 +305,25 @@
     "issued_at": "2026-11-30T04:44:08Z",
     "expires_at": "2026-11-30T16:44:08Z",
     "purpose": "Review exact PR #913 migration 0083 from 0041+0082 to 0041+0083. It extends the report export dataset CHECK and inserts one ungranted dashboard aggregate export permission. The downgrade refuses when audit history or a grant exists. This record does not authorize production execution."
+  },
+  {
+    "authorization_id": "840ede90-5881-46b2-82ae-d3bf585b3abf",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 915,
+    "expected_head_sha": "a4488b59f7a58e92195abb6e1196a8a1bcb9240a",
+    "expected_base_sha": "7a3d88fc734398de6aa0f75c564e2e847057cdf7",
+    "head_ref": "fix/fieldzilla-pr913-safe-downgrade",
+    "base_ref": "main",
+    "migration_path": "apps/api/alembic/versions/20261130_0083_dashboard_aggregate_export.py",
+    "migration_sha256": "e4fcfdf0295f7e4e150d29d33aa931c273ffd9432f06fe0b006721ab86c57789",
+    "delete_fingerprints": [],
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-11-30T05:25:15Z",
+    "expires_at": "2026-11-30T17:25:15Z",
+    "purpose": "Review exact PR #915 correction to migration 0083 from deployed 0041+0082 to 0041+0083. Its downgrade preserves the inert, ungranted permission row; upgrade is unchanged and idempotent. This record does not authorize production execution."
   }
 ]
