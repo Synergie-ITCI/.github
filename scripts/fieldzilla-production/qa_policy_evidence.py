@@ -22,6 +22,9 @@ from pathlib import Path
 from execution_artifact import _unique_object
 from execution_gate import REPOSITORY
 from issued_windows import (
+    PR915_MIGRATION,
+    PR915_MIGRATION_SHA256,
+    PR915_SOURCE,
     SQL_FREE_PRODUCTION_BASE,
     SQL_FREE_PRODUCTION_SOURCE,
     is_sql_free_update,
@@ -265,6 +268,19 @@ def read_detector_run_log_archive(archive):
         raise ValueError("QA run-log archive is invalid") from error
 
 
+def reviewed_migration_pr_status(manifest, path, digest, review_id):
+    """PR #915 amended an existing migration; all other reviewed migrations are additions."""
+    if (
+        manifest.get("promotion_pr") == 915
+        and manifest.get("application", {}).get("source_sha") == PR915_SOURCE
+        and path == PR915_MIGRATION
+        and digest == PR915_MIGRATION_SHA256
+        and review_id == "840ede90-5881-46b2-82ae-d3bf585b3abf"
+    ):
+        return "modified"
+    return "added"
+
+
 def verify_independently_reviewed_migration(manifest, *, api, policies):
     """Bind an ordinary QA result to the exact audited migration and DB heads."""
     review_id = manifest["review_authorizations"]["sql"]
@@ -335,7 +351,9 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
             break
     else:
         raise ValueError("Exact PR file evidence exceeds bounded read")
-    if len(found) != 1 or found[0].get("status") != "added":
+    if len(found) != 1 or found[0].get("status") != reviewed_migration_pr_status(
+        manifest, path, digest, review_id
+    ):
         raise ValueError("Reviewed migration is absent from the exact PR")
 
 

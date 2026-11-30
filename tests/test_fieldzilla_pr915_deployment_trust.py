@@ -24,6 +24,22 @@ class FieldzillaPr915DeploymentTrustTests(unittest.TestCase):
         old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
         self.assertEqual(new, old)
 
+    def test_rc464_changes_only_the_reviewed_executor_pin(self):
+        old = json.loads(
+            (ROOT / "iam/fieldzilla-pr915-rc463-deploy-trust.json").read_text()
+        )
+        new = json.loads(
+            (ROOT / "iam/fieldzilla-pr915-rc464-deploy-trust.json").read_text()
+        )
+        key = "token.actions.githubusercontent.com:job_workflow_ref"
+        condition = new["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual(
+            condition[key],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-application.yml@refs/tags/pr-qa-v1-rc464",
+        )
+        old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
+        self.assertEqual(new, old)
+
 
 if __name__ == "__main__":
     unittest.main()
