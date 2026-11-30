@@ -1,4 +1,4 @@
-"""Approve and promote immutable PR #915 OCI archives without rebuilding them.
+"""Approve and promote exact reviewed OCI archives without rebuilding them.
 
 The candidate artifact is private to the application repository. Its exact
 archive, inner image digests, build run, toolchain and QA identities are bound
@@ -36,7 +36,7 @@ from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
 
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
-# Publication accepts only the independently verified PR #915 build artifact.
+# Each listed release binds one independently verified private build artifact.
 # A later reviewed manifest and separate owner approval remain mandatory.
 MERGE = "b42e5db02451b11f25de95c5fd0cd3bb3442ff06"
 HEAD = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
@@ -65,6 +65,52 @@ CANDIDATE_IMAGES = {
     },
 }
 
+RELEASES = {
+    915: {
+        "head": HEAD, "base": BASE, "merge": MERGE, "tree": TREE,
+        "qa_release": QA_RELEASE, "qa_sha": QA_SHA,
+        "artifact_name": ARTIFACT_NAME, "builder_tag": BUILDER_TAG,
+        "builder_sha": BUILDER_SHA, "builder_caller": BUILDER_CALLER,
+        "candidate": {
+            "artifact_id": CANDIDATE_ARTIFACT_ID, "run_id": CANDIDATE_RUN_ID,
+            "archive_sha256": CANDIDATE_ARCHIVE_SHA256, "images": CANDIDATE_IMAGES,
+        },
+    },
+    923: {
+        "head": "c02a430e18a7f1caaf9e8ace7d8a9a7e991b30e8",
+        "base": "05284504c9d14d8d909c66b6677b77828ef484aa",
+        "merge": "8f1b1d0db144bdaa46d0175934cc22cf390bba7e",
+        "tree": "9b6257484dc8d06f0f86a95192224233b7e8a271",
+        "qa_release": "pr-qa-v1-rc465",
+        "qa_sha": "dc332932a55536d5e22c5a37ff9c21ce8662b82f",
+        "artifact_name": "fieldzilla-pr923-candidate-images-8f1b1d0db144bdaa46d0175934cc22cf390bba7e",
+        "builder_tag": "pr-qa-v1-rc466",
+        "builder_sha": "47bf961885cc55e97d18e066e5f744715c6e6362",
+        "builder_caller": "fef70e336f3a79b4537fae120a0ff6442f6eb548",
+        "candidate": {
+            "artifact_id": 15389033570, "run_id": 46438766594,
+            "archive_sha256": "89b2a25e3477753d09b7816dcffb708faf6e27389fa047e753d2c1720b5d48b5",
+            "images": {
+                "api": {
+                    "image_digest": "sha256:935b34afba6bc6deb438cdf22259ae51b892fce22647ac81708cd8a665297541",
+                    "archive_sha256": "78eeafa5ed373b11419f391f65bf068b250332350883211419394d6c2cf99694",
+                },
+                "admin-web": {
+                    "image_digest": "sha256:ce3934bba57218eba6d14c1ea09a69cb0f036880c6314d83131c2c46d0f844b2",
+                    "archive_sha256": "85d96fae10c8828498e1bc7f7cb7a59573ec4871301e9218ee29b93277d2d291",
+                },
+            },
+        },
+    },
+}
+
+
+def release_for(manifest):
+    release = RELEASES.get(manifest.get("promotion_pr"))
+    if release is None:
+        raise ValueError("Publication is outside the exact reviewed releases")
+    return release
+
 
 def validate_manifest(manifest):
     if not isinstance(manifest, dict) or set(manifest) != {
@@ -86,13 +132,13 @@ def validate_manifest(manifest):
         raise ValueError("Publication request must bind the candidate artifact")
     base = {key: value for key, value in manifest.items() if key != "candidate_images"}
     validate_request(base)
+    release = release_for(manifest)
     candidate = manifest["candidate_images"]
     if (
-        manifest["application"]["source_sha"] != HEAD
-        or manifest["base_sha"] != BASE
-        or manifest["promotion_pr"] != 915
-        or manifest["qa_evidence"]["policy_release"] != QA_RELEASE
-        or manifest["qa_evidence"]["policy_sha"] != QA_SHA
+        manifest["application"]["source_sha"] != release["head"]
+        or manifest["base_sha"] != release["base"]
+        or manifest["qa_evidence"]["policy_release"] != release["qa_release"]
+        or manifest["qa_evidence"]["policy_sha"] != release["qa_sha"]
         or not isinstance(candidate, dict)
         or set(candidate) != FIELDS
         or any(
@@ -102,12 +148,7 @@ def validate_manifest(manifest):
         or not re.fullmatch(r"[0-9a-f]{64}", str(candidate["archive_sha256"]))
         or not isinstance(candidate["images"], dict)
         or set(candidate["images"]) != set(KINDS)
-        or candidate != {
-            "artifact_id": CANDIDATE_ARTIFACT_ID,
-            "run_id": CANDIDATE_RUN_ID,
-            "archive_sha256": CANDIDATE_ARCHIVE_SHA256,
-            "images": CANDIDATE_IMAGES,
-        }
+        or candidate != release["candidate"]
     ):
         raise ValueError("Candidate release identity or artifact binding differs")
     for kind in KINDS:
@@ -131,19 +172,20 @@ def verify_release(manifest, environment, central_sha):
     )
     policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
     verify_issued_windows(manifest, api=github_api, activated_policies=policies)
-    pr = github_api(f"repos/{REPOSITORY}/pulls/915")
-    if pr.get("merge_commit_sha") != MERGE:
+    pr = github_api(f"repos/{REPOSITORY}/pulls/{manifest['promotion_pr']}")
+    if pr.get("merge_commit_sha") != release_for(manifest)["merge"]:
         raise ValueError("Approved merge identity differs")
 
 
-def artifact_metadata(candidate, caller_sha):
+def artifact_metadata(candidate, caller_sha, release=None):
+    release = release or RELEASES[915]
     artifact = github_api(
         f"repos/{REPOSITORY}/actions/artifacts/{candidate['artifact_id']}"
     )
     origin = artifact.get("workflow_run", {})
     if (
         artifact.get("id") != candidate["artifact_id"]
-        or artifact.get("name") != ARTIFACT_NAME
+        or artifact.get("name") != release["artifact_name"]
         or artifact.get("expired") is not False
         or artifact.get("digest") != "sha256:" + candidate["archive_sha256"]
         or type(artifact.get("size_in_bytes")) is not int
@@ -171,9 +213,10 @@ def artifact_metadata(candidate, caller_sha):
     return artifact
 
 
-def extract_candidate(candidate, destination: Path, caller_sha: str):
+def extract_candidate(candidate, destination: Path, caller_sha: str, release=None):
     """Rehash the GitHub zip, every inner OCI archive, and image descriptors."""
-    artifact_metadata(candidate, caller_sha)
+    release = release or RELEASES[915]
+    artifact_metadata(candidate, caller_sha, release)
     destination.mkdir(mode=0o700)
     archive_path = destination / "candidate.zip"
     download(
@@ -199,9 +242,9 @@ def extract_candidate(candidate, destination: Path, caller_sha: str):
         )
         if (
             not isinstance(metadata, dict)
-            or metadata.get("merge_sha") != MERGE
-            or metadata.get("reviewed_head_sha") != HEAD
-            or metadata.get("tree_sha") != TREE
+            or metadata.get("merge_sha") != release["merge"]
+            or metadata.get("reviewed_head_sha") != release["head"]
+            or metadata.get("tree_sha") != release["tree"]
             or metadata.get("caller_sha") != caller_sha
             or metadata.get("build_run_id") != candidate["run_id"]
             or metadata.get("build_attempt") != 1
@@ -230,31 +273,32 @@ def extract_candidate(candidate, destination: Path, caller_sha: str):
                     target.write(block)
             if checksum(path) != expected_row["archive_sha256"]:
                 raise ValueError("Exact candidate OCI archive differs")
-            if verify_oci(path, MERGE)["image_digest"] != expected_row["image_digest"]:
+            if verify_oci(path, release["merge"])["image_digest"] != expected_row["image_digest"]:
                 raise ValueError("Exact OCI descriptor differs")
     return metadata
 
 
 def verify_builder(metadata, manifest):
     """A later publisher release must retain the exact original build identity."""
+    release = release_for(manifest)
     if (
-        metadata.get("central_tag") != BUILDER_TAG
-        or metadata.get("central_sha") != BUILDER_SHA
-        or metadata.get("caller_sha") != BUILDER_CALLER
+        metadata.get("central_tag") != release["builder_tag"]
+        or metadata.get("central_sha") != release["builder_sha"]
+        or metadata.get("caller_sha") != release["builder_caller"]
         or metadata.get("qa_evidence") != manifest["qa_evidence"]
         or metadata.get("recipes") != manifest["recipes"]
     ):
         raise ValueError("Candidate build provenance differs from approved request")
 
 
-def ecr_image_digest(kind):
+def ecr_image_digest(kind, merge=MERGE):
     """Read exact tag identity using the publisher's existing read permission."""
     reply = json.loads(
         command(
             [
                 "aws", "ecr", "batch-get-image", "--region", REGION,
                 "--repository-name", "synergie/fieldzilla/production/" + kind,
-                "--image-ids", "imageTag=" + MERGE, "--output", "json",
+                "--image-ids", "imageTag=" + merge, "--output", "json",
             ]
         )
     )
@@ -269,17 +313,18 @@ def ecr_image_digest(kind):
         raise ValueError("ECR image tag readback is ambiguous")
     image_id = images[0].get("imageId", {})
     digest = image_id.get("imageDigest")
-    if image_id.get("imageTag") != MERGE or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest)):
+    if image_id.get("imageTag") != merge or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest)):
         raise ValueError("ECR image tag identity differs")
     return digest
 
 
 def verify_existing_images(manifest, candidate):
+    release = release_for(manifest)
     existing = {}
     for kind in KINDS:
         expected = manifest["existing_images"][kind]
         approved = candidate["images"][kind]["image_digest"]
-        actual = ecr_image_digest(kind)
+        actual = ecr_image_digest(kind, release["merge"])
         if expected is not None and expected != approved:
             raise ValueError("Recovery digest differs from approved candidate")
         if actual != expected:
@@ -292,9 +337,10 @@ def prepare(raw, manifest, environment, central_sha, output: Path):
     if any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS):
         raise ValueError("Publication metadata preparation may not receive AWS")
     candidate = validate_manifest(manifest)
+    release = release_for(manifest)
     verify_release(manifest, environment, central_sha)
     metadata = extract_candidate(
-        candidate, output.parent / "checked-candidate", BUILDER_CALLER
+        candidate, output.parent / "checked-candidate", release["builder_caller"], release
     )
     verify_builder(metadata, manifest)
     with output.open("xb") as handle:
@@ -308,7 +354,7 @@ def approved_receipt(raw, manifest, environment, comment_id):
         api=github_api,
         raw_manifest=raw,
         operation="prepare",
-        promotion_pr=915,
+        promotion_pr=manifest["promotion_pr"],
         comment_id=comment_id,
         expires_at=manifest["expires_at"],
         caller_sha=manifest["caller_sha"],
@@ -323,11 +369,12 @@ def validate_approved(
     if any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS):
         raise ValueError("Candidate loading must precede AWS credentials")
     candidate = validate_manifest(manifest)
+    release = release_for(manifest)
     verify_release(manifest, environment, central_sha)
     receipt = approved_receipt(raw, manifest, environment, comment_id)
     receipt.verify()
     metadata = extract_candidate(
-        candidate, output / "checked-candidate", BUILDER_CALLER
+        candidate, output / "checked-candidate", release["builder_caller"], release
     )
     verify_builder(metadata, manifest)
     with (output / "validated.json").open("x") as handle:
@@ -341,6 +388,7 @@ def validate_approved(
 
 def publish(raw, manifest, environment, central_sha, output: Path, comment_id: int):
     candidate = validate_manifest(manifest)
+    release = release_for(manifest)
     verify_release(manifest, environment, central_sha)
     receipt = approved_receipt(raw, manifest, environment, comment_id)
     receipt.verify()
@@ -357,7 +405,7 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
         path = output / "checked-candidate" / (kind + ".oci.tar")
         if (
             checksum(path) != candidate["images"][kind]["archive_sha256"]
-            or verify_oci(path, MERGE)["image_digest"]
+            or verify_oci(path, release["merge"])["image_digest"]
             != candidate["images"][kind]["image_digest"]
         ):
             raise ValueError("Loaded OCI artifact changed before publication")
@@ -424,20 +472,20 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
                         "--dest-authfile", str(auth), "--digestfile", str(digestfile),
                         "oci-archive:"
                         + str(output / "checked-candidate" / (kind + ".oci.tar")),
-                        "docker://" + REGISTRY + "/" + kind + ":" + MERGE,
+                        "docker://" + REGISTRY + "/" + kind + ":" + release["merge"],
                     ],
                     timeout=900,
                 )
                 if digestfile.read_text().strip() != expected:
                     raise ValueError("Published digest differs from exact approved OCI artifact")
-            if ecr_image_digest(kind) != expected:
+            if ecr_image_digest(kind, release["merge"]) != expected:
                 raise ValueError("ECR readback differs from approved image digest")
             published[kind] = expected
         output.joinpath("registry-receipt.json").write_text(
             json.dumps(
                 {
                     "status": "EXACT_CANDIDATE_IMAGES_PUBLISHED_NOT_DEPLOYED",
-                    "merge_sha": MERGE,
+                    "merge_sha": release["merge"],
                     "candidate_artifact": candidate,
                     "digests": published,
                     "approval_receipt_id": receipt.receipt_id,
