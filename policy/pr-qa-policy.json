@@ -2793,6 +2793,23 @@
       "expires_after": "2026-11-30T17:25:15Z",
       "authorization_id": "f9e28081-2e4d-498d-a4a4-8d1f27f3774a",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 923,
+      "expected_head_sha": "c02a430e18a7f1caaf9e8ace7d8a9a7e991b30e8",
+      "expected_base_sha": "05284504c9d14d8d909c66b6677b77828ef484aa",
+      "head_ref": "feat/enterprise-dashboard-visuals",
+      "base_ref": "main",
+      "allowed_effective_additions": 756,
+      "allowed_changed_files": 24,
+      "purpose": "Bind only reviewed PR #923 dashboard visuals, merged as 8f1b1d0db144bdaa46d0175934cc22cf390bba7e, for a 12-hour release window. No QA relaxation, permission grant, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-11-30T13:38:00Z",
+      "expires_after": "2026-12-01T01:38:00Z",
+      "authorization_id": "0d3d30a3-4204-455e-b366-16b5e1d30376",
+      "relaxations": []
     }
   ]
 }
