@@ -2810,6 +2810,23 @@
       "expires_after": "2026-12-01T01:38:00Z",
       "authorization_id": "0d3d30a3-4204-455e-b366-16b5e1d30376",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 929,
+      "expected_head_sha": "62524b28e24605f68f63a6c4a6d51886f98bf179",
+      "expected_base_sha": "8438a407d843fa614d647bb0278bbc4d32fa1c83",
+      "head_ref": "fix/dashboard-actionable-otp-metrics",
+      "base_ref": "main",
+      "allowed_effective_additions": 125,
+      "allowed_changed_files": 8,
+      "purpose": "Bind only reviewed PR #929 actionable versus historical OTP dashboard metric correction, merged as b9250ebec78cba1e547a871c181a32ea4fc7b9d6, for a 12-hour release window. No QA relaxation, permission grant, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-11-30T21:10:15Z",
+      "expires_after": "2026-12-01T09:10:15Z",
+      "authorization_id": "90862baa-fb43-4b6f-80a1-6cd7ee659f03",
+      "relaxations": []
     }
   ]
 }
