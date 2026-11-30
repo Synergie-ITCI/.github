@@ -49,6 +49,28 @@ For pull requests opened by the verified GitHub identity `SaurabhVermaIN`:
 
 This path is not a QA bypass and not an administrator bypass. It is a narrow review-policy exception keyed only to the GitHub login `SaurabhVermaIN`.
 
+### Existing pull-request ruleset exception
+
+Where an existing organisation ruleset still has a native approval count that
+blocks an Executive Release Authority-authored PR, GitHub cannot record the
+author's own approval. The Executive Release Authority may use an existing
+`pull_request`-mode ruleset bypass assigned only to the controlled executive
+team, after verifying active team membership, the exact PR head and base, the
+successful required Enterprise PR QA check on that head, and the diff. Merge
+through GitHub's PR merge API with the expected head SHA and retain the PR,
+check-run, and merge records. Do not use an administrator override or bypass a
+separate required-QA ruleset.
+
+For `telemedicine-bridgestone` PR #84, ruleset `25248197` reported
+`current_user_can_bypass: pull_requests_only` for active executive team member
+`SaurabhVermaIN`. Ruleset `19620452` had no bypass actors and required
+`pr-qa / Pull Request Quality Assurance`. That check passed on head
+`6423fb993159d1b415d625b9d37bfa698bec9a43`, including the Review Policy
+gate, before GitHub merged the PR as
+`ff560f85d749e01e0b184d4847ea0cc5763a469e`. No ruleset or team membership
+was changed. For other authors, the required Review Policy gate still fails
+without an exact-head Executive Release Authority approval.
+
 ## Required GitHub Settings
 
 Configure these settings at the organisation ruleset level where possible, and mirror them in repository rulesets for protected repositories that need explicit local controls.
