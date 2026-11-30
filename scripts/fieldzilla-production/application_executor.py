@@ -28,6 +28,9 @@ from issued_windows import (
     PR923_BASE,
     PR923_MERGE,
     PR923_SOURCE,
+    PR929_BASE,
+    PR929_MERGE,
+    PR929_SOURCE,
     SQL_FREE_PR893_BASE,
     SQL_FREE_PR893_SOURCE,
 )
@@ -56,6 +59,10 @@ def registry_source_tag(manifest: dict[str, Any]) -> str:
         if source != PR923_SOURCE or manifest.get("base_sha") != PR923_BASE:
             raise ExecutionError("PR #923 reviewed source/base differs")
         return PR923_MERGE
+    if manifest.get("scope") == "production" and manifest.get("promotion_pr") == 929:
+        if source != PR929_SOURCE or manifest.get("base_sha") != PR929_BASE:
+            raise ExecutionError("PR #929 reviewed source/base differs")
+        return PR929_MERGE
     return source
 
 
@@ -586,7 +593,7 @@ class Executor:
 
     def attest_queue_pre_stop(self):
         """Check aggregate outbox counts before changing any live service."""
-        if not self.has_worker or self.manifest.get("promotion_pr") not in {893, 915, 923}:
+        if not self.has_worker or self.manifest.get("promotion_pr") not in {893, 915, 923, 929}:
             raise ExecutionError("Pre-stop queue proof is limited to reviewed production releases")
         prior = self.manifest["prior_tasks"]["worker"]
         reply = self.aws("ecs", "describe-task-definition", {"taskDefinition": prior})
