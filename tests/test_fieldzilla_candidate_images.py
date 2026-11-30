@@ -86,14 +86,14 @@ def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=F
 
 
 class CandidateImagesTests(unittest.TestCase):
-    def test_builder_accepts_only_exact_pr913_review_and_merge(self):
+    def test_builder_accepts_only_exact_pr915_review_and_merge(self):
         manifest = {
             "operation": "prepare", "scope": "production-images",
             "application": {"source_sha": HEAD}, "caller_sha": "b" * 40,
-            "base_sha": BASE, "central_tag": "pr-qa-v1-rc459",
-            "central_sha": "c" * 40, "promotion_pr": 913,
+            "base_sha": BASE, "central_tag": "pr-qa-v1-rc461",
+            "central_sha": "c" * 40, "promotion_pr": 915,
             "expires_at": "2026-11-30T12:00:00Z",
-            "review_authorizations": {"baseline": "2a37d541-0d02-4aa4-a3fa-0f8c17beed22", "sql": "0b891788-b019-4508-8aef-b5f032499e71"},
+            "review_authorizations": {"baseline": "f9e28081-2e4d-498d-a4a4-8d1f27f3774a", "sql": "840ede90-5881-46b2-82ae-d3bf585b3abf"},
             "qa_evidence": {"policy_release": QA_RELEASE, "policy_sha": QA_SHA,
                             "run_id": 1, "artifact_id": 1, "archive_sha256": "d" * 64},
             "recipes": {kind: {"path": "apps/" + kind + "/Dockerfile", "sha256": "e" * 64}
@@ -102,7 +102,7 @@ class CandidateImagesTests(unittest.TestCase):
         }
 
         def api(path):
-            if path.endswith("/pulls/913"):
+            if path.endswith("/pulls/915"):
                 return {"merge_commit_sha": MERGE}
             if path.endswith("/git/commits/" + HEAD):
                 return {"tree": {"sha": "f" * 40}}
