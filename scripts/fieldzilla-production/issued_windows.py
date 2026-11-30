@@ -57,6 +57,11 @@ SQL_FREE_PR893_SOURCE = "2ca496646c82ea82a3d3b60de9e8ed4e225e4316"
 SQL_FREE_PR893_BASE = "29124c8a6b7b039c493ce74fb13e5158c84779ca"
 SQL_FREE_PR893_REVISIONS = ["20260909_0041", "20261128_0082"]
 PR893_MERGE = "08b9c6b49715362fa2f9148cd965cd37d13141eb"
+PR915_SOURCE = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
+PR915_BASE = "7a3d88fc734398de6aa0f75c564e2e847057cdf7"
+PR915_MERGE = "b42e5db02451b11f25de95c5fd0cd3bb3442ff06"
+PR915_MIGRATION = "apps/api/alembic/versions/20261130_0083_dashboard_aggregate_export.py"
+PR915_MIGRATION_SHA256 = "e4fcfdf0295f7e4e150d29d33aa931c273ffd9432f06fe0b006721ab86c57789"
 CURRENT_PRODUCTION_REVISIONS = ["20260909_0041", "20261126_0081"]
 SQL_FREE_UPDATE_BINDINGS = {
     780: (SQL_FREE_UPDATE_SOURCE, SQL_FREE_UPDATE_BASE, SQL_FREE_UPDATE_REVISIONS),
@@ -506,7 +511,46 @@ def verify_pr865_dashboard_migration(manifest, *, api):
         raise ValueError("PR #865 changed migration files differ from reviewed patch")
 
 
+def verify_pr915_dashboard_export_migration(manifest, *, api):
+    """Bind the corrected, data-preserving 0083 migration and exact DB transition."""
+    if manifest.get("scope") != "production" or manifest.get("promotion_pr") != 915:
+        return
+    if (
+        manifest.get("application", {}).get("source_sha") != PR915_SOURCE
+        or manifest.get("base_sha") != PR915_BASE
+        or manifest.get("review_authorizations", {}).get("sql")
+        != "840ede90-5881-46b2-82ae-d3bf585b3abf"
+        or manifest.get("database") != {
+            "name": "fieldzilla_production",
+            "role": "pmp_fieldzilla_prod_migrator",
+            "before": ["20260909_0041", "20261128_0082"],
+            "after": ["20260909_0041", "20261130_0083"],
+        }
+    ):
+        raise ValueError("PR #915 dashboard export migration binding differs")
+    reply = api(f"repos/{REPOSITORY}/contents/{PR915_MIGRATION}?ref={PR915_SOURCE}")
+    encoded = reply.get("content", "")
+    if (
+        reply.get("type") != "file"
+        or reply.get("encoding") != "base64"
+        or not isinstance(encoded, str)
+        or len(encoded) > 65536
+        or hashlib.sha256(base64.b64decode(encoded.replace("\n", ""), validate=True)).hexdigest()
+        != PR915_MIGRATION_SHA256
+    ):
+        raise ValueError("Reviewed migration 0083 bytes differ")
+    files = api(f"repos/{REPOSITORY}/pulls/915/files?per_page=100&page=1")
+    if (
+        not isinstance(files, list)
+        or len(files) != 1
+        or files[0].get("filename") != PR915_MIGRATION
+        or files[0].get("previous_filename")
+    ):
+        raise ValueError("PR #915 changed files differ from reviewed migration")
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    verify_pr915_dashboard_export_migration(manifest, api=api)
     verify_pr865_dashboard_migration(manifest, api=api)
     verify_pr857_team_hierarchy_migration(manifest, api=api)
     verify_pr835_password_reset_migration(manifest, api=api)

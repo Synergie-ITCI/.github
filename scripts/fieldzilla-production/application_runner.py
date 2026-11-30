@@ -262,7 +262,7 @@ def execute_production(manifest, receipt, journal, *, aws, executor=Executor):
     try:
         engine.preflight()
         receipt.consume()
-        if manifest.get("promotion_pr") == 893:
+        if manifest.get("promotion_pr") in {893, 915}:
             engine.attest_queue_pre_stop()
         engine.prepare()
         if is_sql_free_update(manifest):

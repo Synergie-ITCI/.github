@@ -13,7 +13,7 @@ from typing import Any
 
 from execution_gate import REPOSITORY
 from merge_metadata_recovery import verify_merge_metadata_recovery
-from issued_windows import PR893_MERGE
+from issued_windows import PR893_MERGE, PR915_MERGE
 
 REQUIRED_CHECKS = {
     "Architecture Governance",
@@ -108,6 +108,7 @@ def verify_production_context(*, manifest, environment, api, central_checkout_sh
             or pr.get("base", {}).get("ref") != "main"
             or not re.fullmatch(r"[0-9a-f]{40}", merge)
             or (promotion == 893 and merge != PR893_MERGE)
+            or (promotion == 915 and merge != PR915_MERGE)
             or api(f"repos/{REPOSITORY}/compare/{merge}...{caller}").get("status")
             not in {"identical", "ahead"}
         ):

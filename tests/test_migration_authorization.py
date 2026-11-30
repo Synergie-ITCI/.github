@@ -555,7 +555,11 @@ class BundledMigrationAuthorizationTests(unittest.TestCase):
         self.assertEqual(approved_913["expected_base_sha"], "7ddb93c056e9a72d44f97780777f20ae1793a333")
         self.assertEqual(approved_913["migration_sha256"], "383217777ed62d223dd267862c0b939d78f98d963a6c4726e333cac187541ab3")
         self.assertEqual(approved_913["delete_fingerprints"], [])
-        known = {118, 241, 712, 786, 787, 791, 798, 835, 857, 865, 872, 889, 913}
+        approved_915 = by_pr[915]
+        self.assertEqual(approved_915["expected_head_sha"], "a4488b59f7a58e92195abb6e1196a8a1bcb9240a")
+        self.assertEqual(approved_915["migration_sha256"], "e4fcfdf0295f7e4e150d29d33aa931c273ffd9432f06fe0b006721ab86c57789")
+        self.assertEqual(approved_915["delete_fingerprints"], [])
+        known = {118, 241, 712, 786, 787, 791, 798, 835, 857, 865, 872, 889, 913, 915}
         unknown = set(by_pr) - known
         self.assertFalse(unknown, f"unexpected migration authorization PRs: {unknown}")
         policy = json.loads((ROOT / "policy/pr-qa-policy.json").read_text())

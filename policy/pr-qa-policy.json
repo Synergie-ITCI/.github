@@ -2776,6 +2776,23 @@
       "expires_after": "2026-11-30T16:44:08Z",
       "authorization_id": "2a37d541-0d02-4aa4-a3fa-0f8c17beed22",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 915,
+      "expected_head_sha": "a4488b59f7a58e92195abb6e1196a8a1bcb9240a",
+      "expected_base_sha": "7a3d88fc734398de6aa0f75c564e2e847057cdf7",
+      "head_ref": "fix/fieldzilla-pr913-safe-downgrade",
+      "base_ref": "main",
+      "allowed_effective_additions": 2,
+      "allowed_changed_files": 1,
+      "purpose": "Bind exact reviewed PR #915 data-preserving migration correction, merged as b42e5db02451b11f25de95c5fd0cd3bb3442ff06. No QA relaxation, permission grant, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-11-30T05:25:15Z",
+      "expires_after": "2026-11-30T17:25:15Z",
+      "authorization_id": "f9e28081-2e4d-498d-a4a4-8d1f27f3774a",
+      "relaxations": []
     }
   ]
 }
