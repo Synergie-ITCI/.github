@@ -2759,6 +2759,23 @@
       "expires_after": "2026-11-30T06:35:30Z",
       "authorization_id": "7d2461fd-364c-48ec-a137-18549b27f7ec",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 913,
+      "expected_head_sha": "ae214e949b5247429ba44457048175de7b0d04fa",
+      "expected_base_sha": "7ddb93c056e9a72d44f97780777f20ae1793a333",
+      "head_ref": "feat/configurable-dashboard-completion",
+      "base_ref": "main",
+      "allowed_effective_additions": 720,
+      "allowed_changed_files": 27,
+      "purpose": "Bind exact reviewed PR #913 configurable dashboard and CSV release, merged as 47e09e3b24cb1626502f6fd484b2c6829a4ef2c9. No QA relaxation, permission grant, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-11-30T04:44:08Z",
+      "expires_after": "2026-11-30T16:44:08Z",
+      "authorization_id": "2a37d541-0d02-4aa4-a3fa-0f8c17beed22",
+      "relaxations": []
     }
   ]
 }
