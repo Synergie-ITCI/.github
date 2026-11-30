@@ -1,4 +1,4 @@
-"""Build PR #915's exact merge tree as private, unpublished OCI candidates.
+"""Build exact reviewed merge trees as private, unpublished OCI candidates.
 
 The reviewed PR head supplies QA evidence. Its merge commit has the identical
 Git tree and is the only commit this short-lived builder accepts. No AWS
@@ -29,6 +29,16 @@ HEAD = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
 BASE = "7a3d88fc734398de6aa0f75c564e2e847057cdf7"
 QA_RELEASE = "pr-qa-v1-rc460"
 QA_SHA = "5ac4941de808a23218be6d18cc9949432abd3f7e"
+RELEASES = {
+    915: (HEAD, BASE, MERGE, QA_RELEASE, QA_SHA),
+    923: (
+        "c02a430e18a7f1caaf9e8ace7d8a9a7e991b30e8",
+        "05284504c9d14d8d909c66b6677b77828ef484aa",
+        "8f1b1d0db144bdaa46d0175934cc22cf390bba7e",
+        "pr-qa-v1-rc465",
+        "dc332932a55536d5e22c5a37ff9c21ce8662b82f",
+    ),
+}
 MAX_IMAGE = 4 * 1024**3
 MAX_JSON = 1024 * 1024
 OCI_IMAGE = "application/vnd.oci.image.manifest.v1+json"
@@ -194,12 +204,18 @@ def verify_oci(path: Path, source: str) -> dict:
 
 def verify_release(manifest, environment, central_sha):
     validate_request(manifest)
+    identity = RELEASES.get(manifest.get("promotion_pr"))
+    if identity is None:
+        raise ValueError("Candidate build is outside the exact reviewed releases")
+    head, base, merge, qa_release, qa_sha = identity
     if (
-        manifest["application"]["source_sha"] != HEAD
-        or manifest["base_sha"] != BASE
-        or manifest["promotion_pr"] != 915
-        or manifest["qa_evidence"]["policy_release"] != QA_RELEASE
-        or manifest["qa_evidence"]["policy_sha"] != QA_SHA
+        manifest["application"]["source_sha"] != head
+        or manifest["base_sha"] != base
+        or manifest["qa_evidence"]["policy_release"] != qa_release
+        or manifest["qa_evidence"]["policy_sha"] != qa_sha
+        or (environment.get("CANDIDATE_ARTIFACT_NAME") is not None and
+            environment["CANDIDATE_ARTIFACT_NAME"] !=
+            f"fieldzilla-pr{manifest['promotion_pr']}-candidate-images-{merge}")
         or any(environment.get(key) for key in AWS_CREDENTIAL_INPUTS)
         or environment.get("GITHUB_RUN_ATTEMPT") != "1"
     ):
@@ -212,29 +228,32 @@ def verify_release(manifest, environment, central_sha):
     )
     policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
     verify_issued_windows(manifest, api=github_api, activated_policies=policies)
-    pr = github_api("repos/Synergie-ITCI/programme-management-platform/pulls/915")
-    if pr.get("merge_commit_sha") != MERGE:
+    pr = github_api(
+        f"repos/Synergie-ITCI/programme-management-platform/pulls/{manifest['promotion_pr']}"
+    )
+    if pr.get("merge_commit_sha") != merge:
         raise ValueError("Approved merge SHA differs")
     commits = [
         github_api(
             "repos/Synergie-ITCI/programme-management-platform/git/commits/" + sha
         )
-        for sha in (HEAD, MERGE)
+        for sha in (head, merge)
     ]
     parents = commits[1].get("parents", [])
     if (
         commits[0].get("tree", {}).get("sha") != commits[1].get("tree", {}).get("sha")
         or not isinstance(parents, list)
         or len(parents) != 2
-        or parents[1].get("sha") != HEAD
+        or parents[1].get("sha") != head
     ):
         raise ValueError("Merge tree differs from the exact QA-reviewed head")
 
 
 def build(manifest, candidate: Path, output: Path, environment: dict):
+    head, _, merge, _, _ = RELEASES[manifest["promotion_pr"]]
     if command(
         ["git", "rev-parse", "HEAD"], cwd=candidate
-    ).decode().strip() != MERGE or command(
+    ).decode().strip() != merge or command(
         ["git", "status", "--porcelain"], cwd=candidate
     ):
         raise ValueError("Candidate checkout is not the clean approved merge")
@@ -244,8 +263,8 @@ def build(manifest, candidate: Path, output: Path, environment: dict):
         "buildx": command(["docker", "buildx", "version"]).decode().strip(),
     }
     metadata = {
-        "merge_sha": MERGE,
-        "reviewed_head_sha": HEAD,
+        "merge_sha": merge,
+        "reviewed_head_sha": head,
         "tree_sha": command(["git", "rev-parse", "HEAD^{tree}"], cwd=candidate)
         .decode()
         .strip(),
@@ -295,7 +314,7 @@ def build(manifest, candidate: Path, output: Path, environment: dict):
                 "--output",
                 "type=oci,dest=" + str(path),
                 "--label",
-                "org.opencontainers.image.revision=" + MERGE,
+                "org.opencontainers.image.revision=" + merge,
                 "--label",
                 "org.opencontainers.image.source=" + SOURCE,
                 "--file",
@@ -305,7 +324,7 @@ def build(manifest, candidate: Path, output: Path, environment: dict):
             env=build_environment,
             timeout=1800,
         )
-        result = verify_oci(path, MERGE)
+        result = verify_oci(path, merge)
         metadata["images"][kind] = {
             **result,
             "archive_sha256": checksum(path),
@@ -342,7 +361,7 @@ def main():
         raise ValueError("Executing central checkout differs")
     verify_release(manifest, environment, args.central_sha)
     build(manifest, args.candidate, args.output, environment)
-    print("Exact PR #915 OCI candidates built and verified without AWS or publication")
+    print("Exact reviewed OCI candidates built and verified without AWS or publication")
 
 
 if __name__ == "__main__":
