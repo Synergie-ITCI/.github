@@ -42,8 +42,8 @@ RELEASES = {
         "62524b28e24605f68f63a6c4a6d51886f98bf179",
         "8438a407d843fa614d647bb0278bbc4d32fa1c83",
         "b9250ebec78cba1e547a871c181a32ea4fc7b9d6",
-        "pr-qa-v1-rc465",
-        "dc332932a55536d5e22c5a37ff9c21ce8662b82f",
+        "pr-qa-v1-rc469",
+        "0ed244f0ea555ea8b65f42d54eb9860dc7f121ba",
     ),
 }
 MAX_IMAGE = 4 * 1024**3
