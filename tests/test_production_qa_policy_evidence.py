@@ -15,6 +15,7 @@ from qa_policy_evidence import (
     DETECTOR,
     QUALITY,
     read_final_report,
+    reviewed_migration_pr_status,
     verify_pr808_detector_log_recovery,
     verify_pr841_detector_log_recovery,
     verify_pr857_detector_log_recovery,
@@ -1040,6 +1041,19 @@ class QAPolicyTests(unittest.TestCase):
 
 
 class IndependentMigrationBindingTests(unittest.TestCase):
+    def test_only_exact_pr915_reviewed_amendment_can_be_modified(self):
+        manifest = {
+            "promotion_pr": 915,
+            "application": {"source_sha": "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"},
+        }
+        path = "apps/api/alembic/versions/20261130_0083_dashboard_aggregate_export.py"
+        digest = "e4fcfdf0295f7e4e150d29d33aa931c273ffd9432f06fe0b006721ab86c57789"
+        review = "840ede90-5881-46b2-82ae-d3bf585b3abf"
+        self.assertEqual(reviewed_migration_pr_status(manifest, path, digest, review), "modified")
+        self.assertEqual(reviewed_migration_pr_status(manifest, path, "f" * 64, review), "added")
+        self.assertEqual(reviewed_migration_pr_status(manifest, path, digest, "other"), "added")
+        self.assertEqual(reviewed_migration_pr_status({**manifest, "promotion_pr": 916}, path, digest, review), "added")
+
     def setUp(self):
         import base64
 
@@ -1091,6 +1105,9 @@ class IndependentMigrationBindingTests(unittest.TestCase):
             self.verify()
         self.manifest["database"]["after"] = ["20260909_0041", "20261125_0080"]
         self.files = []
+        with self.assertRaisesRegex(ValueError, "exact PR"):
+            self.verify()
+        self.files = [{"filename": self.path, "status": "modified"}]
         with self.assertRaisesRegex(ValueError, "exact PR"):
             self.verify()
 
