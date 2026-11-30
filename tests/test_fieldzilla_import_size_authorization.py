@@ -377,6 +377,14 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             and row.get("required_pr_body_marker") == "LMS-PR100-EXACT-PROMOTION-1aa7db5b"
         )
         current["one_time_baseline_alignments"].remove(lms_main_size)
+        # The historical snapshot also predates the separately reviewed
+        # FieldZilla PR #929 dashboard candidate authorization.
+        dashboard_otp = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 929
+        )
+        current["one_time_baseline_alignments"].remove(dashboard_otp)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
