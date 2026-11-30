@@ -75,7 +75,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_reviewed_pre_stop_probe_can_run_only_the_worker_family(self):
         prior = deployment_policy(self.inputs)
-        for promotion_pr in (893, 915):
+        for promotion_pr in (893, 915, 923):
             with self.subTest(promotion_pr=promotion_pr):
                 inputs = copy.deepcopy(self.inputs)
                 inputs["promotion_pr"] = promotion_pr
