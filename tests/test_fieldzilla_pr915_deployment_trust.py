@@ -1,0 +1,29 @@
+"""Reviewed deployment OIDC trust changes only its immutable executor pin."""
+
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FieldzillaPr915DeploymentTrustTests(unittest.TestCase):
+    def test_rc463_preserves_exact_production_security_conditions(self):
+        old = json.loads(
+            (ROOT / "iam/fieldzilla-pr893-rc457-deploy-trust.json").read_text()
+        )
+        new = json.loads(
+            (ROOT / "iam/fieldzilla-pr915-rc463-deploy-trust.json").read_text()
+        )
+        key = "token.actions.githubusercontent.com:job_workflow_ref"
+        condition = new["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual(
+            condition[key],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-application.yml@refs/tags/pr-qa-v1-rc463",
+        )
+        old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
+        self.assertEqual(new, old)
+
+
+if __name__ == "__main__":
+    unittest.main()
