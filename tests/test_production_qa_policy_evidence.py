@@ -8,6 +8,7 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
@@ -1084,7 +1085,7 @@ class IndependentMigrationBindingTests(unittest.TestCase):
         if "/contents/" in path:
             self.assertTrue(path.endswith("?ref=" + "a" * 40))
             return self.content
-        if "/pulls/865/files?" in path:
+        if f"/pulls/{self.manifest['promotion_pr']}/files?" in path:
             return self.files
         raise AssertionError("Unexpected endpoint")
 
@@ -1118,4 +1119,17 @@ class IndependentMigrationBindingTests(unittest.TestCase):
         self.policies["policy/audited-migration-authorizations.json"] = [self.review]
         self.content["encoding"] = "none"
         with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.verify()
+
+    def test_pr938_inherited_migration_requires_exact_inheritance_proof(self):
+        self.manifest["promotion_pr"] = 938
+        self.files = []
+        with patch(
+            "qa_policy_evidence.verify_pr938_inherited_clinical_migration"
+        ) as verify_inheritance:
+            self.verify()
+            verify_inheritance.assert_called_once_with(self.manifest, api=self.api)
+
+        self.manifest["promotion_pr"] = 939
+        with self.assertRaisesRegex(ValueError, "exact PR"):
             self.verify()
