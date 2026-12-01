@@ -2827,6 +2827,23 @@
       "expires_after": "2026-12-01T09:10:15Z",
       "authorization_id": "90862baa-fb43-4b6f-80a1-6cd7ee659f03",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 935,
+      "expected_head_sha": "1d3808784bb680865b191270216bdf8adf9aee12",
+      "expected_base_sha": "afb04094cb244f3eb71e458e1905b99ba5846ef0",
+      "head_ref": "fix/nidaan-dashboard-metric-reconciliation",
+      "base_ref": "main",
+      "allowed_effective_additions": 1190,
+      "allowed_changed_files": 33,
+      "purpose": "Bind only reviewed PR #935 NIDAAN clinical score alignment and append-only correction schema, merged as c17b8bee0b9bdd8eed6acd57681411b20cfe6812, for a 12-hour release window. No QA relaxation, clinical record correction, questionnaire publication, image publication or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-01T05:50:00Z",
+      "expires_after": "2026-12-01T17:50:00Z",
+      "authorization_id": "e01923dc-1d6f-46e6-ac57-63a672126e7e",
+      "relaxations": []
     }
   ]
 }
