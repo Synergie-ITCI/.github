@@ -2882,6 +2882,23 @@
       "expires_after": "2026-12-01T18:25:00Z",
       "authorization_id": "4b3211f2-71e1-4532-808f-d91e24ce0dd5",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 957,
+      "expected_head_sha": "4762aa41fba978516817e5161f1f099c340be544",
+      "expected_base_sha": "31b23702172e7eb27682d8c577cb685a426a7a02",
+      "head_ref": "release/nidaan-historical-screening-metrics",
+      "base_ref": "main",
+      "allowed_effective_additions": 29,
+      "allowed_changed_files": 1,
+      "purpose": "Bind only the reviewed PR #957 NIDAAN historical screening metric promotion, merged as c5104868b5b72e5eaa012e5cac38fd1719d7079f, for a 12-hour candidate build window. The approved import manifest and production read-only cohort reconcile exactly. No QA relaxation, clinical record correction, image publication, database migration or ECS execution is authorized; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-01T19:04:30Z",
+      "expires_after": "2026-12-02T07:04:30Z",
+      "authorization_id": "61f06976-4b52-4f3c-ac48-8bc09e5d40d1",
+      "relaxations": []
     }
   ]
 }
