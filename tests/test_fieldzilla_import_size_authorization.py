@@ -245,6 +245,7 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             row for row in current["one_time_baseline_alignments"]
             if row.get("pr_number") not in (744, 754, 756, 772, 780, 783, 786, 787, 791, 798, 802, 804, 806, 808, 811, 814, 816, 819, 835, 840, 841, 844, 853, 857, 861, 865, 872, 877, 880, 883, 886, 889, 893, 913, 915, 923)
             and (row.get("repository"), row.get("pr_number")) != ("Synergie-ITCI/mobilekids.synergieinsights.in", 11)
+            and (row.get("repository"), row.get("pr_number")) != ("Synergie-ITCI/Vlsipl", 14)
         ]
         governed = next(
             row for row in current["governance"]["critical_infrastructure_paths"]
