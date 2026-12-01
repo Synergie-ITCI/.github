@@ -401,6 +401,21 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             and row.get("pr_number") == 938
         )
         current["one_time_baseline_alignments"].remove(streamed_clinical_release)
+        # PR #957 has a separately reviewed, exact-source candidate window.
+        nidaan_metric_release = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 957
+        )
+        self.assertEqual(
+            (nidaan_metric_release["expected_head_sha"], nidaan_metric_release["expected_base_sha"]),
+            (
+                "4762aa41fba978516817e5161f1f099c340be544",
+                "31b23702172e7eb27682d8c577cb685a426a7a02",
+            ),
+        )
+        self.assertEqual(nidaan_metric_release["relaxations"], [])
+        current["one_time_baseline_alignments"].remove(nidaan_metric_release)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
