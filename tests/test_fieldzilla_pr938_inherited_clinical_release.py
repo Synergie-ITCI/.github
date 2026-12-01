@@ -54,6 +54,9 @@ class Pr938InheritedClinicalReleaseTests(unittest.TestCase):
         self.assertEqual((review["expected_head_sha"], review["expected_base_sha"]),
                          (PR938_SOURCE, PR938_BASE))
         self.assertEqual(RELEASES[938][:3], (PR938_SOURCE, PR938_BASE, PR938_MERGE))
+        self.assertEqual(RELEASES[938][3:], (
+            "pr-qa-v1-rc473", "7a75dac6174d74068559630fd9f6c8f8c5adcf4b"
+        ))
 
     def test_exact_inherited_migration_ancestry_bytes_and_changed_files(self):
         content = b"reviewed unchanged migration fixture"
