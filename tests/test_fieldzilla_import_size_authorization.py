@@ -393,6 +393,13 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             and row.get("pr_number") == 935
         )
         current["one_time_baseline_alignments"].remove(clinical_release)
+        # PR #938 is a separately reviewed bounded-memory successor to #935.
+        streamed_clinical_release = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 938
+        )
+        current["one_time_baseline_alignments"].remove(streamed_clinical_release)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
@@ -407,7 +414,7 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             normalized_sql[field] = old_sql[field]
         self.assertEqual(normalized_sql, old_sql)
         current_sql[current_sql.index(new_sql)] = old_sql
-        self.assertEqual([row for row in current_sql if row.get("pr_number") not in (744, 786, 787, 791, 798, 835, 857, 865, 872, 889, 913, 915, 935)], previous_sql)
+        self.assertEqual([row for row in current_sql if row.get("pr_number") not in (744, 786, 787, 791, 798, 835, 857, 865, 872, 889, 913, 915, 935, 938)], previous_sql)
 
     def test_historical_sql_review_preserves_audited_bytes_and_reviewer(self):
         proposed = json.loads(PROPOSAL.read_text())
