@@ -351,6 +351,34 @@ class RunnerTests(unittest.TestCase):
         ])
         self.assertNotIn("migrate", self.calls)
 
+    def test_pr938_migrates_0084_after_pre_stop_queue_proof(self):
+        from issued_windows import PR938_BASE, PR938_SOURCE
+
+        self.manifest.update(
+            scope="production", operation="rollout", promotion_pr=938,
+            base_sha=PR938_BASE,
+            application={"source_sha": PR938_SOURCE},
+            review_authorizations={
+                "baseline": "4b3211f2-71e1-4532-808f-d91e24ce0dd5",
+                "sql": "b3d37fc5-2a87-4b4a-a4c2-d4876c864e7b",
+            },
+            database={
+                "name": "fieldzilla_production", "role": "pmp_fieldzilla_prod_migrator",
+                "before": ["20260909_0041", "20261130_0083"],
+                "after": ["20260909_0041", "20261201_0084"],
+            },
+            prior_tasks={"api": "old-api", "admin-web": "old-admin", "worker": "old-worker"},
+            worker_digest="sha256:" + "f" * 64,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            execute_production(
+                self.manifest, self.receipt, Path(folder) / "journal",
+                aws=lambda *args: None, executor=self.engine,
+            )
+        self.assertEqual(self.calls[:6], [
+            "constructed", "preflight", "consume", "attest_queue_pre_stop", "prepare", "migrate",
+        ])
+
     def test_production_is_separately_bound_and_does_not_claim_cutover(self):
         self.manifest.update(scope="production", operation="rollout", prior_tasks={"api": None, "admin-web": None, "worker": "exact"}, worker_digest="sha256:" + "f" * 64)
         with tempfile.TemporaryDirectory() as folder:
@@ -366,7 +394,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("CUTOVER_AND_ACCEPTANCE_REQUIRED", report["status"])
 
     def test_reviewed_pre_stop_queue_proof_precedes_service_preparation(self):
-        for promotion_pr in (893, 915, 923, 929):
+        for promotion_pr in (893, 915, 923, 929, 938):
             with self.subTest(promotion_pr=promotion_pr):
                 self.calls.clear()
                 self.manifest.update(
