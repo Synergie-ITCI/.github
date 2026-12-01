@@ -2844,6 +2844,23 @@
       "expires_after": "2026-12-01T17:50:00Z",
       "authorization_id": "e01923dc-1d6f-46e6-ac57-63a672126e7e",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 938,
+      "expected_head_sha": "3f59300c6168e4251e44c2657738fb0c4c94d3b6",
+      "expected_base_sha": "5780d538c7d7644a7a596b6caece4711c7cab695",
+      "head_ref": "fix/nidaan-score-reconciliation-streaming",
+      "base_ref": "main",
+      "allowed_effective_additions": 74,
+      "allowed_changed_files": 2,
+      "purpose": "Bind only reviewed PR #938 bounded-memory NIDAAN clinical score reconciliation, inheriting unchanged migration 0084 from PR #935 and merged as 64146d2a964541e0a5cafd9e0074e1d09b0bd43f, for a 12-hour release window. No QA relaxation, clinical record correction, questionnaire publication, image publication or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-01T06:25:00Z",
+      "expires_after": "2026-12-01T18:25:00Z",
+      "authorization_id": "4b3211f2-71e1-4532-808f-d91e24ce0dd5",
+      "relaxations": []
     }
   ]
 }

@@ -75,6 +75,13 @@ PR935_BASE = "afb04094cb244f3eb71e458e1905b99ba5846ef0"
 PR935_MERGE = "c17b8bee0b9bdd8eed6acd57681411b20cfe6812"
 PR935_MIGRATION = "apps/api/alembic/versions/20261201_0084_nidaan_score_corrections.py"
 PR935_MIGRATION_SHA256 = "b3b6cd03551355414a880b6f41fddbd94d2172f0bb8f4fc485ba5c67cc2322e3"
+PR938_SOURCE = "3f59300c6168e4251e44c2657738fb0c4c94d3b6"
+PR938_BASE = "5780d538c7d7644a7a596b6caece4711c7cab695"
+PR938_MERGE = "64146d2a964541e0a5cafd9e0074e1d09b0bd43f"
+PR938_FILES = {
+    "apps/api/scripts/reconcile_nidaan_scores.py",
+    "apps/api/tests/unit/test_nidaan_reconciliation_stream.py",
+}
 CURRENT_PRODUCTION_REVISIONS = ["20260909_0041", "20261126_0081"]
 SQL_FREE_UPDATE_BINDINGS = {
     780: (SQL_FREE_UPDATE_SOURCE, SQL_FREE_UPDATE_BASE, SQL_FREE_UPDATE_REVISIONS),
@@ -602,7 +609,53 @@ def verify_pr935_clinical_correction_migration(manifest, *, api):
         raise ValueError("PR #935 changed migration files differ from reviewed patch")
 
 
+def verify_pr938_inherited_clinical_migration(manifest, *, api):
+    """Bind the unchanged reviewed 0084 migration to the memory-safe successor."""
+    if manifest.get("scope") != "production" or manifest.get("promotion_pr") != 938:
+        return
+    if (
+        manifest.get("application", {}).get("source_sha") != PR938_SOURCE
+        or manifest.get("base_sha") != PR938_BASE
+        or manifest.get("review_authorizations", {}).get("sql")
+        != "b3d37fc5-2a87-4b4a-a4c2-d4876c864e7b"
+        or manifest.get("database") != {
+            "name": "fieldzilla_production",
+            "role": "pmp_fieldzilla_prod_migrator",
+            "before": ["20260909_0041", "20261130_0083"],
+            "after": ["20260909_0041", "20261201_0084"],
+        }
+    ):
+        raise ValueError("PR #938 inherited clinical migration binding differs")
+    ancestry = api(f"repos/{REPOSITORY}/compare/{PR935_MERGE}...{PR938_BASE}")
+    if (
+        ancestry.get("status") != "ahead"
+        or ancestry.get("behind_by") != 0
+        or ancestry.get("merge_base_commit", {}).get("sha") != PR935_MERGE
+    ):
+        raise ValueError("PR #938 base does not inherit the reviewed PR #935 merge")
+    reply = api(f"repos/{REPOSITORY}/contents/{PR935_MIGRATION}?ref={PR938_SOURCE}")
+    encoded = reply.get("content", "")
+    if (
+        reply.get("type") != "file"
+        or reply.get("encoding") != "base64"
+        or not isinstance(encoded, str)
+        or len(encoded) > 65536
+        or hashlib.sha256(base64.b64decode(encoded.replace("\n", ""), validate=True)).hexdigest()
+        != PR935_MIGRATION_SHA256
+    ):
+        raise ValueError("Inherited clinical migration 0084 bytes differ")
+    files = api(f"repos/{REPOSITORY}/pulls/938/files?per_page=100&page=1")
+    if (
+        not isinstance(files, list)
+        or len(files) != len(PR938_FILES)
+        or any(row.get("previous_filename") for row in files)
+        or {row.get("filename") for row in files} != PR938_FILES
+    ):
+        raise ValueError("PR #938 changed files differ from reviewed bounded-memory fix")
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)
     verify_pr915_dashboard_export_migration(manifest, api=api)
     verify_pr865_dashboard_migration(manifest, api=api)

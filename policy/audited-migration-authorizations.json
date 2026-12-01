@@ -345,5 +345,25 @@
     "issued_at": "2026-12-01T05:50:00Z",
     "expires_at": "2026-12-01T17:50:00Z",
     "purpose": "Review exact PR #935 append-only migration 0084 from production 0041+0083 to 0041+0084. It creates a tenant-RLS and audited derived-score correction table with SELECT/INSERT runtime grants and a forward-only downgrade guard. This record does not authorize production execution or clinical data correction."
+  },
+  {
+    "authorization_id": "b3d37fc5-2a87-4b4a-a4c2-d4876c864e7b",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 938,
+    "head_ref": "fix/nidaan-score-reconciliation-streaming",
+    "base_ref": "main",
+    "expected_head_sha": "3f59300c6168e4251e44c2657738fb0c4c94d3b6",
+    "expected_base_sha": "5780d538c7d7644a7a596b6caece4711c7cab695",
+    "migration_path": "apps/api/alembic/versions/20261201_0084_nidaan_score_corrections.py",
+    "migration_sha256": "b3b6cd03551355414a880b6f41fddbd94d2172f0bb8f4fc485ba5c67cc2322e3",
+    "delete_fingerprints": [],
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-12-01T06:25:00Z",
+    "expires_at": "2026-12-01T18:25:00Z",
+    "purpose": "Review PR #938's exact inheritance of the unchanged, previously audited PR #935 append-only migration 0084. Its reviewed PR patch changes only the bounded-memory reconciliation script and test. This record does not authorize migration execution, clinical correction or other production action."
   }
 ]
