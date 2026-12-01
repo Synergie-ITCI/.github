@@ -184,6 +184,35 @@ class CandidatePublicationTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_manifest({**manifest, key: wrong})
 
+    def test_pr957_binds_exact_candidate_and_builder(self):
+        release = RELEASES[957]
+        manifest = {
+            **self.manifest,
+            "application": {"source_sha": release["head"]},
+            "base_sha": release["base"],
+            "promotion_pr": 957,
+            "qa_evidence": {
+                **self.manifest["qa_evidence"],
+                "policy_release": release["qa_release"],
+                "policy_sha": release["qa_sha"],
+            },
+            "candidate_images": release["candidate"],
+        }
+        self.assertEqual(validate_manifest(manifest), release["candidate"])
+        verify_builder({
+            "central_tag": release["builder_tag"],
+            "central_sha": release["builder_sha"],
+            "caller_sha": release["builder_caller"],
+            "qa_evidence": manifest["qa_evidence"],
+            "recipes": manifest["recipes"],
+        }, manifest)
+        for key, wrong in (
+            ("base_sha", BASE),
+            ("candidate_images", RELEASES[938]["candidate"]),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_manifest({**manifest, key: wrong})
+
     def test_artifact_rejects_wrong_run_branch_and_digest(self):
         candidate = self.manifest["candidate_images"]
         artifact = {
