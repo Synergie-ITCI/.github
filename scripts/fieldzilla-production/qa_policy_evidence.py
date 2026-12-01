@@ -28,6 +28,7 @@ from issued_windows import (
     SQL_FREE_PRODUCTION_BASE,
     SQL_FREE_PRODUCTION_SOURCE,
     is_sql_free_update,
+    verify_pr938_inherited_clinical_migration,
     verify_issued_windows,
 )
 
@@ -351,6 +352,11 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
             break
     else:
         raise ValueError("Exact PR file evidence exceeds bounded read")
+    if manifest.get("promotion_pr") == 938 and not found:
+        # PR #938 inherits unchanged 0084 from PR #935. The exact source,
+        # ancestry, migration digest and changed-file set are checked here.
+        verify_pr938_inherited_clinical_migration(manifest, api=api)
+        return
     if len(found) != 1 or found[0].get("status") != reviewed_migration_pr_status(
         manifest, path, digest, review_id
     ):
