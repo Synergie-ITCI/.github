@@ -94,7 +94,7 @@ class CandidateImagesTests(unittest.TestCase):
             "c5104868b5b72e5eaa012e5cac38fd1719d7079f",
         ))
         self.assertEqual((qa_release, qa_sha), (
-            "pr-qa-v1-rc473", "7a75dac6174d74068559630fd9f6c8f8c5adcf4b",
+            "pr-qa-v1-rc479", "415895084b3073518ea46a6f1a4a301c9765c41c",
         ))
         manifest = {
             "operation": "prepare", "scope": "production-images",
