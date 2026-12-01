@@ -70,6 +70,11 @@ PR929_SOURCE = "62524b28e24605f68f63a6c4a6d51886f98bf179"
 PR929_BASE = "8438a407d843fa614d647bb0278bbc4d32fa1c83"
 PR929_MERGE = "b9250ebec78cba1e547a871c181a32ea4fc7b9d6"
 PR929_REVISIONS = ["20260909_0041", "20261130_0083"]
+PR935_SOURCE = "1d3808784bb680865b191270216bdf8adf9aee12"
+PR935_BASE = "afb04094cb244f3eb71e458e1905b99ba5846ef0"
+PR935_MERGE = "c17b8bee0b9bdd8eed6acd57681411b20cfe6812"
+PR935_MIGRATION = "apps/api/alembic/versions/20261201_0084_nidaan_score_corrections.py"
+PR935_MIGRATION_SHA256 = "b3b6cd03551355414a880b6f41fddbd94d2172f0bb8f4fc485ba5c67cc2322e3"
 CURRENT_PRODUCTION_REVISIONS = ["20260909_0041", "20261126_0081"]
 SQL_FREE_UPDATE_BINDINGS = {
     780: (SQL_FREE_UPDATE_SOURCE, SQL_FREE_UPDATE_BASE, SQL_FREE_UPDATE_REVISIONS),
@@ -559,7 +564,46 @@ def verify_pr915_dashboard_export_migration(manifest, *, api):
         raise ValueError("PR #915 changed files differ from reviewed migration")
 
 
+def verify_pr935_clinical_correction_migration(manifest, *, api):
+    """Bind only reviewed append-only 0084 migration and exact schema transition."""
+    if manifest.get("scope") != "production" or manifest.get("promotion_pr") != 935:
+        return
+    if (
+        manifest.get("application", {}).get("source_sha") != PR935_SOURCE
+        or manifest.get("base_sha") != PR935_BASE
+        or manifest.get("review_authorizations", {}).get("sql")
+        != "1070ff20-4306-4f81-ae06-bd669b815aa6"
+        or manifest.get("database") != {
+            "name": "fieldzilla_production",
+            "role": "pmp_fieldzilla_prod_migrator",
+            "before": ["20260909_0041", "20261130_0083"],
+            "after": ["20260909_0041", "20261201_0084"],
+        }
+    ):
+        raise ValueError("PR #935 clinical correction migration binding differs")
+    reply = api(f"repos/{REPOSITORY}/contents/{PR935_MIGRATION}?ref={PR935_SOURCE}")
+    encoded = reply.get("content", "")
+    if (
+        reply.get("type") != "file"
+        or reply.get("encoding") != "base64"
+        or not isinstance(encoded, str)
+        or len(encoded) > 65536
+        or hashlib.sha256(base64.b64decode(encoded.replace("\n", ""), validate=True)).hexdigest()
+        != PR935_MIGRATION_SHA256
+    ):
+        raise ValueError("Reviewed migration 0084 bytes differ")
+    files = api(f"repos/{REPOSITORY}/pulls/935/files?per_page=100&page=1")
+    if (
+        not isinstance(files, list)
+        or sum(str(row.get("filename", "")).startswith("apps/api/alembic/") for row in files)
+        != 1
+        or not any(row.get("filename") == PR935_MIGRATION and not row.get("previous_filename") for row in files)
+    ):
+        raise ValueError("PR #935 changed migration files differ from reviewed patch")
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    verify_pr935_clinical_correction_migration(manifest, api=api)
     verify_pr915_dashboard_export_migration(manifest, api=api)
     verify_pr865_dashboard_migration(manifest, api=api)
     verify_pr857_team_hierarchy_migration(manifest, api=api)
