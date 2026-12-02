@@ -46,6 +46,9 @@ from issued_windows import (
     PR988_BASE,
     PR988_MERGE,
     PR988_SOURCE,
+    PR974_BASE,
+    PR974_MERGE,
+    PR974_SOURCE,
     SQL_FREE_PR893_BASE,
     SQL_FREE_PR893_SOURCE,
 )
@@ -98,6 +101,10 @@ def registry_source_tag(manifest: dict[str, Any]) -> str:
         if source != PR988_SOURCE or manifest.get("base_sha") != PR988_BASE:
             raise ExecutionError("PR #988 reviewed source/base differs")
         return PR988_MERGE
+    if manifest.get("scope") == "production" and manifest.get("promotion_pr") == 974:
+        if source != PR974_SOURCE or manifest.get("base_sha") != PR974_BASE:
+            raise ExecutionError("PR #974 reviewed source/base differs")
+        return PR974_MERGE
     return source
 
 
