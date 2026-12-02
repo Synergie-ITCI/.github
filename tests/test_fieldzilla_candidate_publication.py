@@ -249,6 +249,42 @@ class CandidatePublicationTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_manifest({**manifest, key: wrong})
 
+    def test_pr983_binds_exact_preview_candidate_and_builder(self):
+        release = RELEASES[983]
+        manifest = {
+            **self.manifest,
+            "application": {"source_sha": release["head"]},
+            "base_sha": release["base"],
+            "promotion_pr": 983,
+            "review_authorizations": {
+                "baseline": "b59f20e7-b3cc-4f6a-8a09-64272dc9e867",
+                "sql": None,
+            },
+            "qa_evidence": {
+                **self.manifest["qa_evidence"],
+                "policy_release": release["qa_release"],
+                "policy_sha": release["qa_sha"],
+                "run_id": 46866315533,
+                "artifact_id": 15598584578,
+                "archive_sha256": "cee6cc45282cc842b12376ce25d3a024b4e69657de0d3a15ad7edb23012b2b27",
+            },
+            "candidate_images": release["candidate"],
+        }
+        self.assertEqual(validate_manifest(manifest), release["candidate"])
+        verify_builder({
+            "central_tag": release["builder_tag"],
+            "central_sha": release["builder_sha"],
+            "caller_sha": release["builder_caller"],
+            "qa_evidence": manifest["qa_evidence"],
+            "recipes": manifest["recipes"],
+        }, manifest)
+        for key, wrong in (
+            ("base_sha", BASE),
+            ("candidate_images", RELEASES[966]["candidate"]),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_manifest({**manifest, key: wrong})
+
     def test_artifact_rejects_wrong_run_branch_and_digest(self):
         candidate = self.manifest["candidate_images"]
         artifact = {
@@ -416,6 +452,22 @@ class CandidatePublicationTests(unittest.TestCase):
         self.assertEqual(
             condition[key],
             "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc487",
+        )
+        old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
+        self.assertEqual(new, old)
+
+    def test_rc491_publisher_trust_changes_only_immutable_workflow_ref(self):
+        old = json.loads(
+            (ROOT / "iam/fieldzilla-pr966-rc487-publisher-trust.json").read_text()
+        )
+        new = json.loads(
+            (ROOT / "iam/fieldzilla-pr983-rc491-publisher-trust.json").read_text()
+        )
+        key = "token.actions.githubusercontent.com:job_workflow_ref"
+        condition = new["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual(
+            condition[key],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc491",
         )
         old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
         self.assertEqual(new, old)

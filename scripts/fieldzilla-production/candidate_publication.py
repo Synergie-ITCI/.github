@@ -210,6 +210,33 @@ RELEASES = {
             },
         },
     },
+    983: {
+        "head": "a374e017873ee0ba2a230a6fea6577cbbc61df49",
+        "base": "caa81ac95920cec36fb9022d4d1418f458f15fea",
+        "merge": "ac8444afe57952477ec3f19a6e7161e358c8be6d",
+        "tree": "1036ed0f79158a5fce14788b9a566d4627960117",
+        "qa_release": "pr-qa-v1-rc489",
+        "qa_sha": "ade6d1dc69fa8a424a285e6964fa61fdeffb6a60",
+        "artifact_name": "fieldzilla-pr983-candidate-images-ac8444afe57952477ec3f19a6e7161e358c8be6d",
+        "builder_tag": "pr-qa-v1-rc490",
+        "builder_sha": "bddc5d5198ac6daf7dbe829a873dbd7f71febad4",
+        "builder_caller": "b746f4c7bc9b583d79d384763cf6fccf64e599ba",
+        "candidate": {
+            "artifact_id": 15599947843,
+            "run_id": 46874023898,
+            "archive_sha256": "5d3ca53099f819e33a3bdfee6ee55e0711be035c2e36437ec9710145fc2a1733",
+            "images": {
+                "api": {
+                    "image_digest": "sha256:820a2fffe4d1a59e77e22c7e01a5cee6bc547c9d94dba38387e9df0952e2dc04",
+                    "archive_sha256": "1522ea76d4ce085953ba1d3ba4dff3a1cb70b346c41cfb6a9d721a5882d9b694",
+                },
+                "admin-web": {
+                    "image_digest": "sha256:5dc9405deb80df1f5ce48cc2573020da5efa50838f975eababc6e9b8a3c51ded",
+                    "archive_sha256": "f3c501389a42beb728bcbad19fb3db6255dec7b0f82d80e204c2212b97503fdf",
+                },
+            },
+        },
+    },
 }
 
 
