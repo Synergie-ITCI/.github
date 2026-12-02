@@ -16,6 +16,9 @@ from issued_windows import (
     PR957_SOURCE,
     PR957_BASE,
     PR957_REVISIONS,
+    PR966_SOURCE,
+    PR966_BASE,
+    PR966_REVISIONS,
     is_sql_free_update,
     verify_no_changed_sql,
     verify_issued_windows,
@@ -27,6 +30,29 @@ from issued_windows import (
 
 
 class IssuedWindowTests(unittest.TestCase):
+    def test_pr966_sql_free_rollout_requires_exact_source_and_applied_heads(self):
+        manifest = {
+            "scope": "production", "operation": "rollout", "promotion_pr": 966,
+            "base_sha": PR966_BASE,
+            "application": {"source_sha": PR966_SOURCE},
+            "review_authorizations": {
+                "baseline": "5e9d4256-426b-4b29-92e4-f26e75d8c038", "sql": None,
+            },
+            "database": {
+                "name": "fieldzilla_production",
+                "role": "pmp_fieldzilla_prod_migrator",
+                "before": PR966_REVISIONS, "after": PR966_REVISIONS,
+            },
+        }
+        self.assertTrue(is_sql_free_update(manifest))
+        for key, wrong in (
+            ("base_sha", "0" * 40),
+            ("application", {"source_sha": "0" * 40}),
+            ("database", {**manifest["database"], "after": ["20260909_0041"]}),
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(is_sql_free_update({**manifest, key: wrong}))
+
     def test_pr957_sql_free_rollout_requires_exact_source_and_applied_heads(self):
         manifest = {
             "scope": "production",
