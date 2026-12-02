@@ -2899,6 +2899,23 @@
       "expires_after": "2026-12-02T07:04:30Z",
       "authorization_id": "61f06976-4b52-4f3c-ac48-8bc09e5d40d1",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 966,
+      "expected_head_sha": "44afd49d05d150b3dcd6808dd24724f0642b7392",
+      "expected_base_sha": "e217853031a90ae876736477be5abe5447e0b140",
+      "head_ref": "feat/nidaan-dashboard-visual-sections",
+      "base_ref": "main",
+      "allowed_effective_additions": 1411,
+      "allowed_changed_files": 24,
+      "purpose": "Bind only the reviewed PR #966 reusable dashboard section and clinical reporting candidate, merged as 03acee5f1f8f548f401a99d61f3d733d80edcda1, for a 12-hour candidate build window. No QA relaxation, clinical record correction, image publication, database migration or ECS execution is authorized; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-02T06:53:14Z",
+      "expires_after": "2026-12-02T18:53:14Z",
+      "authorization_id": "5e9d4256-426b-4b29-92e4-f26e75d8c038",
+      "relaxations": []
     }
   ]
 }
