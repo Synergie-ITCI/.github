@@ -13,6 +13,9 @@ sys.path.insert(
 )
 from issued_windows import (
     CURRENT_PRODUCTION_REVISIONS,
+    PR957_SOURCE,
+    PR957_BASE,
+    PR957_REVISIONS,
     is_sql_free_update,
     verify_no_changed_sql,
     verify_issued_windows,
@@ -24,6 +27,37 @@ from issued_windows import (
 
 
 class IssuedWindowTests(unittest.TestCase):
+    def test_pr957_sql_free_rollout_requires_exact_source_and_applied_heads(self):
+        manifest = {
+            "scope": "production",
+            "operation": "rollout",
+            "promotion_pr": 957,
+            "base_sha": PR957_BASE,
+            "application": {"source_sha": PR957_SOURCE},
+            "review_authorizations": {
+                "baseline": "61f06976-4b52-4f3c-ac48-8bc09e5d40d1",
+                "sql": None,
+            },
+            "database": {
+                "name": "fieldzilla_production",
+                "role": "pmp_fieldzilla_prod_migrator",
+                "before": PR957_REVISIONS,
+                "after": PR957_REVISIONS,
+            },
+        }
+        self.assertTrue(is_sql_free_update(manifest))
+        verify_no_changed_sql(
+            manifest,
+            api=lambda path: [{"filename": "docs/release-promotion.md"}],
+        )
+        for key, wrong in (
+            ("base_sha", "0" * 40),
+            ("application", {"source_sha": "0" * 40}),
+            ("database", {**manifest["database"], "after": ["20260909_0041", "20261130_0083"]}),
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(is_sql_free_update({**manifest, key: wrong}))
+
     def test_current_sql_free_release_requires_exact_reviewed_shape(self):
         manifest = {
             "scope": "production", "operation": "rollout", "promotion_pr": 880,
