@@ -109,6 +109,22 @@ class Cloud:
 
 
 class ExecutorTests(unittest.TestCase):
+    def test_pr988_registry_tag_is_exact_reviewed_merge_only(self):
+        from issued_windows import PR988_BASE, PR988_MERGE, PR988_SOURCE
+
+        manifest = {
+            "scope": "production", "promotion_pr": 988,
+            "base_sha": PR988_BASE,
+            "application": {"source_sha": PR988_SOURCE},
+        }
+        self.assertEqual(registry_source_tag(manifest), PR988_MERGE)
+        for changed in (
+            {"base_sha": "0" * 40},
+            {"application": {"source_sha": "0" * 40}},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ExecutionError):
+                registry_source_tag({**manifest, **changed})
+
     def test_pr983_registry_tag_is_exact_reviewed_merge_only(self):
         from issued_windows import PR983_BASE, PR983_MERGE, PR983_SOURCE
 
