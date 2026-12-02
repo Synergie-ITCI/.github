@@ -416,6 +416,21 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(nidaan_metric_release["relaxations"], [])
         current["one_time_baseline_alignments"].remove(nidaan_metric_release)
+        # PR #966 has its own exact-source dashboard candidate window.
+        dashboard_visual_release = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 966
+        )
+        self.assertEqual(
+            (dashboard_visual_release["expected_head_sha"], dashboard_visual_release["expected_base_sha"]),
+            (
+                "44afd49d05d150b3dcd6808dd24724f0642b7392",
+                "e217853031a90ae876736477be5abe5447e0b140",
+            ),
+        )
+        self.assertEqual(dashboard_visual_release["relaxations"], [])
+        current["one_time_baseline_alignments"].remove(dashboard_visual_release)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
