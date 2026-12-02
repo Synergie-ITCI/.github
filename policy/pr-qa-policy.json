@@ -2950,6 +2950,23 @@
       "expires_after": "2026-12-03T01:36:00Z",
       "authorization_id": "91a11784-1680-4fe1-96f9-36a31fa793a7",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 974,
+      "expected_head_sha": "d87e6471d98bbcb5c72d5981dfdc516d01d54d57",
+      "expected_base_sha": "67c0a83b81b5c01043212ea0787fddac0ec9d7d2",
+      "head_ref": "feat/diagnostics-tier1",
+      "base_ref": "main",
+      "allowed_effective_additions": 255,
+      "allowed_changed_files": 8,
+      "purpose": "Bind only merged PR #974's reviewed bootstrap reference elision and additive diagnostics source for a 12-hour private API candidate build. No QA relaxation, image publication, database migration, mobile release or ECS execution is authorized; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-02T19:33:00Z",
+      "expires_after": "2026-12-03T07:33:00Z",
+      "authorization_id": "8f6131a2-a0a7-4662-ae11-58e0c172ac58",
+      "relaxations": []
     }
   ]
 }
