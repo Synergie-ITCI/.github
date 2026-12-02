@@ -439,6 +439,14 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(dashboard_preview_release["relaxations"], [])
         current["one_time_baseline_alignments"].remove(dashboard_preview_release)
+        # PR #988 has a separately tested, exact-source chart candidate window.
+        chart_readability_release = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 988
+        )
+        self.assertEqual(chart_readability_release["relaxations"], [])
+        current["one_time_baseline_alignments"].remove(chart_readability_release)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
