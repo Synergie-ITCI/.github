@@ -2933,6 +2933,23 @@
       "expires_after": "2026-12-02T23:06:00Z",
       "authorization_id": "b59f20e7-b3cc-4f6a-8a09-64272dc9e867",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 988,
+      "expected_head_sha": "a3f0e75aa6bded702a8f8b3bbdd5c7b764d7218f",
+      "expected_base_sha": "da393efb0c28cd43384c5369a503394670cdd401",
+      "head_ref": "fix/dashboard-expanded-chart-readability",
+      "base_ref": "main",
+      "allowed_effective_additions": 22,
+      "allowed_changed_files": 5,
+      "purpose": "Bind only merged PR #988's reusable expanded chart readability and trend label fix for a 12-hour private candidate build. No QA relaxation, image publication, database migration, dashboard publication or ECS execution is authorized; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-02T13:36:00Z",
+      "expires_after": "2026-12-03T01:36:00Z",
+      "authorization_id": "91a11784-1680-4fe1-96f9-36a31fa793a7",
+      "relaxations": []
     }
   ]
 }
