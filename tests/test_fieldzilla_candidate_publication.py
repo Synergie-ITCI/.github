@@ -317,6 +317,38 @@ class CandidatePublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_manifest({**manifest, "candidate_images": RELEASES[983]["candidate"]})
 
+    def test_pr974_binds_exact_mobile_backend_candidate_and_builder(self):
+        release = RELEASES[974]
+        manifest = {
+            **self.manifest,
+            "application": {"source_sha": release["head"]},
+            "base_sha": release["base"],
+            "promotion_pr": 974,
+            "review_authorizations": {
+                "baseline": "8f6131a2-a0a7-4662-ae11-58e0c172ac58",
+                "sql": None,
+            },
+            "qa_evidence": {
+                **self.manifest["qa_evidence"],
+                "policy_release": release["qa_release"],
+                "policy_sha": release["qa_sha"],
+                "run_id": 46950449977,
+                "artifact_id": 15648043476,
+                "archive_sha256": "648b540286c0c9fd9662db225f1caaf8f2fb802a5bc2eec889830b22262c4133",
+            },
+            "candidate_images": release["candidate"],
+        }
+        self.assertEqual(validate_manifest(manifest), release["candidate"])
+        verify_builder({
+            "central_tag": release["builder_tag"],
+            "central_sha": release["builder_sha"],
+            "caller_sha": release["builder_caller"],
+            "qa_evidence": manifest["qa_evidence"],
+            "recipes": manifest["recipes"],
+        }, manifest)
+        with self.assertRaises(ValueError):
+            validate_manifest({**manifest, "candidate_images": RELEASES[988]["candidate"]})
+
     def test_artifact_rejects_wrong_run_branch_and_digest(self):
         candidate = self.manifest["candidate_images"]
         artifact = {
@@ -516,6 +548,22 @@ class CandidatePublicationTests(unittest.TestCase):
         self.assertEqual(
             condition[key],
             "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc495",
+        )
+        old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
+        self.assertEqual(new, old)
+
+    def test_rc499_publisher_trust_changes_only_immutable_workflow_ref(self):
+        old = json.loads(
+            (ROOT / "iam/fieldzilla-pr988-rc495-publisher-trust.json").read_text()
+        )
+        new = json.loads(
+            (ROOT / "iam/fieldzilla-pr974-rc499-publisher-trust.json").read_text()
+        )
+        key = "token.actions.githubusercontent.com:job_workflow_ref"
+        condition = new["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual(
+            condition[key],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc499",
         )
         old["Statement"][0]["Condition"]["StringEquals"][key] = condition[key]
         self.assertEqual(new, old)
