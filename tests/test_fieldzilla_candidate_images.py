@@ -86,56 +86,6 @@ def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=F
 
 
 class CandidateImagesTests(unittest.TestCase):
-    def test_pr966_dashboard_candidate_is_bound_to_exact_review_and_merge(self):
-        head, base, merge, qa_release, qa_sha = RELEASES[966]
-        self.assertEqual(
-            (head, base, merge, qa_release, qa_sha),
-            (
-                "44afd49d05d150b3dcd6808dd24724f0642b7392",
-                "e217853031a90ae876736477be5abe5447e0b140",
-                "03acee5f1f8f548f401a99d61f3d733d80edcda1",
-                "pr-qa-v1-rc479",
-                "415895084b3073518ea46a6f1a4a301c9765c41c",
-            ),
-        )
-        manifest = {
-            "operation": "prepare", "scope": "production-images",
-            "application": {"source_sha": head}, "caller_sha": "b" * 40,
-            "base_sha": base, "central_tag": "pr-qa-v1-rc485",
-            "central_sha": "c" * 40, "promotion_pr": 966,
-            "expires_at": "2026-12-03T09:00:00Z",
-            "review_authorizations": {"baseline": None, "sql": None},
-            "qa_evidence": {"policy_release": qa_release, "policy_sha": qa_sha,
-                            "run_id": 46826032759, "artifact_id": 1,
-                            "archive_sha256": "d" * 64},
-            "recipes": {kind: {"path": "apps/" + kind + "/Dockerfile", "sha256": "e" * 64}
-                        for kind in ("api", "admin-web")},
-            "existing_images": {"api": None, "admin-web": None},
-        }
-        artifact_name = f"fieldzilla-pr966-candidate-images-{merge}"
-
-        def api(path):
-            if path.endswith("/pulls/966"):
-                return {"merge_commit_sha": merge}
-            if path.endswith("/git/commits/" + head):
-                return {"tree": {"sha": "f" * 40}}
-            if path.endswith("/git/commits/" + merge):
-                return {"tree": {"sha": "f" * 40}, "parents": [{"sha": base}, {"sha": head}]}
-            raise AssertionError(path)
-
-        environment = {"GITHUB_RUN_ATTEMPT": "1", "CANDIDATE_ARTIFACT_NAME": artifact_name}
-        with patch("candidate_images.verify_candidate_image_context", return_value={}), \
-             patch("candidate_images.verify_qa_policy_evidence", return_value={}), \
-             patch("candidate_images.verify_issued_windows"), \
-             patch("candidate_images.github_api", side_effect=api):
-            verify_release(manifest, environment, "c" * 40)
-            with self.assertRaises(ValueError):
-                verify_release({**manifest, "application": {"source_sha": HEAD}},
-                               environment, "c" * 40)
-            with self.assertRaises(ValueError):
-                verify_release(manifest, {**environment, "CANDIDATE_ARTIFACT_NAME": "wrong"},
-                               "c" * 40)
-
     def test_pr957_is_bound_to_exact_reviewed_source_and_merge(self):
         head, base, merge, qa_release, qa_sha = RELEASES[957]
         self.assertEqual((head, base, merge), (
