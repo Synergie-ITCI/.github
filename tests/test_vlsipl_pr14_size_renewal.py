@@ -18,12 +18,12 @@ class VlsiplPr14SizeRenewalTest(unittest.TestCase):
         ]
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual(row["expected_head_sha"], "d4f82d12adffde222827622849e705ffa0c4022b")
+        self.assertEqual(row["expected_head_sha"], "5a572515a9495b0ec73e421a28db58507969f948")
         self.assertEqual(row["expected_base_sha"], "be5e0809eaeb7a9962aa4058bae47eee0efa94e0")
         self.assertEqual((row["head_ref"], row["base_ref"]), ("release/vlsipl-2026-27-clean", "main"))
         self.assertEqual(row["relaxations"], ["diff_size"])
-        self.assertEqual((row["allowed_changed_files"], row["minimum_changed_files"]), (106, 106))
-        self.assertEqual(row["allowed_effective_additions"], 23999)
+        self.assertEqual((row["allowed_changed_files"], row["minimum_changed_files"]), (107, 107))
+        self.assertEqual(row["allowed_effective_additions"], 24048)
         issued = datetime.fromisoformat(row["issued_at"].replace("Z", "+00:00"))
         expiry = datetime.fromisoformat(row["expires_after"].replace("Z", "+00:00"))
         self.assertTrue(timedelta(0) < expiry - issued <= timedelta(hours=24))
