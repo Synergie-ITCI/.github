@@ -22,7 +22,10 @@ MERGE = "3733b0568812462683b8131903a9495b7b8e6eb8"
 
 class ApiOnlyImageAuthority(unittest.TestCase):
     def test_exact_source_and_kind(self):
-        self.assertEqual(BUILD_RELEASES[1007][:3], (HEAD, BASE, MERGE))
+        self.assertEqual(
+            BUILD_RELEASES[1007],
+            (HEAD, BASE, MERGE, "pr-qa-v1-rc497", "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8"),
+        )
         self.assertEqual(kinds_for({"promotion_pr": 1007}), ("api",))
         self.assertEqual(kinds_for({"promotion_pr": 988}), ("api", "admin-web"))
         manifest = {
@@ -100,8 +103,8 @@ class ApiOnlyImageAuthority(unittest.TestCase):
             "base_sha": BASE, "review_authorizations": {"baseline": None, "sql": None},
             "existing_images": {"api": None}, "recipes": {"api": {}},
             "qa_evidence": {
-                "policy_release": "pr-qa-v1-rc500",
-                "policy_sha": "8f698fc846262d1e55f7683d387681ee81fdbb66",
+                "policy_release": "pr-qa-v1-rc497",
+                "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
                 "run_id": 47062940009, "artifact_id": 15698111523,
                 "archive_sha256": "a699765860d91e263b3ce168056ffbef04753b5d32d75ff8926c934a5733ca2a",
             },
