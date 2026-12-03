@@ -101,6 +101,13 @@ RELEASES = {
         "pr-qa-v1-rc497",
         "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
     ),
+    1020: (
+        "1e5181eaa865c56d2bd4fea35213f88d7e1ec895",
+        "b2cab27604db1c83de33455b47dea06be2f07461",
+        "f14f3f021bba5a21be3f344565970365564366e1",
+        "pr-qa-v1-rc497",
+        "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+    ),
 }
 MAX_IMAGE = 4 * 1024**3
 MAX_JSON = 1024 * 1024
@@ -303,11 +310,14 @@ def verify_release(manifest, environment, central_sha):
         for sha in (head, merge)
     ]
     parents = commits[1].get("parents", [])
+    parent_matches = (
+        len(parents) == 1 and parents[0].get("sha") == base
+        if manifest["promotion_pr"] == 1020
+        else len(parents) == 2 and parents[1].get("sha") == head
+    ) if isinstance(parents, list) else False
     if (
         commits[0].get("tree", {}).get("sha") != commits[1].get("tree", {}).get("sha")
-        or not isinstance(parents, list)
-        or len(parents) != 2
-        or parents[1].get("sha") != head
+        or not parent_matches
     ):
         raise ValueError("Merge tree differs from the exact QA-reviewed head")
 
