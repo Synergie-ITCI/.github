@@ -1,6 +1,8 @@
 """Exact PR #1007 API-only image release authority."""
 
+import hashlib
 import json
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -9,7 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 
-from candidate_images import RELEASES as BUILD_RELEASES
+from candidate_images import RELEASES as BUILD_RELEASES, build as build_candidate
 from image_publication import kinds_for, publisher_policy, validate_request
 from issued_windows import verify_pr1007_api_image_scope
 
@@ -46,6 +48,50 @@ class ApiOnlyImageAuthority(unittest.TestCase):
         self.assertIn("repository/synergie/fieldzilla/production/api", resources)
         self.assertNotIn("repository/synergie/fieldzilla/production/admin-web", resources)
         self.assertNotIn("production/worker", resources)
+
+    def test_candidate_build_invokes_only_api_recipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate = root / "candidate"
+            recipe = candidate / "apps/api/Dockerfile"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text("FROM scratch\n")
+            docker_config = root / "fieldzilla-candidate-docker-config"
+            docker_config.mkdir()
+            manifest = {
+                "promotion_pr": 1007, "caller_sha": "a" * 40,
+                "central_tag": "pr-qa-v1-rc501", "central_sha": "b" * 40,
+                "qa_evidence": {},
+                "recipes": {"api": {"sha256": hashlib.sha256(recipe.read_bytes()).hexdigest()}},
+            }
+            calls = []
+            def command(args, **kwargs):
+                calls.append(args)
+                if args[:3] == ["git", "rev-parse", "HEAD"]:
+                    return (MERGE + "\n").encode()
+                if args[:2] == ["git", "status"]:
+                    return b""
+                if args[:3] == ["git", "rev-parse", "HEAD^{tree}"]:
+                    return b"tree\n"
+                if args[:3] == ["git", "ls-tree", "-r"]:
+                    return b""
+                if args[:3] == ["docker", "buildx", "build"]:
+                    destination = next(arg[14:] for arg in args if arg.startswith("type=oci,dest="))
+                    Path(destination).write_bytes(b"synthetic OCI")
+                    return b""
+                return b"version\n"
+            with patch("candidate_images.command", side_effect=command), \
+                 patch("candidate_images.verify_oci", return_value={"image_digest": "sha256:" + "c" * 64}), \
+                 patch("candidate_images.verify_release"):
+                metadata = build_candidate(
+                    manifest, candidate, root / "output",
+                    {"RUNNER_TEMP": str(root), "DOCKER_CONFIG": str(docker_config), "GITHUB_RUN_ID": "1"},
+                )
+            builds = [args for args in calls if args[:3] == ["docker", "buildx", "build"]]
+            self.assertEqual(len(builds), 1)
+            self.assertIn(str(recipe), builds[0])
+            self.assertEqual(set(metadata["images"]), {"api"})
+            self.assertFalse((root / "output/admin-web.oci.tar").exists())
 
     def test_scope_rejects_non_api_reviewed_files(self):
         manifest = {
