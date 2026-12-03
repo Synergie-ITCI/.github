@@ -1,0 +1,279 @@
+name: FieldZilla PR 1007 API-only overlap
+
+on:
+  workflow_call:
+    inputs:
+      mode: {type: string, required: true}
+      workflow-tag: {type: string, required: true}
+      central-sha: {type: string, required: true}
+      caller-sha: {type: string, required: true}
+      artifact-id: {type: string, required: false}
+      artifact-run-id: {type: string, required: false}
+      manifest-sha256: {type: string, required: true}
+      approval-comment-id: {type: string, required: true}
+      execution-manifest: {type: string, required: false}
+      expires-at: {type: string, required: true}
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  deployments: write
+  id-token: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fieldzilla-production-hosting
+  cancel-in-progress: false
+
+jobs:
+  prepare-api-rollout:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      CALLER_SHA: ${{ inputs.caller-sha }}
+      CENTRAL_SHA: ${{ inputs.central-sha }}
+      WORKFLOW_TAG: ${{ inputs.workflow-tag }}
+    steps:
+      - name: Checkout immutable central API release
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify immutable release, source and bounded API-only manifest
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/api_only_prepare.py \
+            --output "${RUNNER_TEMP}/execution-manifest.json"
+      - name: Publish metadata-only API rollout manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-application-execution-manifest
+          path: ${{ runner.temp }}/execution-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
+  api-only-overlap:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy'
+    runs-on: ubuntu-latest
+    environment: synergie-app-production
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WORKFLOW_TAG: ${{ inputs.workflow-tag }}
+      CENTRAL_SHA: ${{ inputs.central-sha }}
+      CALLER_SHA: ${{ inputs.caller-sha }}
+      ARTIFACT_ID: ${{ inputs.artifact-id }}
+      ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+      MANIFEST_SHA: ${{ inputs.manifest-sha256 }}
+      APPROVAL_COMMENT: ${{ inputs.approval-comment-id }}
+      APPROVAL_EXPIRY: ${{ inputs.expires-at }}
+      EXECUTION_MODE: ${{ inputs.mode }}
+      CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@refs/tags/${{ inputs.workflow-tag }}
+    steps:
+      - name: Verify exact caller and immutable workflow identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          e = os.environ
+          assert e['GITHUB_REPOSITORY'] == 'Synergie-ITCI/programme-management-platform'
+          assert e['GITHUB_REF'] == 'refs/heads/main'
+          assert e['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+          assert e['GITHUB_RUN_ATTEMPT'] == '1'
+          assert e['EXECUTION_MODE'] == 'deploy'
+          assert e['GITHUB_SHA'] == e['CALLER_SHA']
+          assert re.fullmatch(r'pr-qa-v1-rc[1-9][0-9]*', e['WORKFLOW_TAG'])
+          for key in ('CALLER_SHA', 'CENTRAL_SHA'):
+              assert re.fullmatch(r'[0-9a-f]{40}', e[key])
+          for key in ('ARTIFACT_ID', 'ARTIFACT_RUN_ID', 'APPROVAL_COMMENT'):
+              assert re.fullmatch(r'[1-9][0-9]*', e[key])
+          assert re.fullmatch(r'[0-9a-f]{64}', e['MANIFEST_SHA'])
+          def central(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/Synergie-ITCI/.github/git/' + path,
+                  headers={'Authorization': 'Bearer ' + e['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json'},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          tagged = central('ref/tags/' + e['WORKFLOW_TAG']).get('object', {})
+          assert tagged.get('type') == 'tag'
+          tag = central('tags/' + tagged['sha'])
+          assert tag.get('tag') == e['WORKFLOW_TAG']
+          assert tag.get('object', {}).get('type') == 'commit'
+          assert tag['object']['sha'] == e['CENTRAL_SHA']
+          url = e['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': 'sts.amazonaws.com'})
+          request = urllib.request.Request(url, headers={
+              'Authorization': 'Bearer ' + e['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          required = {
+              'aud': 'sts.amazonaws.com',
+              'repository': 'Synergie-ITCI/programme-management-platform',
+              'repository_id': '1315697868',
+              'repository_owner_id': '209829096',
+              'environment': 'synergie-app-production',
+              'sub': 'repo:Synergie-ITCI@209829096/programme-management-platform@1315697868:environment:synergie-app-production',
+              'ref': 'refs/heads/main', 'sha': e['CALLER_SHA'],
+              'job_workflow_ref': e['CENTRAL_WORKFLOW_REF'],
+              'job_workflow_sha': tagged['sha'],
+          }
+          if [key for key, value in required.items() if str(claims.get(key)) != value]:
+              raise SystemExit('API-only OIDC identity differs')
+          print('Exact protected API-only identity verified')
+          PY
+
+      - name: Checkout immutable central release
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+
+      - name: Verify release and unused owner approval before AWS
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/api_only_runner.py validate \
+            --artifact-id "${ARTIFACT_ID}" --artifact-run-id "${ARTIFACT_RUN_ID}" \
+            --manifest-sha256 "${MANIFEST_SHA}" --approval-comment-id "${APPROVAL_COMMENT}" \
+            --expires-at "${APPROVAL_EXPIRY}" --central-sha "${CENTRAL_SHA}" \
+            --caller-sha "${CALLER_SHA}"
+
+      - name: Assume API-only production role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::918870682888:role/SynergieFieldzillaProductionApiOnlyDeploy
+          aws-region: ap-south-1
+          role-duration-seconds: 3600
+
+      - name: Execute only approved API overlap
+        run: |
+          set -euo pipefail
+          python3 .central-framework/scripts/fieldzilla-production/api_only_runner.py execute \
+            --artifact-id "${ARTIFACT_ID}" --artifact-run-id "${ARTIFACT_RUN_ID}" \
+            --manifest-sha256 "${MANIFEST_SHA}" --approval-comment-id "${APPROVAL_COMMENT}" \
+            --expires-at "${APPROVAL_EXPIRY}" --central-sha "${CENTRAL_SHA}" \
+            --caller-sha "${CALLER_SHA}" --report "${RUNNER_TEMP}/api-only-report.json"
+
+      - name: Preserve private execution metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-pr1007-api-overlap-${{ github.run_id }}
+          path: ${{ runner.temp }}/api-only-report.json
+          retention-days: 1
+          if-no-files-found: warn
+
+  add-second-host:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'capacity'
+    runs-on: ubuntu-latest
+    environment: synergie-app-production
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      CALLER_SHA: ${{ inputs.caller-sha }}
+      APPROVAL_COMMENT_ID: ${{ inputs.approval-comment-id }}
+      APPROVAL_EXPIRES_AT: ${{ inputs.expires-at }}
+      CENTRAL_SHA: ${{ inputs.central-sha }}
+      WORKFLOW_TAG: ${{ inputs.workflow-tag }}
+      EXPECTED_JOB_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@refs/tags/${{ inputs.workflow-tag }}
+    steps:
+      - name: Verify exact immutable workflow and OIDC identity without AWS
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          def central(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/Synergie-ITCI/.github/git/' + path,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json'},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          tag = os.environ['WORKFLOW_TAG']
+          expected = os.environ['CENTRAL_SHA']
+          if not re.fullmatch(r'pr-qa-v1-rc[1-9][0-9]*', tag) or not re.fullmatch(r'[0-9a-f]{40}', expected):
+              raise SystemExit('Immutable release identity is malformed')
+          ref = central('ref/tags/' + tag).get('object', {})
+          if ref.get('type') != 'tag' or not re.fullmatch(r'[0-9a-f]{40}', ref.get('sha', '')):
+              raise SystemExit('Immutable annotated release tag is unavailable')
+          release = central('tags/' + ref['sha'])
+          if release.get('tag') != tag or release.get('object', {}).get('sha') != expected:
+              raise SystemExit('Release tag does not point to approved central SHA')
+          if os.environ.get('GITHUB_SHA') != os.environ.get('CALLER_SHA'):
+              raise SystemExit('Caller is not exact protected main SHA')
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': 'sts.amazonaws.com'})
+          request = urllib.request.Request(url, headers={
+              'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          required = {
+              'aud': 'sts.amazonaws.com',
+              'repository': 'Synergie-ITCI/programme-management-platform',
+              'repository_id': '1315697868',
+              'repository_owner_id': '209829096',
+              'environment': 'synergie-app-production',
+              'ref': 'refs/heads/main',
+              'sha': os.environ['CALLER_SHA'],
+              'job_workflow_ref': os.environ['EXPECTED_JOB_WORKFLOW_REF'],
+              'job_workflow_sha': ref['sha'],
+          }
+          wrong = [key for key, value in required.items() if str(claims.get(key)) != value]
+          if wrong:
+              raise SystemExit('API capacity OIDC identity mismatch (' + ', '.join(wrong) + ')')
+          print('Exact protected caller, immutable release and OIDC identity verified; no AWS role assumed')
+          PY
+
+      - name: Checkout the immutable central release
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+
+      - name: Validate source, exact-head QA and unused one-use owner approval
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/api_only_capacity_runner.py validate
+
+      - name: Assume only the reviewed ASG capacity identity
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::918870682888:role/SynergieFieldzillaProductionApiCapacity
+          aws-region: ap-south-1
+          role-duration-seconds: 1800
+
+      - name: Revalidate and consume approval, scale out once, protect writers
+        run: |
+          set -euo pipefail
+          python3 .central-framework/scripts/fieldzilla-production/api_only_capacity_runner.py execute

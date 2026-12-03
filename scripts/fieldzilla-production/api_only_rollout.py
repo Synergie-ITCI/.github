@@ -1,0 +1,369 @@
+"""Fail-closed state checks for the PR 1007 API-only ECS overlap lane.
+
+No command-line mutation entry point is exposed. A protected workflow must
+consume a one-use owner approval before calling ``begin``. The second host
+must be retained until a separately approved capacity decision.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Callable
+from typing import Any
+
+
+CLUSTER = "fieldzilla-production"
+API = CLUSTER + "-api"
+ADMIN = CLUSTER + "-admin-web"
+WORKER = CLUSTER + "-worker"
+MERGE = "3733b0568812462683b8131903a9495b7b8e6eb8"
+HEAD = "3a4d4c18947bd5a866719bfd39cfbf1c7c73447d"
+CANDIDATE_DIGEST = "sha256:763fac2322dbc47924c69d3bd1fe7f63c629d5b84f4445fd78671c431b4d0f82"
+PRIOR_DIGEST = "sha256:d2c07da32d2376523a5bc099836f5fdc13876973060f2532a20debae148f771f"
+API_REPOSITORY = (
+    "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
+    "synergie/fieldzilla/production/api"
+)
+API_TARGET_GROUP = (
+    "arn:aws:elasticloadbalancing:ap-south-1:918870682888:"
+    "targetgroup/pmp-production-api/07cce0ebb89838ce"
+)
+ASG = "fieldzilla-production-ecs"
+ADMIN_TARGET_GROUP = (
+    "arn:aws:elasticloadbalancing:ap-south-1:918870682888:"
+    "targetgroup/pmp-production-admin/25d953f6c0365619"
+)
+
+
+class UnsafeRollout(RuntimeError):
+    """A mutable production precondition differs from the approved manifest."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise UnsafeRollout(message)
+
+
+def validate_manifest(manifest: dict[str, Any]) -> None:
+    required = {
+        "promotion_pr", "head_sha", "source_sha", "api_digest",
+        "prior_api_digest", "prior_api_task_definition",
+        "admin_task_definition", "admin_task_arn", "admin_digest",
+        "worker_task_definition", "worker_task_arn", "worker_digest",
+        "api_task_arn", "old_host", "new_host",
+    }
+    _require(set(manifest) == required, "API-only manifest fields differ")
+    _require(manifest["promotion_pr"] == 1007, "Promotion PR differs")
+    _require(manifest["head_sha"] == HEAD and manifest["source_sha"] == MERGE,
+             "Reviewed head or identical-tree merge differs")
+    for key in ("api_digest", "prior_api_digest", "admin_digest", "worker_digest"):
+        _require(isinstance(manifest[key], str) and
+                 re.fullmatch(r"sha256:[0-9a-f]{64}", manifest[key]) is not None,
+                 f"{key} is not an immutable digest")
+    _require(manifest["api_digest"] != manifest["prior_api_digest"],
+             "API replacement digest must differ")
+    _require(manifest["api_digest"] == CANDIDATE_DIGEST
+             and manifest["prior_api_digest"] == PRIOR_DIGEST,
+             "API replacement or rollback digest differs from approved values")
+    _require(manifest["prior_api_task_definition"].endswith("/fieldzilla-production-api:43")
+             and manifest["admin_task_definition"].endswith("/fieldzilla-production-admin-web:38")
+             and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6"),
+             "Existing API or Worker task definition differs from approved baseline")
+    for key, family in (
+        ("prior_api_task_definition", API),
+        ("admin_task_definition", ADMIN),
+        ("worker_task_definition", WORKER),
+    ):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:task-definition/{family}:[1-9][0-9]*",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    for key in ("api_task_arn", "admin_task_arn", "worker_task_arn"):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:task/{CLUSTER}/[0-9a-f]{{32}}",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    for key in ("old_host", "new_host"):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:container-instance/{CLUSTER}/[0-9a-f]{{32}}",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    _require(manifest["old_host"] != manifest["new_host"], "Overlap needs two hosts")
+
+
+def _service(snapshot: dict[str, Any], name: str) -> dict[str, Any]:
+    services = snapshot.get("services", {})
+    _require(isinstance(services, dict) and name in services,
+             "Exact production service snapshot is unavailable")
+    service = services[name]
+    _require(service.get("serviceName") == name and service.get("status") == "ACTIVE"
+             and service.get("desiredCount") == 1 and service.get("runningCount") == 1
+             and service.get("pendingCount") == 0,
+             f"{name} service is not stable at one task")
+    deployments = service.get("deployments", [])
+    _require(len(deployments) == 1 and deployments[0].get("status") == "PRIMARY"
+             and deployments[0].get("rolloutState") == "COMPLETED",
+             f"{name} has a concurrent deployment")
+    return service
+
+
+def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
+          expected_definition: str, expected_digest: str, expected_host: str) -> None:
+    tasks = snapshot.get("tasks", {})
+    _require(isinstance(tasks, dict) and name in tasks, f"{name} task is unavailable")
+    row = tasks[name]
+    containers = row.get("containers", [])
+    _require(row.get("taskArn") == expected_arn
+             and row.get("taskDefinitionArn") == expected_definition
+             and row.get("containerInstanceArn") == expected_host
+             and row.get("lastStatus") == "RUNNING"
+             and len(containers) == 1
+             and containers[0].get("imageDigest") == expected_digest,
+             f"{name} task identity, location, or image differs")
+
+
+def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+                     candidate_tag: str = MERGE) -> dict[str, Any]:
+    """Read current AWS state; never accept caller-supplied task or health facts."""
+    _require(candidate_tag == MERGE, "Candidate tag differs from reviewed merge")
+    asg_reply = aws("autoscaling", "describe-auto-scaling-groups", {
+        "AutoScalingGroupNames": [ASG],
+    })
+    asgs = asg_reply.get("AutoScalingGroups", [])
+    _require(len(asgs) == 1 and asgs[0].get("AutoScalingGroupName") == ASG
+             and (asgs[0].get("MinSize"), asgs[0].get("DesiredCapacity"),
+                  asgs[0].get("MaxSize")) == (2, 2, 2),
+             "Approved two-host ASG state differs")
+    asg_instances = asgs[0].get("Instances", [])
+    _require(len(asg_instances) == 2 and all(
+        row.get("LifecycleState") == "InService"
+        and row.get("HealthStatus") == "Healthy" for row in asg_instances),
+        "Both production ASG hosts must be healthy")
+    service_names = (API, ADMIN, WORKER)
+    reply = aws("ecs", "describe-services", {
+        "cluster": CLUSTER, "services": list(service_names),
+    })
+    services = reply.get("services", [])
+    _require(not reply.get("failures") and len(services) == 3
+             and {row.get("serviceName") for row in services} == set(service_names),
+             "Exact production services are unavailable")
+    by_name = {row["serviceName"]: row for row in services}
+    tasks = {}
+    for name in service_names:
+        listing = aws("ecs", "list-tasks", {
+            "cluster": CLUSTER, "serviceName": name, "desiredStatus": "RUNNING",
+        })
+        arns = listing.get("taskArns", [])
+        _require(not listing.get("nextToken") and len(arns) == 1,
+                 f"{name} does not have exactly one running task")
+        result = aws("ecs", "describe-tasks", {
+            "cluster": CLUSTER, "tasks": arns,
+        })
+        rows = result.get("tasks", [])
+        _require(not result.get("failures") and len(rows) == 1
+                 and rows[0].get("taskArn") == arns[0]
+                 and rows[0].get("group") == "service:" + name,
+                 f"{name} task readback differs")
+        tasks[name] = rows[0]
+    instances = aws("ecs", "list-container-instances", {"cluster": CLUSTER})
+    arns = instances.get("containerInstanceArns", [])
+    _require(not instances.get("nextToken") and len(arns) == 2
+             and len(set(arns)) == 2, "Exactly two registered ECS hosts required")
+    instances_reply = aws("ecs", "describe-container-instances", {
+        "cluster": CLUSTER, "containerInstances": arns,
+    })
+    rows = instances_reply.get("containerInstances", [])
+    _require(not instances_reply.get("failures") and len(rows) == 2
+             and {row.get("containerInstanceArn") for row in rows} == set(arns)
+             and all(row.get("status") == "ACTIVE" for row in rows),
+             "ECS host readback differs")
+    ec2_by_host = {row["containerInstanceArn"]: row.get("ec2InstanceId")
+                   for row in rows}
+    _require(all(isinstance(value, str) and value.startswith("i-")
+                 for value in ec2_by_host.values())
+             and len(set(ec2_by_host.values())) == 2,
+             "ECS hosts do not map to two distinct EC2 instances")
+    _require(set(ec2_by_host.values()) == {row.get("InstanceId") for row in asg_instances},
+             "ECS hosts differ from the two approved ASG hosts")
+
+    def target(group: str) -> tuple[str, str, set[str]]:
+        result = aws("elbv2", "describe-target-health", {
+            "TargetGroupArn": group,
+        })
+        rows = result.get("TargetHealthDescriptions", [])
+        healthy = [row for row in rows if row.get("TargetHealth", {}).get("State") == "healthy"]
+        draining = [row for row in rows if row.get("TargetHealth", {}).get("State") == "draining"]
+        _require(len(healthy) == 1 and len(healthy) + len(draining) == len(rows)
+                 and len(draining) <= (1 if group == API_TARGET_GROUP else 0),
+                 "ALB target is not uniquely healthy")
+        hosts = []
+        for row in rows:
+            target = row.get("Target", {})
+            _require(target.get("Port") == (8000 if group == API_TARGET_GROUP else 80),
+                     "ALB target port differs")
+            host = next((arn for arn, ec2 in ec2_by_host.items()
+                         if ec2 == target.get("Id")), None)
+            _require(host is not None, "ALB target does not map to approved ECS host")
+            hosts.append(host)
+        return "healthy", hosts[rows.index(healthy[0])], {
+            hosts[rows.index(row)] for row in draining
+        }
+
+    api_health, api_host, api_draining = target(API_TARGET_GROUP)
+    admin_health, admin_host, _ = target(ADMIN_TARGET_GROUP)
+    images = aws("ecr", "describe-images", {
+        "repositoryName": "synergie/fieldzilla/production/api",
+        "imageIds": [{"imageTag": MERGE}],
+    }).get("imageDetails", [])
+    _require(len(images) == 1 and MERGE in images[0].get("imageTags", []),
+             "Exact reviewed merge image is unavailable")
+    return {
+        "container_instances": set(arns), "services": by_name,
+        "tasks": tasks, "api_target_health": api_health,
+        "api_target_host": api_host, "admin_target_health": admin_health,
+        "admin_target_host": admin_host,
+        "api_draining_hosts": api_draining,
+        "candidate_tag": MERGE, "candidate_digest": images[0].get("imageDigest"),
+    }
+
+
+def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
+    """Reject drift before registration or any ECS service update."""
+    validate_manifest(manifest)
+    _require(snapshot.get("container_instances") ==
+             {manifest["old_host"], manifest["new_host"]},
+             "Exactly two approved active ECS hosts are required")
+    api = _service(snapshot, API)
+    admin = _service(snapshot, ADMIN)
+    worker = _service(snapshot, WORKER)
+    configuration = api.get("deploymentConfiguration", {})
+    _require(configuration.get("minimumHealthyPercent") == 0
+             and configuration.get("maximumPercent") == 100
+             and configuration.get("deploymentCircuitBreaker", {}).get("rollback") is False,
+             "Existing API deployment settings differ from approved baseline")
+    for service, key in ((api, "prior_api_task_definition"),
+                         (admin, "admin_task_definition"),
+                         (worker, "worker_task_definition")):
+        _require(service.get("taskDefinition") == manifest[key],
+                 "Existing task definition differs")
+    _task(snapshot, API, manifest["api_task_arn"],
+          manifest["prior_api_task_definition"], manifest["prior_api_digest"],
+          manifest["old_host"])
+    for name in (ADMIN, WORKER):
+        prefix = "admin" if name == ADMIN else "worker"
+        _task(snapshot, name, manifest[prefix + "_task_arn"],
+              manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
+              manifest["old_host"])
+    _require(snapshot.get("api_target_health") == "healthy"
+             and snapshot.get("api_target_host") == manifest["old_host"]
+             and not snapshot.get("api_draining_hosts")
+             and snapshot.get("admin_target_health") == "healthy"
+             and snapshot.get("admin_target_host") == manifest["old_host"],
+             "Existing API and Admin ALB targets must be healthy")
+    _require(snapshot.get("candidate_digest") == manifest["api_digest"]
+             and snapshot.get("candidate_tag") == MERGE,
+             "Published API candidate provenance differs")
+    _require(api.get("loadBalancers") == [{
+        "targetGroupArn": API_TARGET_GROUP,
+        "containerName": "api", "containerPort": 8000,
+    }], "API target group binding differs")
+
+
+def api_task_request(prior_definition: dict[str, Any],
+                       manifest: dict[str, Any]) -> dict[str, Any]:
+    """Copy the exact live API definition; change only the image and source tag."""
+    validate_manifest(manifest)
+    _require(prior_definition.get("taskDefinitionArn") ==
+             manifest["prior_api_task_definition"], "Prior API definition differs")
+    containers = prior_definition.get("containerDefinitions", [])
+    _require(len(containers) == 1 and containers[0].get("name") == "api"
+             and containers[0].get("image") ==
+             f"{API_REPOSITORY}@{manifest['prior_api_digest']}"
+             and prior_definition.get("networkMode") == "bridge"
+             and containers[0].get("portMappings") == [{
+                 "containerPort": 8000, "hostPort": 8000, "protocol": "tcp",
+             }], "Prior API runtime shape differs")
+    fields = ("family", "taskRoleArn", "executionRoleArn", "networkMode",
+              "containerDefinitions", "volumes", "placementConstraints",
+              "requiresCompatibilities", "cpu", "memory", "runtimePlatform")
+    request = {key: copy.deepcopy(prior_definition[key]) for key in fields
+               if key in prior_definition and prior_definition[key] is not None}
+    request["containerDefinitions"][0]["image"] = (
+        f"{API_REPOSITORY}@{manifest['api_digest']}"
+    )
+    request["tags"] = [
+        {"key": "environment", "value": "production"},
+        {"key": "source-sha", "value": MERGE},
+        {"key": "promotion-pr", "value": "1007"},
+    ]
+    return request
+
+
+def api_update_request(new_definition: str) -> dict[str, Any]:
+    _require(re.fullmatch(
+        rf"arn:aws:ecs:ap-south-1:918870682888:task-definition/{API}:[1-9][0-9]*",
+        new_definition,
+    ) is not None, "New task must be an API definition")
+    return {
+        "cluster": CLUSTER,
+        "service": API,
+        "taskDefinition": new_definition,
+        "deploymentConfiguration": {
+            "minimumHealthyPercent": 100,
+            "maximumPercent": 200,
+            "deploymentCircuitBreaker": {"enable": True, "rollback": True},
+        },
+    }
+
+
+def begin(snapshot: dict[str, Any], manifest: dict[str, Any],
+          prior_definition: dict[str, Any], *, authorize: Callable[[], None],
+          read_snapshot: Callable[[], dict[str, Any]],
+          aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> str:
+    """One-use approval callback must precede the only two allowed mutations."""
+    preflight(snapshot, manifest)
+    request = api_task_request(prior_definition, manifest)
+    authorize()
+    # Approval can take time. Re-read mutable production state immediately before
+    # either ECS mutation; the original snapshot is only pre-approval evidence.
+    preflight(read_snapshot(), manifest)
+    result = aws("ecs", "register-task-definition", request)
+    arn = result.get("taskDefinition", {}).get("taskDefinitionArn", "")
+    _require(arn != manifest["prior_api_task_definition"],
+             "New API task definition was not registered")
+    update = api_update_request(arn)
+    aws("ecs", "update-service", update)
+    return arn
+
+
+def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
+    """Post-update ADMIN/Worker protection; also use before any rollback."""
+    validate_manifest(manifest)
+    for name in (ADMIN, WORKER):
+        prefix = "admin" if name == ADMIN else "worker"
+        row = _service(snapshot, name)
+        _require(row.get("taskDefinition") == manifest[prefix + "_task_definition"],
+                 f"{name} service definition changed")
+        _task(snapshot, name, manifest[prefix + "_task_arn"],
+              manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
+              manifest["old_host"])
+    _require(snapshot.get("admin_target_health") == "healthy"
+             and snapshot.get("admin_target_host") == manifest["old_host"],
+             "Admin target health changed")
+
+
+def verify_deployed(snapshot: dict[str, Any], manifest: dict[str, Any],
+                    new_definition: str, new_task_arn: str) -> None:
+    """Accept only a healthy API task on the new host with protected writers intact."""
+    verify_unchanged(snapshot, manifest)
+    api_update_request(new_definition)
+    api = _service(snapshot, API)
+    _require(api.get("taskDefinition") == new_definition,
+             "API service did not reach the reviewed definition")
+    _task(snapshot, API, new_task_arn, new_definition,
+          manifest["api_digest"], manifest["new_host"])
+    _require(snapshot.get("api_target_health") == "healthy"
+             and snapshot.get("api_target_host") == manifest["new_host"]
+             and snapshot.get("api_draining_hosts", set()) <= {manifest["old_host"]},
+             "New API ALB target is not healthy on the second host")
