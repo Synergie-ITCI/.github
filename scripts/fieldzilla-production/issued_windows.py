@@ -80,6 +80,46 @@ PR1023_QA_RUN = 47141331189
 PR1023_QA_ARTIFACT = 15743778340
 PR1023_QA_ARCHIVE = "dbe5ede4b1b13d8034b05810a5e3264ab3c1db30c7a7be806b8cec26bedcfcb4"
 PR1023_QA_WORKFLOW_SHA = "8a501b85d6f540ca39216a9dccaf677578b0291e"
+PR1026_FILTER_FILES = frozenset({
+    "apps/admin-web/src/App.test.tsx",
+    "apps/admin-web/src/App.tsx",
+    "apps/admin-web/src/clinicalOperations.test.tsx",
+    "apps/admin-web/src/clinicalOperations.tsx",
+    "apps/admin-web/src/components.test.tsx",
+    "apps/admin-web/src/components.tsx",
+    "apps/admin-web/src/photoEvidenceReview.test.tsx",
+    "apps/admin-web/src/photoEvidenceReview.tsx",
+    "apps/admin-web/src/styles.css",
+    "apps/admin-web/src/tenantAdministration.tsx",
+    "apps/api/app/modules/beneficiaries/api.py",
+    "apps/api/app/modules/beneficiaries/repository.py",
+    "apps/api/app/modules/cases/api.py",
+    "apps/api/app/modules/cases/repository.py",
+    "apps/api/app/modules/clinical/api.py",
+    "apps/api/app/modules/households/api.py",
+    "apps/api/app/modules/households/repository.py",
+    "apps/api/app/modules/photo_evidence/api.py",
+    "apps/api/app/modules/photo_evidence/repository.py",
+    "apps/api/app/modules/photo_evidence/review.py",
+    "apps/api/app/modules/submissions/api.py",
+    "apps/api/app/modules/submissions/repository.py",
+    "apps/api/tests/api/test_photo_evidence_api.py",
+    "apps/api/tests/architecture/test_photo_evidence_review_labelling_foundation.py",
+    "apps/api/tests/unit/test_acceptance_record_isolation.py",
+    "apps/api/tests/unit/test_clinical_scope.py",
+    "apps/api/tests/unit/test_photo_review_asset_lookup.py",
+    "apps/api/tests/unit/test_photo_review_scope.py",
+    "apps/api/tests/unit/test_resource_list_filter_scope.py",
+})
+PR1026_FILTER_HEAD = "df3da189ef486f315b301c135ad5bdd122db3e34"
+PR1026_FILTER_BASE = "735a5f4165fd3baca8e7aa7cbe407175cecc0351"
+PR1026_FILTER_MERGE = "0eeb6ecac6294f82f32f6ff6494dc12586994fac"
+PR1026_QA_RELEASE = "pr-qa-v1-rc497"
+PR1026_QA_SHA = "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8"
+PR1026_QA_RUN = 47168253626
+PR1026_QA_ARTIFACT = 15757756213
+PR1026_QA_ARCHIVE = "9ff679a6538eeaf98303f828af5c06d9363c172bdff632ce6642b156d32eda82"
+PR1026_QA_WORKFLOW_SHA = "dda2fddff51857188e42cea0a26ca564efe3e644"
 SQL_FREE_PRODUCTION_SOURCE = "08026deb18c37ec3dcb845abca93209625a2fc88"
 SQL_FREE_PRODUCTION_BASE = "0e6ab78dfeeb8348a9c3ab0c097e4989e4468fce"
 SQL_FREE_PRODUCTION_MIGRATION = "apps/api/alembic/versions/20261113_0074_tenant_bootstrap_owner_rls.py"
@@ -892,6 +932,69 @@ def verify_pr1023_dashboard_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1026_filter_image_scope(manifest, *, api):
+    """Bind the two filter images to reviewed source and the owner exception."""
+    proof = manifest.get("qa_evidence", {})
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1026
+        or manifest.get("application") != {"source_sha": PR1026_FILTER_HEAD}
+        or manifest.get("base_sha") != PR1026_FILTER_BASE
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"api": None, "admin-web": None}
+        or not isinstance(manifest.get("recipes"), dict)
+        or set(manifest["recipes"]) != {"api", "admin-web"}
+        or not isinstance(proof, dict)
+        or any(proof.get(key) != value for key, value in {
+            "policy_release": PR1026_QA_RELEASE,
+            "policy_sha": PR1026_QA_SHA,
+            "run_id": PR1026_QA_RUN,
+            "artifact_id": PR1026_QA_ARTIFACT,
+            "archive_sha256": PR1026_QA_ARCHIVE,
+        }.items())
+    ):
+        raise ValueError("PR #1026 filter image authority differs")
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    pr = api(f"{root}/pulls/1026")
+    if (
+        not isinstance(pr, dict)
+        or pr.get("head", {}).get("sha") != PR1026_FILTER_HEAD
+        or pr.get("base", {}).get("sha") != PR1026_FILTER_BASE
+        or pr.get("merge_commit_sha") != PR1026_FILTER_MERGE
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1026 reviewed merge identity differs")
+    run = api(f"{root}/actions/runs/{PR1026_QA_RUN}")
+    workflows = run.get("referenced_workflows") if isinstance(run, dict) else None
+    if workflows != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": PR1026_QA_WORKFLOW_SHA,
+    }]:
+        raise ValueError("PR #1026 executing QA workflow identity differs")
+    files = api(f"{root}/pulls/1026/files?per_page=100")
+    if (
+        not isinstance(files, list)
+        or len(files) != len(PR1026_FILTER_FILES)
+        or {row.get("filename") for row in files if isinstance(row, dict)} != PR1026_FILTER_FILES
+    ):
+        raise ValueError("PR #1026 filter file scope differs")
+    comment = api(f"{root}/issues/comments/7387337613")
+    if (
+        not isinstance(comment, dict)
+        or comment.get("user", {}).get("login") != "SaurabhVermaIN"
+        or comment.get("issue_url") != f"https://api.github.com/{root}/issues/1026"
+        or comment.get("created_at") != comment.get("updated_at")
+        or comment.get("body") != (
+            "ACCEPT FIELDZILLA FILTER 1026 STAGING DATA GAP AT "
+            f"{PR1026_FILTER_HEAD} FOR PRODUCTION READ-ONLY ACCEPTANCE"
+        )
+    ):
+        raise ValueError("PR #1026 owner staging exception differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
     if manifest.get("promotion_pr") == 1007:
         verify_pr1007_api_image_scope(manifest, api=api)
@@ -901,6 +1004,9 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
         return
     if manifest.get("promotion_pr") == 1023:
         verify_pr1023_dashboard_image_scope(manifest, api=api)
+        return
+    if manifest.get("promotion_pr") == 1026:
+        verify_pr1026_filter_image_scope(manifest, api=api)
         return
     verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)
