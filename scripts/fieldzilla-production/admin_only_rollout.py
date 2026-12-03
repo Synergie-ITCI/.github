@@ -48,7 +48,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "prior_admin_digest", "prior_admin_task_definition",
         "api_task_definition", "api_task_arn", "api_digest",
         "worker_task_definition", "worker_task_arn", "worker_digest",
-        "admin_task_arn", "old_host", "new_host",
+        "admin_task_arn", "old_host", "new_host", "api_host",
     }
     _require(set(manifest) == required, "Admin-only manifest fields differ")
     _require(manifest["promotion_pr"] == 1005, "Promotion PR differs")
@@ -74,12 +74,14 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             rf"arn:aws:ecs:ap-south-1:918870682888:task/{CLUSTER}/[0-9a-f]{{32}}",
             manifest[key],
         ) is not None, f"{key} identity differs")
-    for key in ("old_host", "new_host"):
+    for key in ("old_host", "new_host", "api_host"):
         _require(isinstance(manifest[key], str) and re.fullmatch(
             rf"arn:aws:ecs:ap-south-1:918870682888:container-instance/{CLUSTER}/[0-9a-f]{{32}}",
             manifest[key],
         ) is not None, f"{key} identity differs")
     _require(manifest["old_host"] != manifest["new_host"], "Overlap needs two hosts")
+    _require(manifest["api_host"] in {manifest["old_host"], manifest["new_host"]},
+             "API must remain on an approved host")
 
 
 def _service(snapshot: dict[str, Any], name: str) -> dict[str, Any]:
@@ -161,6 +163,11 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                  for value in ec2_by_host.values())
              and len(set(ec2_by_host.values())) == 2,
              "ECS hosts do not map to two distinct EC2 instances")
+    asg = aws("autoscaling", "describe-auto-scaling-groups", {
+        "AutoScalingGroupNames": ["fieldzilla-production-ecs"],
+    }).get("AutoScalingGroups", [])
+    _require(len(asg) == 1 and asg[0].get("AutoScalingGroupName") == "fieldzilla-production-ecs",
+             "Exact production ASG is unavailable")
 
     def target(group: str) -> tuple[str, str, set[str]]:
         result = aws("elbv2", "describe-target-health", {
@@ -195,6 +202,7 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
              "Exact reviewed merge image is unavailable")
     return {
         "container_instances": set(arns), "services": by_name,
+        "asg": asg[0],
         "tasks": tasks, "admin_target_health": admin_health,
         "admin_target_host": admin_host, "api_target_health": api_health,
         "api_target_host": api_host,
@@ -206,6 +214,9 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
 def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     """Reject drift before registration or any ECS service update."""
     validate_manifest(manifest)
+    asg = snapshot.get("asg", {})
+    _require(all(asg.get(key) == 2 for key in ("MinSize", "DesiredCapacity", "MaxSize")),
+             "Two-host rollback capacity is not pinned")
     _require(snapshot.get("container_instances") ==
              {manifest["old_host"], manifest["new_host"]},
              "Exactly two approved active ECS hosts are required")
@@ -224,12 +235,12 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
         prefix = "api" if name == API else "worker"
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["old_host"])
+              manifest["api_host"] if name == API else manifest["old_host"])
     _require(snapshot.get("admin_target_health") == "healthy"
              and snapshot.get("admin_target_host") == manifest["old_host"]
              and not snapshot.get("admin_draining_hosts")
              and snapshot.get("api_target_health") == "healthy"
-             and snapshot.get("api_target_host") == manifest["old_host"],
+             and snapshot.get("api_target_host") == manifest["api_host"],
              "Existing Admin and API ALB targets must be healthy")
     _require(snapshot.get("candidate_digest") == manifest["admin_digest"]
              and snapshot.get("candidate_tag") == MERGE,
@@ -310,6 +321,9 @@ def begin(snapshot: dict[str, Any], manifest: dict[str, Any],
 def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     """Post-update API/Worker protection; also use before any rollback."""
     validate_manifest(manifest)
+    asg = snapshot.get("asg", {})
+    _require(all(asg.get(key) == 2 for key in ("MinSize", "DesiredCapacity", "MaxSize")),
+             "Two-host rollback capacity changed")
     for name in (API, WORKER):
         prefix = "api" if name == API else "worker"
         row = _service(snapshot, name)
@@ -317,9 +331,9 @@ def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None
                  f"{name} service definition changed")
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["old_host"])
+              manifest["api_host"] if name == API else manifest["old_host"])
     _require(snapshot.get("api_target_health") == "healthy"
-             and snapshot.get("api_target_host") == manifest["old_host"],
+             and snapshot.get("api_target_host") == manifest["api_host"],
              "API target health changed")
 
 

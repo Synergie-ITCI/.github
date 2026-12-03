@@ -34,6 +34,7 @@ def fixture():
         "worker_digest": "sha256:" + "d" * 64,
         "old_host": host("4"),
         "new_host": host("5"),
+        "api_host": host("5"),
     }
     services = {}
     tasks = {}
@@ -50,7 +51,8 @@ def fixture():
         }
         tasks[name] = {
             "taskArn": manifest[task_key], "taskDefinitionArn": manifest[key],
-            "containerInstanceArn": manifest["old_host"], "lastStatus": "RUNNING",
+            "containerInstanceArn": manifest["api_host"] if name == rollout.API else manifest["old_host"],
+            "lastStatus": "RUNNING",
             "containers": [{"imageDigest": manifest[digest_key]}],
         }
     services[rollout.ADMIN]["loadBalancers"] = [{
@@ -59,10 +61,11 @@ def fixture():
     }]
     snapshot = {
         "container_instances": {manifest["old_host"], manifest["new_host"]},
+        "asg": {"MinSize": 2, "DesiredCapacity": 2, "MaxSize": 2},
         "services": services, "tasks": tasks,
         "admin_target_health": "healthy", "api_target_health": "healthy",
         "admin_target_host": manifest["old_host"],
-        "api_target_host": manifest["old_host"],
+        "api_target_host": manifest["api_host"],
         "candidate_digest": manifest["admin_digest"],
         "candidate_tag": rollout.MERGE,
     }
@@ -121,12 +124,16 @@ class AdminOnlyTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_requires_second_host_and_healthy_targets(self):
-        for change in ("single_host", "admin_unhealthy", "api_unhealthy"):
+        for change in ("single_host", "admin_unhealthy", "api_unhealthy", "asg_scale_in", "api_relocated"):
             manifest, snapshot, _ = fixture()
             if change == "single_host":
                 snapshot["container_instances"].remove(manifest["new_host"])
             elif change == "admin_unhealthy":
                 snapshot["admin_target_health"] = "unhealthy"
+            elif change == "asg_scale_in":
+                snapshot["asg"]["MinSize"] = 1
+            elif change == "api_relocated":
+                snapshot["tasks"][rollout.API]["containerInstanceArn"] = manifest["old_host"]
             else:
                 snapshot["api_target_health"] = "unhealthy"
             with self.assertRaises(rollout.UnsafeRollout):
@@ -164,10 +171,15 @@ class AdminOnlyTests(unittest.TestCase):
                     {"containerInstanceArn": arn, "ec2InstanceId": instance, "status": "ACTIVE"}
                     for arn, instance in ec2.items()
                 ]}
+            if action == "describe-auto-scaling-groups":
+                return {"AutoScalingGroups": [{
+                    "AutoScalingGroupName": "fieldzilla-production-ecs",
+                    "MinSize": 2, "DesiredCapacity": 2, "MaxSize": 2,
+                }]}
             if action == "describe-target-health":
                 port = 80 if request["targetGroupArn"] == rollout.ADMIN_TARGET_GROUP else 8000
                 return {"TargetHealthDescriptions": [{
-                    "Target": {"Id": "i-old", "Port": port},
+                    "Target": {"Id": "i-old" if port == 80 else "i-new", "Port": port},
                     "TargetHealth": {"State": "healthy"},
                 }]}
             if action == "describe-images":
@@ -179,7 +191,7 @@ class AdminOnlyTests(unittest.TestCase):
         live = rollout.collect_snapshot(aws)
         rollout.preflight(live, manifest)
         self.assertEqual(live["candidate_digest"], manifest["admin_digest"])
-        self.assertEqual(live["api_target_host"], manifest["old_host"])
+        self.assertEqual(live["api_target_host"], manifest["api_host"])
 
     def test_runtime_writer_poll_fails_immediately_on_api_target_health(self):
         manifest, snapshot, _ = fixture()
@@ -257,7 +269,7 @@ class AdminOnlyTests(unittest.TestCase):
                    for action in ([row["Action"]] if isinstance(row["Action"], str) else row["Action"])}
         self.assertFalse({"autoscaling:UpdateAutoScalingGroup", "ecs:DeleteService",
                           "ecs:StopTask", "elasticloadbalancing:ModifyListener"} & actions)
-        self.assertNotIn("autoscaling", runner.AdminAws.ALLOWED)
+        self.assertEqual(runner.AdminAws.ALLOWED["autoscaling"], {"describe-auto-scaling-groups"})
         self.assertNotIn("register-targets", runner.AdminAws.ALLOWED["elbv2"])
         self.assertEqual({"register-task-definition", "update-service"}
                          & runner.AdminAws.ALLOWED["ecs"],

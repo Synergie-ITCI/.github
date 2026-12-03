@@ -42,6 +42,7 @@ class AdminAws:
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
+        "autoscaling": {"describe-auto-scaling-groups"},
     }
 
     def __call__(self, service, action, request):
@@ -136,7 +137,9 @@ def check_writers(aws, manifest):
         }).get("tasks", [])
         if (len(tasks) != 1
                 or tasks[0].get("taskDefinitionArn") != manifest[prefix + "_task_definition"]
-                or tasks[0].get("containerInstanceArn") != manifest["old_host"]
+                or tasks[0].get("containerInstanceArn") != (
+                    manifest["api_host"] if name == API else manifest["old_host"]
+                )
                 or len(tasks[0].get("containers", [])) != 1
                 or tasks[0]["containers"][0].get("imageDigest") != manifest[prefix + "_digest"]):
             raise UnsafeRollout(f"{name} image or host changed during Admin rollout")
