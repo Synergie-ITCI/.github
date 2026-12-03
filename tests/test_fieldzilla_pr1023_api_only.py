@@ -140,6 +140,41 @@ class OwnerV3ApiOnlyTests(unittest.TestCase):
             with self.assertRaises(rollout.UnsafeRollout):
                 runner.verify_source(manifest)
 
+    def test_separately_authorized_recovery_restores_only_api(self):
+        manifest, restored, _ = owner_v3_fixture()
+        deployed = copy.deepcopy(restored)
+        new_definition = manifest["prior_api_task_definition"].replace(":44", ":45")
+        deployed["services"][rollout.API]["taskDefinition"] = new_definition
+        deployed["tasks"][rollout.API].update({
+            "taskArn": manifest["api_task_arn"].replace("1", "9"),
+            "taskDefinitionArn": new_definition,
+            "containerInstanceArn": manifest["new_host"],
+            "containers": [{"imageDigest": manifest["api_digest"]}],
+        })
+        deployed["api_target_host"] = manifest["new_host"]
+        calls = []
+        rollout.begin_rollback(
+            deployed, manifest,
+            authorize=lambda: calls.append("owner-recovery-receipt"),
+            read_snapshot=lambda: deployed,
+            aws=lambda service, action, request: calls.append((service, action, request)),
+        )
+        self.assertEqual(calls, [
+            "owner-recovery-receipt",
+            ("ecs", "update-service", rollout.rollback_request(manifest)),
+        ])
+        rollout.verify_rolled_back(restored, manifest)
+        changed = copy.deepcopy(deployed)
+        changed["tasks"][rollout.ADMIN]["containers"][0]["imageDigest"] = "sha256:" + "e" * 64
+        with self.assertRaises(rollout.UnsafeRollout):
+            rollout.begin_rollback(changed, manifest, authorize=lambda: None,
+                                   read_snapshot=lambda: changed, aws=lambda *args: None)
+
+    def test_old_api_release_cannot_use_explicit_recovery(self):
+        legacy, _, _ = fixture()
+        with self.assertRaises(rollout.UnsafeRollout):
+            rollout.rollback_request(legacy)
+
 
 if __name__ == "__main__":
     unittest.main()

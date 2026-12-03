@@ -20,7 +20,8 @@ from api_only_rollout import (
     API, ADMIN, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, ADMIN_TARGET_GROUP,
     OWNER_V3_HEAD, OWNER_V3_MERGE,
     UnsafeRollout,
-    begin, collect_snapshot, preflight, validate_manifest, verify_deployed,
+    begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
+    verify_deployed, verify_rolled_back,
 )
 from application_runner import github_api
 from approval_receipts import ApprovalReceipt
@@ -116,6 +117,8 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
+    if operation == "recover" and manifest["promotion_pr"] != 1023:
+        raise UnsafeRollout("Explicit API recovery is restricted to Owner v3")
     verify_source(manifest)
     receipt = ApprovalReceipt(
         api=github_api, raw_manifest=raw, operation=operation,
@@ -227,9 +230,37 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
     )
 
 
+def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
+    """Separate recovery receipt restores API :44 while old Admin/Worker remain."""
+    snapshot = collect_snapshot(aws, manifest["source_sha"])
+    check_writers(aws, manifest)
+    begin_rollback(
+        snapshot, manifest, authorize=receipt.consume,
+        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
+    )
+    for _ in range(120):
+        check_writers(aws, manifest)
+        check_api_overlap(aws, manifest)
+        try:
+            final = collect_snapshot(aws, manifest["source_sha"])
+            verify_rolled_back(final, manifest)
+        except UnsafeRollout:
+            sleep(5)
+        else:
+            return {
+                "status": "PRIOR_API_RUNTIME_RESTORED",
+                "source_sha": manifest["source_sha"],
+                "api_task_definition": manifest["prior_api_task_definition"],
+                "api_task_arn": final["tasks"][API]["taskArn"],
+                "admin_task_arn": manifest["admin_task_arn"],
+                "worker_task_arn": manifest["worker_task_arn"],
+            }
+    raise UnsafeRollout("Prior API target did not become healthy; inspect ECS state")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("validate", "execute"))
+    parser.add_argument("mode", choices=("validate", "execute", "validate-rollback", "rollback"))
     parser.add_argument("--artifact-id", type=int, required=True)
     parser.add_argument("--artifact-run-id", type=int, required=True)
     parser.add_argument("--manifest-sha256", required=True)
@@ -241,13 +272,16 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.central_sha):
         raise UnsafeRollout("Central SHA is malformed")
-    manifest, receipt = load(args)
-    if args.mode == "validate":
+    operation = "recover" if args.mode in {"validate-rollback", "rollback"} else "rollout"
+    manifest, receipt = load(args, operation=operation)
+    if args.mode in {"validate", "validate-rollback"}:
         print("Exact API-only artifact and unused owner approval verified")
         return
     if args.report is None:
         raise UnsafeRollout("Private execution report path is required")
-    report = execute(manifest, receipt, ApiAws())
+    report = (execute_rollback if args.mode == "rollback" else execute)(
+        manifest, receipt, ApiAws()
+    )
     with args.report.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)
         output.write("\n")

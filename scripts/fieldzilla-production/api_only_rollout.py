@@ -391,3 +391,42 @@ def verify_deployed(snapshot: dict[str, Any], manifest: dict[str, Any],
              and snapshot.get("api_target_host") == manifest["new_host"]
              and snapshot.get("api_draining_hosts", set()) <= {manifest["old_host"]},
              "New API ALB target is not healthy on the second host")
+
+
+def rollback_request(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Restore only the PR #1023 prior API task with overlap preserved."""
+    validate_manifest(manifest)
+    _require(manifest["promotion_pr"] == 1023,
+             "Explicit API recovery is restricted to Owner v3")
+    return api_update_request(manifest["prior_api_task_definition"])
+
+
+def begin_rollback(snapshot: dict[str, Any], manifest: dict[str, Any], *,
+                   authorize: Callable[[], None],
+                   read_snapshot: Callable[[], dict[str, Any]],
+                   aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> None:
+    """Consume a separate recovery receipt before restoring the prior API."""
+    api = _service(snapshot, API)
+    current_definition = api.get("taskDefinition", "")
+    current_task_arn = snapshot.get("tasks", {}).get(API, {}).get("taskArn", "")
+    rollback_request(manifest)
+    verify_deployed(snapshot, manifest, current_definition, current_task_arn)
+    authorize()
+    verify_deployed(read_snapshot(), manifest, current_definition, current_task_arn)
+    aws("ecs", "update-service", rollback_request(manifest))
+
+
+def verify_rolled_back(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
+    """Accept only restored API :44 with Admin and Worker still unchanged."""
+    rollback_request(manifest)
+    verify_unchanged(snapshot, manifest)
+    api = _service(snapshot, API)
+    _require(api.get("taskDefinition") == manifest["prior_api_task_definition"],
+             "API service did not restore the prior task definition")
+    _task(snapshot, API, snapshot.get("tasks", {}).get(API, {}).get("taskArn", ""),
+          manifest["prior_api_task_definition"], manifest["prior_api_digest"],
+          manifest["old_host"])
+    _require(snapshot.get("api_target_health") == "healthy"
+             and snapshot.get("api_target_host") == manifest["old_host"]
+             and snapshot.get("api_draining_hosts", set()) <= {manifest["new_host"]},
+             "Restored API ALB target is not healthy on its original host")
