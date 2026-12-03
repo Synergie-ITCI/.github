@@ -316,6 +316,15 @@ class ApiOnlyTests(unittest.TestCase):
             self.assertEqual(matches[0]["Resource"], cluster)
             self.assertNotIn("Condition", matches[0])
 
+    def test_task_definition_read_uses_supported_region_scope(self):
+        policy = json.loads((ROOT / "iam/fieldzilla-pr1007-api-only-deploy-policy.json").read_text())
+        matches = [row for row in policy["Statement"]
+                   if row["Action"] == "ecs:DescribeTaskDefinition"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["Resource"], "*")
+        self.assertEqual(matches[0]["Condition"]["StringEquals"],
+                         {"aws:RequestedRegion": "ap-south-1"})
+
 
 if __name__ == "__main__":
     unittest.main()
