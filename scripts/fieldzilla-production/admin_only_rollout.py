@@ -196,7 +196,7 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
 
     def target(group: str) -> tuple[str, str, set[str]]:
         result = aws("elbv2", "describe-target-health", {
-            "targetGroupArn": group,
+            "TargetGroupArn": group,
         })
         rows = result.get("TargetHealthDescriptions", [])
         healthy = [row for row in rows if row.get("TargetHealth", {}).get("State") == "healthy"]

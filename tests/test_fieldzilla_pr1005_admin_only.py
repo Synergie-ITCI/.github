@@ -177,7 +177,7 @@ class AdminOnlyTests(unittest.TestCase):
                     "MinSize": 2, "DesiredCapacity": 2, "MaxSize": 2,
                 }]}
             if action == "describe-target-health":
-                port = 80 if request["targetGroupArn"] == rollout.ADMIN_TARGET_GROUP else 8000
+                port = 80 if request["TargetGroupArn"] == rollout.ADMIN_TARGET_GROUP else 8000
                 return {"TargetHealthDescriptions": [{
                     "Target": {"Id": "i-old" if port == 80 else "i-new", "Port": port},
                     "TargetHealth": {"State": "healthy"},
@@ -206,6 +206,7 @@ class AdminOnlyTests(unittest.TestCase):
                             if row["taskArn"] == request["tasks"][0])
                 return {"tasks": [snapshot["tasks"][name]]}
             if action == "describe-target-health":
+                self.assertEqual(request, {"TargetGroupArn": rollout.API_TARGET_GROUP})
                 return {"TargetHealthDescriptions": [{
                     "Target": {"Port": 8000}, "TargetHealth": {"State": "unhealthy"},
                 }]}

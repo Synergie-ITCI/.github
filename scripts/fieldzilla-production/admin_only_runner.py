@@ -157,7 +157,7 @@ def check_writers(aws, manifest):
                 or tasks[0]["containers"][0].get("imageDigest") != manifest[prefix + "_digest"]):
             raise UnsafeRollout(f"{name} image or host changed during Admin rollout")
     target = aws("elbv2", "describe-target-health", {
-        "targetGroupArn": API_TARGET_GROUP,
+        "TargetGroupArn": API_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
     host = None
     if manifest["promotion_pr"] == 1023:
