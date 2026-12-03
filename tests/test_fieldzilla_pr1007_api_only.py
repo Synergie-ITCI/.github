@@ -305,6 +305,17 @@ class ApiOnlyTests(unittest.TestCase):
                          & runner.ApiAws.ALLOWED["ecs"],
                          {"register-task-definition", "update-service"})
 
+    def test_host_inventory_read_uses_exact_cluster_resource(self):
+        cluster = "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production"
+        for kind in ("capacity", "only-deploy"):
+            path = ROOT / f"iam/fieldzilla-pr1007-api-{kind}-policy.json"
+            policy = json.loads(path.read_text())
+            matches = [row for row in policy["Statement"]
+                       if "ecs:ListContainerInstances" in row["Action"]]
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0]["Resource"], cluster)
+            self.assertNotIn("Condition", matches[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,6 @@
         "ecs:DescribeServices",
         "ecs:ListTasks",
         "ecs:DescribeTasks",
-        "ecs:ListContainerInstances",
         "ecs:DescribeContainerInstances",
         "ecs:DescribeClusters"
       ],
@@ -24,6 +23,12 @@
           "ecs:cluster": "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production"
         }
       }
+    },
+    {
+      "Sid": "ListOnlyProductionClusterHosts",
+      "Effect": "Allow",
+      "Action": "ecs:ListContainerInstances",
+      "Resource": "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production"
     },
     {
       "Sid": "ReadExactTaskDefinitions",
