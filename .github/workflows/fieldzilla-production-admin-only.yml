@@ -1,0 +1,148 @@
+name: FieldZilla PR 1005 Admin-only overlap
+
+on:
+  workflow_call:
+    inputs:
+      mode: {type: string, required: true}
+      workflow-tag: {type: string, required: true}
+      central-sha: {type: string, required: true}
+      caller-sha: {type: string, required: true}
+      artifact-id: {type: string, required: true}
+      artifact-run-id: {type: string, required: true}
+      manifest-sha256: {type: string, required: true}
+      approval-comment-id: {type: string, required: true}
+      expires-at: {type: string, required: true}
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  deployments: write
+  id-token: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fieldzilla-production-hosting
+  cancel-in-progress: false
+
+jobs:
+  admin-only-overlap:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: synergie-app-production
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WORKFLOW_TAG: ${{ inputs.workflow-tag }}
+      CENTRAL_SHA: ${{ inputs.central-sha }}
+      CALLER_SHA: ${{ inputs.caller-sha }}
+      ARTIFACT_ID: ${{ inputs.artifact-id }}
+      ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+      MANIFEST_SHA: ${{ inputs.manifest-sha256 }}
+      APPROVAL_COMMENT: ${{ inputs.approval-comment-id }}
+      APPROVAL_EXPIRY: ${{ inputs.expires-at }}
+      EXECUTION_MODE: ${{ inputs.mode }}
+      CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-admin-only.yml@refs/tags/${{ inputs.workflow-tag }}
+    steps:
+      - name: Verify exact caller and immutable workflow identity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          e = os.environ
+          assert e['GITHUB_REPOSITORY'] == 'Synergie-ITCI/programme-management-platform'
+          assert e['GITHUB_REF'] == 'refs/heads/main'
+          assert e['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+          assert e['GITHUB_RUN_ATTEMPT'] == '1'
+          assert e['EXECUTION_MODE'] in {'deploy', 'rollback'}
+          assert e['GITHUB_SHA'] == e['CALLER_SHA']
+          assert re.fullmatch(r'pr-qa-v1-rc[1-9][0-9]*', e['WORKFLOW_TAG'])
+          for key in ('CALLER_SHA', 'CENTRAL_SHA'):
+              assert re.fullmatch(r'[0-9a-f]{40}', e[key])
+          for key in ('ARTIFACT_ID', 'ARTIFACT_RUN_ID', 'APPROVAL_COMMENT'):
+              assert re.fullmatch(r'[1-9][0-9]*', e[key])
+          assert re.fullmatch(r'[0-9a-f]{64}', e['MANIFEST_SHA'])
+          def central(path):
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/Synergie-ITCI/.github/git/' + path,
+                  headers={'Authorization': 'Bearer ' + e['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json'},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          tagged = central('ref/tags/' + e['WORKFLOW_TAG']).get('object', {})
+          assert tagged.get('type') == 'tag'
+          tag = central('tags/' + tagged['sha'])
+          assert tag.get('tag') == e['WORKFLOW_TAG']
+          assert tag.get('object', {}).get('type') == 'commit'
+          assert tag['object']['sha'] == e['CENTRAL_SHA']
+          url = e['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': 'sts.amazonaws.com'})
+          request = urllib.request.Request(url, headers={
+              'Authorization': 'Bearer ' + e['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          required = {
+              'aud': 'sts.amazonaws.com',
+              'repository': 'Synergie-ITCI/programme-management-platform',
+              'repository_id': '1315697868',
+              'repository_owner_id': '209829096',
+              'environment': 'synergie-app-production',
+              'sub': 'repo:Synergie-ITCI@209829096/programme-management-platform@1315697868:environment:synergie-app-production',
+              'ref': 'refs/heads/main', 'sha': e['CALLER_SHA'],
+              'job_workflow_ref': e['CENTRAL_WORKFLOW_REF'],
+              'job_workflow_sha': tagged['sha'],
+          }
+          if [key for key, value in required.items() if str(claims.get(key)) != value]:
+              raise SystemExit('Admin-only OIDC identity differs')
+          print('Exact protected Admin-only identity verified')
+          PY
+
+      - name: Checkout immutable central release
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+
+      - name: Verify release and unused owner approval before AWS
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          if [ "${EXECUTION_MODE}" = rollback ]; then validation_mode=validate-rollback; else validation_mode=validate; fi
+          python3 .central-framework/scripts/fieldzilla-production/admin_only_runner.py "${validation_mode}" \
+            --artifact-id "${ARTIFACT_ID}" --artifact-run-id "${ARTIFACT_RUN_ID}" \
+            --manifest-sha256 "${MANIFEST_SHA}" --approval-comment-id "${APPROVAL_COMMENT}" \
+            --expires-at "${APPROVAL_EXPIRY}" --central-sha "${CENTRAL_SHA}" \
+            --caller-sha "${CALLER_SHA}"
+
+      - name: Assume Admin-only production role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::918870682888:role/SynergieFieldzillaProductionAdminOnlyDeploy
+          aws-region: ap-south-1
+          role-duration-seconds: 3600
+
+      - name: Execute only approved Admin overlap
+        run: |
+          set -euo pipefail
+          if [ "${EXECUTION_MODE}" = rollback ]; then execution_mode=rollback; else execution_mode=execute; fi
+          python3 .central-framework/scripts/fieldzilla-production/admin_only_runner.py "${execution_mode}" \
+            --artifact-id "${ARTIFACT_ID}" --artifact-run-id "${ARTIFACT_RUN_ID}" \
+            --manifest-sha256 "${MANIFEST_SHA}" --approval-comment-id "${APPROVAL_COMMENT}" \
+            --expires-at "${APPROVAL_EXPIRY}" --central-sha "${CENTRAL_SHA}" \
+            --caller-sha "${CALLER_SHA}" --report "${RUNNER_TEMP}/admin-only-report.json"
+
+      - name: Preserve private execution metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-pr1005-admin-overlap-${{ github.run_id }}
+          path: ${{ runner.temp }}/admin-only-report.json
+          retention-days: 1
+          if-no-files-found: warn

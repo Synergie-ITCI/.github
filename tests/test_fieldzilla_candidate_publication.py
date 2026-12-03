@@ -31,9 +31,59 @@ from candidate_publication import (
     verify_builder,
     verify_existing_images,
 )
+from image_publication import admin_candidate_publisher_trust, publisher_policy
 
 
 class CandidatePublicationTests(unittest.TestCase):
+    def test_pr1005_publication_is_admin_only_and_requires_pinned_candidate(self):
+        candidate = {
+            "artifact_id": 1, "run_id": 2, "archive_sha256": "d" * 64,
+            "images": {"admin-web": {"image_digest": "sha256:" + "a" * 64,
+                                      "archive_sha256": "b" * 64}},
+        }
+        release = {
+            "head": "235d86ffcadd8a631fb78b99bb53972bea773d6e",
+            "base": "0e2c70e4db13d4060a801d3db8bfd37fa8dd6cee",
+            "merge": "7a789447796d3c1e026d7535a0f7742f2f8e4f55",
+            "tree": "ffc812744349c43ba2e2edd3a3d33d06de1009b3",
+            "qa_release": "pr-qa-v1-rc500",
+            "qa_sha": "8f698fc846262d1e55f7683d387681ee81fdbb66",
+            "kinds": ("admin-web",), "candidate": candidate,
+        }
+        manifest = {
+            **self.manifest,
+            "promotion_pr": 1005, "application": {"source_sha": release["head"]},
+            "base_sha": release["base"],
+            "qa_evidence": {**self.manifest["qa_evidence"],
+                            "policy_release": release["qa_release"],
+                            "policy_sha": release["qa_sha"]},
+            "recipes": {"admin-web": self.manifest["recipes"]["admin-web"]},
+            "existing_images": {"admin-web": None},
+            "candidate_images": candidate,
+        }
+        with patch.dict(RELEASES, {1005: release}):
+            self.assertEqual(validate_manifest(manifest), candidate)
+            with patch("candidate_publication.ecr_image_digest", return_value=None) as read:
+                self.assertEqual(verify_existing_images(manifest, candidate), {"admin-web": None})
+                read.assert_called_once_with("admin-web", release["merge"])
+            with self.assertRaises(ValueError):
+                validate_manifest({**manifest, "candidate_images": {
+                    **candidate, "images": {**candidate["images"], "api": candidate["images"]["admin-web"]}}})
+            with self.assertRaises(ValueError):
+                validate_manifest({**manifest, "recipes": {**manifest["recipes"], "api": self.manifest["recipes"]["api"]}})
+        policy = publisher_policy(("admin-web",))
+        self.assertEqual(len(policy["Statement"][1]["Resource"]), 1)
+        self.assertTrue(policy["Statement"][1]["Resource"][0].endswith("/admin-web"))
+        self.assertEqual(json.loads((ROOT / "iam/fieldzilla-pr1005-admin-image-publisher-policy.json").read_text()), policy)
+        trust = admin_candidate_publisher_trust("pr-qa-v1-rc501")
+        self.assertEqual(
+            trust["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:job_workflow_ref"],
+            "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/pr-qa-v1-rc501",
+        )
+        template = (ROOT / "iam/fieldzilla-pr1005-admin-image-publisher-trust.template.json").read_text()
+        self.assertEqual(template.count("${IMMUTABLE_RELEASE_TAG}"), 1)
+        self.assertEqual(json.loads(template.replace("${IMMUTABLE_RELEASE_TAG}", "pr-qa-v1-rc501")), trust)
+
     def setUp(self):
         self.caller = "b" * 40
         self.manifest = {

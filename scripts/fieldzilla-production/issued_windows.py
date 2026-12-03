@@ -36,6 +36,24 @@ PR1007_QA_SHA = "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8"
 PR1007_QA_RUN = 47062940009
 PR1007_QA_ARTIFACT = 15698111523
 PR1007_QA_ARCHIVE = "a699765860d91e263b3ce168056ffbef04753b5d32d75ff8926c934a5733ca2a"
+PR1005_ADMIN_FILES = frozenset({
+    "apps/admin-web/src/analytics/FieldPerformancePanel.test.tsx",
+    "apps/admin-web/src/analytics/FieldPerformancePanel.tsx",
+    "apps/admin-web/src/analytics/RiskBreakdown.test.tsx",
+    "apps/admin-web/src/analytics/RiskBreakdown.tsx",
+    "apps/admin-web/src/analytics/widgets.test.tsx",
+    "apps/admin-web/src/analytics/widgets.tsx",
+    "apps/admin-web/src/styles.css",
+    "docs/nidaan-dashboard-visual-layouts.json",
+})
+PR1005_ADMIN_HEAD = "235d86ffcadd8a631fb78b99bb53972bea773d6e"
+PR1005_ADMIN_BASE = "0e2c70e4db13d4060a801d3db8bfd37fa8dd6cee"
+PR1005_ADMIN_MERGE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
+PR1005_QA_RELEASE = "pr-qa-v1-rc500"
+PR1005_QA_SHA = "8f698fc846262d1e55f7683d387681ee81fdbb66"
+PR1005_QA_RUN = 47049166076
+PR1005_QA_ARTIFACT = 15692780366
+PR1005_QA_ARCHIVE = "038157a952bc44b80f74233b5b61242a00f2b855ca8a249ab885a8ea69bd9778"
 SQL_FREE_PRODUCTION_SOURCE = "08026deb18c37ec3dcb845abca93209625a2fc88"
 SQL_FREE_PRODUCTION_BASE = "0e6ab78dfeeb8348a9c3ab0c097e4989e4468fce"
 SQL_FREE_PRODUCTION_MIGRATION = "apps/api/alembic/versions/20261113_0074_tenant_bootstrap_owner_rls.py"
@@ -746,9 +764,60 @@ def verify_pr1007_api_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1005_admin_image_scope(manifest, *, api):
+    """Exact, credential-free Admin image preparation; no production rollout authority.
+
+    PR #1005 passed ordinary QA without baseline alignment. Its immutable rc500
+    release cannot retrospectively contain a new baseline review row. This
+    exception is confined to image preparation/publication; publication still
+    consumes a separate one-use owner receipt before any ECR write.
+    """
+    proof = manifest.get("qa_evidence", {})
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1005
+        or manifest.get("application") != {"source_sha": PR1005_ADMIN_HEAD}
+        or manifest.get("base_sha") != PR1005_ADMIN_BASE
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"admin-web": None}
+        or not isinstance(manifest.get("recipes"), dict)
+        or set(manifest["recipes"]) != {"admin-web"}
+        or not isinstance(proof, dict)
+        or any(proof.get(key) != value for key, value in {
+            "policy_release": PR1005_QA_RELEASE,
+            "policy_sha": PR1005_QA_SHA,
+            "run_id": PR1005_QA_RUN,
+            "artifact_id": PR1005_QA_ARTIFACT,
+            "archive_sha256": PR1005_QA_ARCHIVE,
+        }.items())
+    ):
+        raise ValueError("PR #1005 Admin image authority differs")
+    pr = api("repos/Synergie-ITCI/programme-management-platform/pulls/1005")
+    if (
+        not isinstance(pr, dict)
+        or pr.get("head", {}).get("sha") != PR1005_ADMIN_HEAD
+        or pr.get("base", {}).get("sha") != PR1005_ADMIN_BASE
+        or pr.get("merge_commit_sha") != PR1005_ADMIN_MERGE
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1005 reviewed merge identity differs")
+    files = api("repos/Synergie-ITCI/programme-management-platform/pulls/1005/files?per_page=100")
+    if (
+        not isinstance(files, list)
+        or len(files) != len(PR1005_ADMIN_FILES)
+        or {row.get("filename") for row in files if isinstance(row, dict)} != PR1005_ADMIN_FILES
+    ):
+        raise ValueError("PR #1005 Admin-only file scope differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
     if manifest.get("promotion_pr") == 1007:
         verify_pr1007_api_image_scope(manifest, api=api)
+        return
+    if manifest.get("promotion_pr") == 1005:
+        verify_pr1005_admin_image_scope(manifest, api=api)
         return
     verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)

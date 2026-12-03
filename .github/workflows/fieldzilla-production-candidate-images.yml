@@ -276,6 +276,7 @@ jobs:
           checked = json.loads((Path(os.environ['RUNNER_TEMP']) / 'fieldzilla-approved-candidates' / 'validated.json').read_text())
           head = checked['metadata']['reviewed_head_sha']
           role = ('SynergieFieldzillaProductionApiImagePublisher' if head == '3a4d4c18947bd5a866719bfd39cfbf1c7c73447d'
+                  else 'SynergieFieldzillaProductionAdminImagePublisher' if head == '235d86ffcadd8a631fb78b99bb53972bea773d6e'
                   else 'SynergieFieldzillaProductionImagePublisher')
           print('role=' + 'arn:aws:iam::918870682888:role/' + role)
           PY

@@ -19,6 +19,8 @@ from application_plan import ACCOUNT, REGION, REGISTRY
 KINDS = ("api", "admin-web")
 API_ONLY_PR = 1007
 API_ONLY_ROLE = "SynergieFieldzillaProductionApiImagePublisher"
+ADMIN_ONLY_PR = 1005
+ADMIN_ONLY_ROLE = "SynergieFieldzillaProductionAdminImagePublisher"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = "https://github.com/Synergie-ITCI/programme-management-platform"
 ROLE = "SynergieFieldzillaProductionImagePublisher"
@@ -26,8 +28,12 @@ RECIPES = {"api": "apps/api/Dockerfile", "admin-web": "apps/admin-web/Dockerfile
 
 
 def kinds_for(manifest):
-    """Only the exact PR 1007 release may request an API-only artifact."""
-    return ("api",) if manifest.get("promotion_pr") == API_ONLY_PR else KINDS
+    """Select a single image only for the exact reviewed API or Admin release."""
+    if manifest.get("promotion_pr") == API_ONLY_PR:
+        return ("api",)
+    if manifest.get("promotion_pr") == ADMIN_ONLY_PR:
+        return ("admin-web",)
+    return KINDS
 MEDIA = {
     "application/vnd.docker.distribution.manifest.v2+json",
     "application/vnd.oci.image.manifest.v1+json",
@@ -141,7 +147,7 @@ def publisher_trust(workflow_tag):
 
 
 def admin_candidate_publisher_trust(workflow_tag):
-    """Review-only OIDC trust for the API-only candidate publisher job."""
+    """Review-only OIDC trust for the release-scoped candidate publisher job."""
     trust = publisher_trust(workflow_tag)
     trust["Statement"][0]["Condition"]["StringEquals"][
         "token.actions.githubusercontent.com:job_workflow_ref"
@@ -158,7 +164,7 @@ def publisher_policy(kinds=KINDS):
     ECR action resource support follows AWS's service-authorization reference.
     GetAuthorizationToken has no resource type; all repository actions are named.
     """
-    if tuple(kinds) not in (KINDS, ("api",)):
+    if tuple(kinds) not in (KINDS, ("api",), ("admin-web",)):
         raise ValueError("Publisher repository scope is unsupported")
     repositories = [
         f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/synergie/fieldzilla/production/{kind}"
@@ -288,7 +294,10 @@ class Publisher:
         self.ready = False
         self.authorize()
         identity = self.aws("sts", "get-caller-identity", {})
-        required_role = API_ONLY_ROLE if self.manifest["promotion_pr"] == API_ONLY_PR else ROLE
+        required_role = (
+            API_ONLY_ROLE if self.manifest["promotion_pr"] == API_ONLY_PR else
+            ADMIN_ONLY_ROLE if self.manifest["promotion_pr"] == ADMIN_ONLY_PR else ROLE
+        )
         if identity.get("Account") != ACCOUNT or not re.fullmatch(
             rf"arn:aws:sts::{ACCOUNT}:assumed-role/{required_role}/[A-Za-z0-9+=,.@_-]+",
             identity.get("Arn", ""),

@@ -1,5 +1,6 @@
 """Unpublished OCI candidate integrity and exact source binding."""
 
+import hashlib
 import io
 import json
 import sys
@@ -11,8 +12,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
-from candidate_images import BASE, HEAD, MERGE, QA_RELEASE, QA_SHA, OCI_IMAGE, RELEASES, digest, verify_oci, verify_release
-from image_publication import SOURCE
+from candidate_images import BASE, HEAD, MERGE, QA_RELEASE, QA_SHA, OCI_IMAGE, RELEASES, build, digest, verify_oci, verify_release
+from image_publication import SOURCE, kinds_for, validate_request
 
 
 def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=False):
@@ -86,6 +87,72 @@ def candidate(*, source=MERGE, architecture="arm64", tamper=False, directories=F
 
 
 class CandidateImagesTests(unittest.TestCase):
+    def test_pr1005_request_builds_only_admin_from_exact_reviewed_merge(self):
+        head, base, merge, qa_release, qa_sha = RELEASES[1005]
+        self.assertEqual((head, base, merge, qa_release, qa_sha), (
+            "235d86ffcadd8a631fb78b99bb53972bea773d6e",
+            "0e2c70e4db13d4060a801d3db8bfd37fa8dd6cee",
+            "7a789447796d3c1e026d7535a0f7742f2f8e4f55",
+            "pr-qa-v1-rc500",
+            "8f698fc846262d1e55f7683d387681ee81fdbb66",
+        ))
+        manifest = {
+            "operation": "prepare", "scope": "production-images",
+            "application": {"source_sha": head}, "caller_sha": "b" * 40,
+            "base_sha": base, "central_tag": "pr-qa-v1-rc501",
+            "central_sha": "c" * 40, "promotion_pr": 1005,
+            "expires_at": "2026-12-04T18:00:00Z",
+            "review_authorizations": {"baseline": "00000000-0000-0000-0000-000000000000", "sql": None},
+            "qa_evidence": {"policy_release": qa_release, "policy_sha": qa_sha,
+                            "run_id": 47049166076, "artifact_id": 15692780366,
+                            "archive_sha256": "d" * 64},
+            "recipes": {"admin-web": {"path": "apps/admin-web/Dockerfile", "sha256": "e" * 64}},
+            "existing_images": {"admin-web": None},
+        }
+        self.assertEqual(kinds_for(manifest), ("admin-web",))
+        self.assertEqual(validate_request(manifest), head)
+        with self.assertRaises(ValueError):
+            validate_request({**manifest, "recipes": {**manifest["recipes"], "api": {"path": "apps/api/Dockerfile", "sha256": "e" * 64}}})
+        with self.assertRaises(ValueError):
+            validate_request({**manifest, "existing_images": {"api": None, "admin-web": None}})
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            recipe = source / "apps/admin-web/Dockerfile"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_bytes(b"FROM scratch\n")
+            manifest["recipes"]["admin-web"]["sha256"] = hashlib.sha256(recipe.read_bytes()).hexdigest()
+            config = root / "fieldzilla-candidate-docker-config"
+            config.mkdir()
+            commands = []
+
+            def fake_command(argv, **_kwargs):
+                commands.append(argv)
+                if argv[:3] == ["git", "rev-parse", "HEAD"]:
+                    return merge.encode()
+                if argv[:3] == ["git", "status", "--porcelain"]:
+                    return b""
+                if argv[:3] == ["git", "rev-parse", "HEAD^{tree}"]:
+                    return b"ffc812744349c43ba2e2edd3a3d33d06de1009b3"
+                if argv[:2] == ["git", "ls-tree"]:
+                    return b""
+                if argv[:3] == ["docker", "buildx", "build"]:
+                    Path(argv[argv.index("--output") + 1].removeprefix("type=oci,dest=")).write_bytes(b"candidate")
+                return b"tool-version"
+
+            environment = {"PATH": "/usr/bin", "HOME": str(root), "TMPDIR": str(root),
+                           "RUNNER_TEMP": str(root), "DOCKER_CONFIG": str(config), "GITHUB_RUN_ID": "5"}
+            with patch("candidate_images.command", side_effect=fake_command), \
+                 patch("candidate_images.verify_oci", return_value={"image_digest": "sha256:" + "a" * 64}), \
+                 patch("candidate_images.checksum", return_value="b" * 64), \
+                 patch("candidate_images.verify_release"):
+                metadata = build(manifest, source, root / "output", environment)
+            self.assertEqual(set(metadata["images"]), {"admin-web"})
+            builds = [argv for argv in commands if argv[:3] == ["docker", "buildx", "build"]]
+            self.assertEqual(len(builds), 1)
+            self.assertTrue(builds[0][-1].endswith("apps/admin-web"))
+
     def test_pr966_dashboard_candidate_is_bound_to_exact_review_and_merge(self):
         head, base, merge, qa_release, qa_sha = RELEASES[966]
         self.assertEqual(
