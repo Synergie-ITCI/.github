@@ -108,6 +108,13 @@ RELEASES = {
         "pr-qa-v1-rc500",
         "8f698fc846262d1e55f7683d387681ee81fdbb66",
     ),
+    1023: (
+        "d74bd2d55e3e66923b7759a77dac476550aea52f",
+        "68c54e032df1d04030a677291756ca3c6cfbe4e0",
+        "8b28ff26cba8e54ca61e156004621b46bb7c1156",
+        "pr-qa-v1-rc497",
+        "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+    ),
 }
 MAX_IMAGE = 4 * 1024**3
 MAX_JSON = 1024 * 1024
