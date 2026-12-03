@@ -1,4 +1,4 @@
-name: FieldZilla PR 1005 Admin-only overlap
+name: FieldZilla exact Admin-only overlap
 
 on:
   workflow_call:
@@ -7,11 +7,12 @@ on:
       workflow-tag: {type: string, required: true}
       central-sha: {type: string, required: true}
       caller-sha: {type: string, required: true}
-      artifact-id: {type: string, required: true}
-      artifact-run-id: {type: string, required: true}
+      artifact-id: {type: string, required: false}
+      artifact-run-id: {type: string, required: false}
       manifest-sha256: {type: string, required: true}
-      approval-comment-id: {type: string, required: true}
-      expires-at: {type: string, required: true}
+      approval-comment-id: {type: string, required: false}
+      execution-manifest: {type: string, required: false}
+      expires-at: {type: string, required: false}
 
 permissions:
   actions: read
@@ -27,8 +28,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare-admin-rollout:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.execution-manifest }}
+      MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      CALLER_SHA: ${{ inputs.caller-sha }}
+      CENTRAL_SHA: ${{ inputs.central-sha }}
+      WORKFLOW_TAG: ${{ inputs.workflow-tag }}
+    steps:
+      - name: Checkout immutable central Admin release
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify release and bounded Admin-only manifest
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/pr-qa/release_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/admin_only_prepare.py \
+            --output "${RUNNER_TEMP}/execution-manifest.json"
+      - name: Publish metadata-only Admin rollout manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-application-execution-manifest
+          path: ${{ runner.temp }}/execution-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
   admin-only-overlap:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && contains(fromJSON('["deploy","rollback"]'), inputs.mode)
     runs-on: ubuntu-latest
     environment: synergie-app-production
     timeout-minutes: 45
@@ -142,7 +182,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fieldzilla-pr1005-admin-overlap-${{ github.run_id }}
+          name: fieldzilla-admin-overlap-${{ github.run_id }}
           path: ${{ runner.temp }}/admin-only-report.json
           retention-days: 1
           if-no-files-found: warn

@@ -19,6 +19,12 @@ API = CLUSTER + "-api"
 WORKER = CLUSTER + "-worker"
 MERGE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
 HEAD = "235d86ffcadd8a631fb78b99bb53972bea773d6e"
+OWNER_V3_MERGE = "8b28ff26cba8e54ca61e156004621b46bb7c1156"
+OWNER_V3_HEAD = "d74bd2d55e3e66923b7759a77dac476550aea52f"
+OWNER_V3_ADMIN_DIGEST = "sha256:485946f3e74971614d5552e01adefa689d28366e28150700ae3e0b7e0f230b83"
+OWNER_V3_PRIOR_ADMIN_DIGEST = "sha256:b608b8b00b8c77b652c7899f22ab5ee11a2647ea14b0267a3110f640e941dedc"
+OWNER_V3_API_DIGEST = "sha256:b445b7b4e2edde56ba72044b8b66653878f45938e68bce770467abc4fe1151a8"
+OWNER_V3_WORKER_DIGEST = "sha256:298f0d3f6ad254a53c1881b01722662c634c1091928da71518ddfe0ce1452153"
 ADMIN_REPOSITORY = (
     "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
     "synergie/fieldzilla/production/admin-web"
@@ -51,8 +57,12 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "admin_task_arn", "old_host", "new_host", "api_host",
     }
     _require(set(manifest) == required, "Admin-only manifest fields differ")
-    _require(manifest["promotion_pr"] == 1005, "Promotion PR differs")
-    _require(manifest["head_sha"] == HEAD and manifest["source_sha"] == MERGE,
+    release = {
+        1005: (HEAD, MERGE),
+        1023: (OWNER_V3_HEAD, OWNER_V3_MERGE),
+    }.get(manifest["promotion_pr"])
+    _require(release is not None, "Promotion PR differs")
+    _require((manifest["head_sha"], manifest["source_sha"]) == release,
              "Reviewed head or identical-tree merge differs")
     for key in ("admin_digest", "prior_admin_digest", "api_digest", "worker_digest"):
         _require(isinstance(manifest[key], str) and
@@ -60,6 +70,20 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
                  f"{key} is not an immutable digest")
     _require(manifest["admin_digest"] != manifest["prior_admin_digest"],
              "Admin replacement digest must differ")
+    if manifest["promotion_pr"] == 1023:
+        _require(
+            manifest["admin_digest"] == OWNER_V3_ADMIN_DIGEST
+            and manifest["prior_admin_digest"] == OWNER_V3_PRIOR_ADMIN_DIGEST
+            and manifest["api_digest"] == OWNER_V3_API_DIGEST
+            and manifest["worker_digest"] == OWNER_V3_WORKER_DIGEST,
+            "Owner v3 candidate, rollback, API, or Worker digest differs",
+        )
+        _require(
+            manifest["prior_admin_task_definition"].endswith("/fieldzilla-production-admin-web:38")
+            and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
+            and manifest["api_host"] == manifest["old_host"],
+            "Owner v3 requires Admin :38, Worker :6 and API on the original Admin host",
+        )
     for key, family in (
         ("prior_admin_task_definition", ADMIN),
         ("api_task_definition", API),
@@ -118,7 +142,8 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag == MERGE, "Candidate tag differs from reviewed merge")
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE},
+             "Candidate tag differs from reviewed merge")
     service_names = (ADMIN, API, WORKER)
     reply = aws("ecs", "describe-services", {
         "cluster": CLUSTER, "services": list(service_names),
@@ -196,9 +221,9 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     api_health, api_host, _ = target(API_TARGET_GROUP)
     images = aws("ecr", "describe-images", {
         "repositoryName": "synergie/fieldzilla/production/admin-web",
-        "imageIds": [{"imageTag": MERGE}],
+        "imageIds": [{"imageTag": candidate_tag}],
     }).get("imageDetails", [])
-    _require(len(images) == 1 and MERGE in images[0].get("imageTags", []),
+    _require(len(images) == 1 and candidate_tag in images[0].get("imageTags", []),
              "Exact reviewed merge image is unavailable")
     return {
         "container_instances": set(arns), "services": by_name,
@@ -207,7 +232,7 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
         "admin_target_host": admin_host, "api_target_health": api_health,
         "api_target_host": api_host,
         "admin_draining_hosts": admin_draining,
-        "candidate_tag": MERGE, "candidate_digest": images[0].get("imageDigest"),
+        "candidate_tag": candidate_tag, "candidate_digest": images[0].get("imageDigest"),
     }
 
 
@@ -223,6 +248,12 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     admin = _service(snapshot, ADMIN)
     api = _service(snapshot, API)
     worker = _service(snapshot, WORKER)
+    if manifest["promotion_pr"] == 1023:
+        config = admin.get("deploymentConfiguration", {})
+        _require(config.get("minimumHealthyPercent") == 0
+                 and config.get("maximumPercent") == 100
+                 and config.get("deploymentCircuitBreaker", {}).get("rollback") is False,
+                 "Original Admin deployment settings differ from verified baseline")
     for service, key in ((admin, "prior_admin_task_definition"),
                          (api, "api_task_definition"),
                          (worker, "worker_task_definition")):
@@ -243,7 +274,7 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
              and snapshot.get("api_target_host") == manifest["api_host"],
              "Existing Admin and API ALB targets must be healthy")
     _require(snapshot.get("candidate_digest") == manifest["admin_digest"]
-             and snapshot.get("candidate_tag") == MERGE,
+             and snapshot.get("candidate_tag") == manifest["source_sha"],
              "Published Admin candidate provenance differs")
     _require(admin.get("loadBalancers") == [{
         "targetGroupArn": ADMIN_TARGET_GROUP,
@@ -275,8 +306,8 @@ def admin_task_request(prior_definition: dict[str, Any],
     )
     request["tags"] = [
         {"key": "environment", "value": "production"},
-        {"key": "source-sha", "value": MERGE},
-        {"key": "promotion-pr", "value": "1005"},
+        {"key": "source-sha", "value": manifest["source_sha"]},
+        {"key": "promotion-pr", "value": str(manifest["promotion_pr"])},
     ]
     return request
 

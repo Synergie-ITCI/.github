@@ -1,4 +1,4 @@
-name: FieldZilla PR 1007 API-only overlap
+name: FieldZilla exact API-only overlap
 
 on:
   workflow_call:
@@ -180,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fieldzilla-pr1007-api-overlap-${{ github.run_id }}
+          name: fieldzilla-api-overlap-${{ github.run_id }}
           path: ${{ runner.temp }}/api-only-report.json
           retention-days: 1
           if-no-files-found: warn

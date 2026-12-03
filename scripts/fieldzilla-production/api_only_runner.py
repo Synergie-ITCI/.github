@@ -1,4 +1,4 @@
-"""Approval-bound, API-only production ECS replacement for PR 1007.
+"""Approval-bound, API-only production ECS replacement for exact releases.
 
 The reusable workflow validates the exact artifact and one-use owner receipt
 before assuming the narrowly scoped API role. This runner has no Admin, Worker,
@@ -18,6 +18,7 @@ from pathlib import Path
 
 from api_only_rollout import (
     API, ADMIN, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, ADMIN_TARGET_GROUP,
+    OWNER_V3_HEAD, OWNER_V3_MERGE,
     UnsafeRollout,
     begin, collect_snapshot, preflight, validate_manifest, verify_deployed,
 )
@@ -28,6 +29,7 @@ from execution_gate import REPOSITORY
 
 
 BASE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
+OWNER_V3_BASE = "68c54e032df1d04030a677291756ca3c6cfbe4e0"
 REGION = "ap-south-1"
 
 
@@ -59,25 +61,32 @@ class ApiAws:
         return json.loads(result.stdout or "{}")
 
 
-def verify_source():
-    pr = github_api(f"repos/{REPOSITORY}/pulls/1007")
+def verify_source(manifest=None):
+    promotion_pr = 1007 if manifest is None else manifest["promotion_pr"]
+    if promotion_pr not in {1007, 1023}:
+        raise UnsafeRollout("Promotion PR is outside API-only authority")
+    head_sha, base_sha, merge_sha = (
+        (HEAD, BASE, MERGE) if promotion_pr == 1007 else
+        (OWNER_V3_HEAD, OWNER_V3_BASE, OWNER_V3_MERGE)
+    )
+    pr = github_api(f"repos/{REPOSITORY}/pulls/{promotion_pr}")
     if (pr.get("state") != "closed" or pr.get("merged") is not True
-            or pr.get("head", {}).get("sha") != HEAD
-            or pr.get("base", {}).get("sha") != BASE
-            or pr.get("merge_commit_sha") != MERGE):
-        raise UnsafeRollout("Exact PR 1007 reviewed and merged identity differs")
-    head = github_api(f"repos/{REPOSITORY}/git/commits/{HEAD}")
-    merge = github_api(f"repos/{REPOSITORY}/git/commits/{MERGE}")
+            or pr.get("head", {}).get("sha") != head_sha
+            or pr.get("base", {}).get("sha") != base_sha
+            or pr.get("merge_commit_sha") != merge_sha):
+        raise UnsafeRollout("Exact API release reviewed and merged identity differs")
+    head = github_api(f"repos/{REPOSITORY}/git/commits/{head_sha}")
+    merge = github_api(f"repos/{REPOSITORY}/git/commits/{merge_sha}")
     if (head.get("tree", {}).get("sha") != merge.get("tree", {}).get("sha")
-            or [row.get("sha") for row in merge.get("parents", [])] != [BASE, HEAD]):
+            or [row.get("sha") for row in merge.get("parents", [])] != [base_sha, head_sha]):
         raise UnsafeRollout("QA-reviewed head and deployed merge trees differ")
-    checks = github_api(f"repos/{REPOSITORY}/commits/{HEAD}/check-runs?per_page=100")
+    checks = github_api(f"repos/{REPOSITORY}/commits/{head_sha}/check-runs?per_page=100")
     if checks.get("total_count", 0) > 100:
         raise UnsafeRollout("Exact-head check history is too large to prove PASS")
     runs = checks.get("check_runs", [])
     for name in ("Architecture Governance", "pr-qa / Pull Request Quality Assurance"):
         matching = [row for row in runs if row.get("name") == name
-                    and row.get("head_sha") == HEAD]
+                    and row.get("head_sha") == head_sha]
         latest = max(matching, key=lambda row: (row.get("completed_at") or "", row.get("id") or 0),
                      default={})
         if latest.get("status") != "completed" or latest.get("conclusion") != "success":
@@ -107,10 +116,10 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
-    verify_source()
+    verify_source(manifest)
     receipt = ApprovalReceipt(
         api=github_api, raw_manifest=raw, operation=operation,
-        promotion_pr=1007, comment_id=args.approval_comment_id,
+        promotion_pr=manifest["promotion_pr"], comment_id=args.approval_comment_id,
         expires_at=args.expires_at, caller_sha=args.caller_sha,
         run_id=os.environ["GITHUB_RUN_ID"],
         run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
@@ -139,22 +148,24 @@ def check_writers(aws, manifest):
         tasks = aws("ecs", "describe-tasks", {
             "cluster": CLUSTER, "tasks": listed,
         }).get("tasks", [])
+        protected_host = manifest["old_host"] if manifest["promotion_pr"] == 1007 else manifest["new_host"]
         if (len(tasks) != 1
                 or tasks[0].get("taskDefinitionArn") != manifest[prefix + "_task_definition"]
-                or tasks[0].get("containerInstanceArn") != manifest["old_host"]
+                or tasks[0].get("containerInstanceArn") != protected_host
                 or len(tasks[0].get("containers", [])) != 1
                 or tasks[0]["containers"][0].get("imageDigest") != manifest[prefix + "_digest"]):
             raise UnsafeRollout(f"{name} image or host changed during API rollout")
     target = aws("elbv2", "describe-target-health", {
         "TargetGroupArn": ADMIN_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
+    protected_host = manifest["old_host"] if manifest["promotion_pr"] == 1007 else manifest["new_host"]
     old_host = aws("ecs", "describe-container-instances", {
-        "cluster": CLUSTER, "containerInstances": [manifest["old_host"]],
+        "cluster": CLUSTER, "containerInstances": [protected_host],
     }).get("containerInstances", [])
     if (len(target) != 1 or target[0].get("TargetHealth", {}).get("State") != "healthy"
             or target[0].get("Target", {}).get("Port") != 80
             or len(old_host) != 1
-            or old_host[0].get("containerInstanceArn") != manifest["old_host"]
+            or old_host[0].get("containerInstanceArn") != protected_host
             or target[0].get("Target", {}).get("Id") != old_host[0].get("ec2InstanceId")):
         raise UnsafeRollout("Admin ALB target health changed during API rollout")
 
@@ -183,7 +194,7 @@ def check_api_overlap(aws, manifest):
 
 
 def execute(manifest, receipt, aws, *, sleep=time.sleep):
-    snapshot = collect_snapshot(aws)
+    snapshot = collect_snapshot(aws, manifest["source_sha"])
     preflight(snapshot, manifest)
     result = aws("ecs", "describe-task-definition", {
         "taskDefinition": manifest["prior_api_task_definition"],
@@ -192,13 +203,13 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
     new_definition = begin(
         snapshot, manifest, prior,
         authorize=receipt.consume,
-        read_snapshot=lambda: collect_snapshot(aws), aws=aws,
+        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
     )
     for _ in range(120):
         check_writers(aws, manifest)
         check_api_overlap(aws, manifest)
         try:
-            final = collect_snapshot(aws)
+            final = collect_snapshot(aws, manifest["source_sha"])
             api_task = final["tasks"][API]["taskArn"]
             verify_deployed(final, manifest, new_definition, api_task)
         except UnsafeRollout:
@@ -206,7 +217,7 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
         else:
             return {
                 "status": "API_RUNTIME_HEALTHY_CUSTOMER_ACCEPTANCE_PENDING",
-                "source_sha": MERGE, "api_task_definition": new_definition,
+                "source_sha": manifest["source_sha"], "api_task_definition": new_definition,
                 "api_task_arn": api_task,
                 "admin_task_arn": manifest["admin_task_arn"],
                 "worker_task_arn": manifest["worker_task_arn"],

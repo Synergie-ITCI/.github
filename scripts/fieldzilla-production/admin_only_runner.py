@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 
 from admin_only_rollout import (
-    ADMIN, API, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, UnsafeRollout,
+    ADMIN, API, WORKER, CLUSTER, HEAD, MERGE, OWNER_V3_HEAD, OWNER_V3_MERGE,
+    API_TARGET_GROUP, UnsafeRollout,
     begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
     verify_deployed, verify_rolled_back,
 )
@@ -28,6 +29,7 @@ from execution_gate import REPOSITORY
 
 
 BASE = "0e2c70e4db13d4060a801d3db8bfd37fa8dd6cee"
+OWNER_V3_BASE = "68c54e032df1d04030a677291756ca3c6cfbe4e0"
 REGION = "ap-south-1"
 
 
@@ -59,24 +61,35 @@ class AdminAws:
         return json.loads(result.stdout or "{}")
 
 
-def verify_source():
-    pr = github_api(f"repos/{REPOSITORY}/pulls/1005")
+def verify_source(manifest):
+    release = {
+        1005: (HEAD, BASE, MERGE),
+        1023: (OWNER_V3_HEAD, OWNER_V3_BASE, OWNER_V3_MERGE),
+    }.get(manifest["promotion_pr"])
+    if release is None:
+        raise UnsafeRollout("Admin-only promotion PR differs")
+    head_sha, base_sha, merge_sha = release
+    pr = github_api(f"repos/{REPOSITORY}/pulls/{manifest['promotion_pr']}")
     if (pr.get("state") != "closed" or pr.get("merged") is not True
-            or pr.get("head", {}).get("sha") != HEAD
-            or pr.get("base", {}).get("sha") != BASE
-            or pr.get("merge_commit_sha") != MERGE):
-        raise UnsafeRollout("Exact PR 1005 reviewed and merged identity differs")
-    head = github_api(f"repos/{REPOSITORY}/git/commits/{HEAD}")
-    merge = github_api(f"repos/{REPOSITORY}/git/commits/{MERGE}")
+            or pr.get("head", {}).get("sha") != head_sha
+            or pr.get("base", {}).get("sha") != base_sha
+            or pr.get("merge_commit_sha") != merge_sha):
+        raise UnsafeRollout("Exact Admin-only reviewed and merged identity differs")
+    head = github_api(f"repos/{REPOSITORY}/git/commits/{head_sha}")
+    merge = github_api(f"repos/{REPOSITORY}/git/commits/{merge_sha}")
     if (head.get("tree", {}).get("sha") != merge.get("tree", {}).get("sha")
-            or [row.get("sha") for row in merge.get("parents", [])] != [BASE, HEAD]):
+            or [row.get("sha") for row in merge.get("parents", [])] != [base_sha, head_sha]):
         raise UnsafeRollout("QA-reviewed head and deployed merge trees differ")
-    checks = github_api(f"repos/{REPOSITORY}/commits/{HEAD}/check-runs?per_page=100")
+    checks = github_api(f"repos/{REPOSITORY}/commits/{head_sha}/check-runs?per_page=100")
+    if checks.get("total_count", 0) > 100:
+        raise UnsafeRollout("Exact-head check history exceeds bounded read")
     runs = checks.get("check_runs", [])
     for name in ("Architecture Governance", "pr-qa / Pull Request Quality Assurance"):
         matching = [row for row in runs if row.get("name") == name
-                    and row.get("head_sha") == HEAD]
-        if len(matching) != 1 or matching[0].get("conclusion") != "success":
+                    and row.get("head_sha") == head_sha]
+        latest = max(matching, key=lambda row: (row.get("completed_at") or "", row.get("id") or 0),
+                     default={})
+        if latest.get("status") != "completed" or latest.get("conclusion") != "success":
             raise UnsafeRollout("Exact-head governance or QA is not successful")
 
 
@@ -103,10 +116,10 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
-    verify_source()
+    verify_source(manifest)
     receipt = ApprovalReceipt(
         api=github_api, raw_manifest=raw, operation=operation,
-        promotion_pr=1005, comment_id=args.approval_comment_id,
+        promotion_pr=manifest["promotion_pr"], comment_id=args.approval_comment_id,
         expires_at=args.expires_at, caller_sha=args.caller_sha,
         run_id=os.environ["GITHUB_RUN_ID"],
         run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
@@ -146,13 +159,23 @@ def check_writers(aws, manifest):
     target = aws("elbv2", "describe-target-health", {
         "targetGroupArn": API_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
+    host = None
+    if manifest["promotion_pr"] == 1023:
+        host = aws("ecs", "describe-container-instances", {
+            "cluster": CLUSTER, "containerInstances": [manifest["api_host"]],
+        }).get("containerInstances", [])
     if (len(target) != 1 or target[0].get("TargetHealth", {}).get("State") != "healthy"
-            or target[0].get("Target", {}).get("Port") != 8000):
+            or target[0].get("Target", {}).get("Port") != 8000
+            or (manifest["promotion_pr"] == 1023 and (
+                len(host) != 1
+                or host[0].get("containerInstanceArn") != manifest["api_host"]
+                or target[0].get("Target", {}).get("Id") != host[0].get("ec2InstanceId")
+            ))):
         raise UnsafeRollout("API ALB target health changed during Admin rollout")
 
 
 def execute(manifest, receipt, aws, *, sleep=time.sleep):
-    snapshot = collect_snapshot(aws)
+    snapshot = collect_snapshot(aws, manifest["source_sha"])
     preflight(snapshot, manifest)
     result = aws("ecs", "describe-task-definition", {
         "taskDefinition": manifest["prior_admin_task_definition"],
@@ -161,12 +184,12 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
     new_definition = begin(
         snapshot, manifest, prior,
         authorize=receipt.consume,
-        read_snapshot=lambda: collect_snapshot(aws), aws=aws,
+        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
     )
     for _ in range(120):
         check_writers(aws, manifest)
         try:
-            final = collect_snapshot(aws)
+            final = collect_snapshot(aws, manifest["source_sha"])
             admin_task = final["tasks"][ADMIN]["taskArn"]
             verify_deployed(final, manifest, new_definition, admin_task)
         except UnsafeRollout:
@@ -174,7 +197,7 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
         else:
             return {
                 "status": "ADMIN_RUNTIME_HEALTHY_CUSTOMER_ACCEPTANCE_PENDING",
-                "source_sha": MERGE, "admin_task_definition": new_definition,
+                "source_sha": manifest["source_sha"], "admin_task_definition": new_definition,
                 "admin_task_arn": admin_task,
                 "api_task_arn": manifest["api_task_arn"],
                 "worker_task_arn": manifest["worker_task_arn"],
@@ -186,23 +209,23 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
 
 def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
     """Separate recover approval rolls only Admin back while writers stay fixed."""
-    snapshot = collect_snapshot(aws)
+    snapshot = collect_snapshot(aws, manifest["source_sha"])
     check_writers(aws, manifest)
     begin_rollback(
         snapshot, manifest, authorize=receipt.consume,
-        read_snapshot=lambda: collect_snapshot(aws), aws=aws,
+        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
     )
     for _ in range(120):
         check_writers(aws, manifest)
         try:
-            final = collect_snapshot(aws)
+            final = collect_snapshot(aws, manifest["source_sha"])
             verify_rolled_back(final, manifest)
         except UnsafeRollout:
             sleep(5)
         else:
             return {
                 "status": "PRIOR_ADMIN_RUNTIME_RESTORED",
-                "source_sha": MERGE,
+                "source_sha": manifest["source_sha"],
                 "admin_task_definition": manifest["prior_admin_task_definition"],
                 "admin_task_arn": final["tasks"][ADMIN]["taskArn"],
                 "api_task_arn": manifest["api_task_arn"],

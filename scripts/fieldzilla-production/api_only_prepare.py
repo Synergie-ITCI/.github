@@ -1,4 +1,4 @@
-"""Prepare an exact PR 1007 API rollout manifest without AWS access."""
+"""Prepare an exact reviewed API rollout manifest without AWS access."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def main() -> None:
         raise ValueError("Immutable central release checkout differs")
     manifest = json.loads(raw, object_pairs_hook=_unique_object)
     validate_manifest(manifest)
-    verify_source()
+    verify_source(manifest)
     with args.output.open("xb") as output:
         output.write(raw)
     print("Exact API rollout manifest prepared without AWS access")
