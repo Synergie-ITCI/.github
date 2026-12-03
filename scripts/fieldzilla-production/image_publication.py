@@ -17,10 +17,17 @@ from pathlib import Path
 from application_plan import ACCOUNT, REGION, REGISTRY
 
 KINDS = ("api", "admin-web")
+API_ONLY_PR = 1007
+API_ONLY_ROLE = "SynergieFieldzillaProductionApiImagePublisher"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = "https://github.com/Synergie-ITCI/programme-management-platform"
 ROLE = "SynergieFieldzillaProductionImagePublisher"
 RECIPES = {"api": "apps/api/Dockerfile", "admin-web": "apps/admin-web/Dockerfile"}
+
+
+def kinds_for(manifest):
+    """Only the exact PR 1007 release may request an API-only artifact."""
+    return ("api",) if manifest.get("promotion_pr") == API_ONLY_PR else KINDS
 MEDIA = {
     "application/vnd.docker.distribution.manifest.v2+json",
     "application/vnd.oci.image.manifest.v1+json",
@@ -58,10 +65,11 @@ def validate_request(manifest):
         or not re.fullmatch(r"[0-9a-f]{40}", str(app["source_sha"]))
     ):
         raise ValueError("Image source must be one exact reviewed application commit")
+    kinds = kinds_for(manifest)
     for key in ("recipes", "existing_images"):
-        if not isinstance(manifest[key], dict) or set(manifest[key]) != set(KINDS):
-            raise ValueError("Only the two named application images are supported")
-    for kind in KINDS:
+        if not isinstance(manifest[key], dict) or set(manifest[key]) != set(kinds):
+            raise ValueError("Image request kinds differ from the exact release")
+    for kind in kinds:
         recipe = manifest["recipes"][kind]
         if (
             not isinstance(recipe, dict)
@@ -132,15 +140,29 @@ def publisher_trust(workflow_tag):
     }
 
 
-def publisher_policy():
+def admin_candidate_publisher_trust(workflow_tag):
+    """Review-only OIDC trust for the API-only candidate publisher job."""
+    trust = publisher_trust(workflow_tag)
+    trust["Statement"][0]["Condition"]["StringEquals"][
+        "token.actions.githubusercontent.com:job_workflow_ref"
+    ] = (
+        "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml@refs/tags/"
+        + workflow_tag
+    )
+    return trust
+
+
+def publisher_policy(kinds=KINDS):
     """Review-only policy; never creates/attaches a role or obtains a token.
 
     ECR action resource support follows AWS's service-authorization reference.
     GetAuthorizationToken has no resource type; all repository actions are named.
     """
+    if tuple(kinds) not in (KINDS, ("api",)):
+        raise ValueError("Publisher repository scope is unsupported")
     repositories = [
         f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/synergie/fieldzilla/production/{kind}"
-        for kind in KINDS
+        for kind in kinds
     ]
     return {
         "Version": "2012-10-17",
@@ -174,12 +196,13 @@ def publisher_policy():
 class Publisher:
     def __init__(self, manifest, configs, *, aws, docker, authorize, journal: Path):
         self.source = validate_request(manifest)
+        self.kinds = kinds_for(manifest)
         if (
             not isinstance(configs, dict)
-            or set(configs) != set(KINDS)
+            or set(configs) != set(self.kinds)
             or any(not DIGEST.fullmatch(str(value)) for value in configs.values())
         ):
-            raise ValueError("Both exact built image config digests are required")
+            raise ValueError("Exact release image config digests are required")
         self.manifest = manifest
         self.configs = configs
         self.aws = aws
@@ -265,14 +288,15 @@ class Publisher:
         self.ready = False
         self.authorize()
         identity = self.aws("sts", "get-caller-identity", {})
+        required_role = API_ONLY_ROLE if self.manifest["promotion_pr"] == API_ONLY_PR else ROLE
         if identity.get("Account") != ACCOUNT or not re.fullmatch(
-            rf"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/[A-Za-z0-9+=,.@_-]+",
+            rf"arn:aws:sts::{ACCOUNT}:assumed-role/{required_role}/[A-Za-z0-9+=,.@_-]+",
             identity.get("Arn", ""),
         ):
             raise ValueError(
                 "Only the approved named image-publisher identity may proceed"
             )
-        for kind in KINDS:
+        for kind in self.kinds:
             verify_local_image(
                 self.docker("inspect", self.configs[kind]),
                 self.configs[kind],
@@ -306,14 +330,14 @@ class Publisher:
         self.authorize()
         consume()
         missing = [
-            kind for kind in KINDS if self.manifest["existing_images"][kind] is None
+            kind for kind in self.kinds if self.manifest["existing_images"][kind] is None
         ]
         if missing:
             # Adapter must obtain ECR password through private stdin, never
             # arguments/logs, using an ephemeral Docker config; never run images.
             self.authorize()
             self.docker("login", REGISTRY.split("/", 1)[0])
-        for kind in KINDS:
+        for kind in self.kinds:
             self.authorize()
             current = self.read_image(kind)
             if current != self.manifest["existing_images"][kind]:

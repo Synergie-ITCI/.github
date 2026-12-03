@@ -141,10 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.candidate-artifact-name || 'fieldzilla-pr915-candidate-images-b42e5db02451b11f25de95c5fd0cd3bb3442ff06' }}
-          path: |
-            ${{ runner.temp }}/fieldzilla-candidate-images/api.oci.tar
-            ${{ runner.temp }}/fieldzilla-candidate-images/admin-web.oci.tar
-            ${{ runner.temp }}/fieldzilla-candidate-images/images.json
+          path: ${{ runner.temp }}/fieldzilla-candidate-images/
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
@@ -269,10 +266,23 @@ jobs:
           set -euo pipefail
           command -v skopeo
           skopeo --version
+      - name: Select the release-scoped publisher identity
+        id: publisher-role
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          checked = json.loads((Path(os.environ['RUNNER_TEMP']) / 'fieldzilla-approved-candidates' / 'validated.json').read_text())
+          head = checked['metadata']['reviewed_head_sha']
+          role = ('SynergieFieldzillaProductionApiImagePublisher' if head == '3a4d4c18947bd5a866719bfd39cfbf1c7c73447d'
+                  else 'SynergieFieldzillaProductionImagePublisher')
+          print('role=' + 'arn:aws:iam::918870682888:role/' + role)
+          PY
       - name: Assume only the separately approved image publisher role
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::918870682888:role/SynergieFieldzillaProductionImagePublisher
+          role-to-assume: ${{ steps.publisher-role.outputs.role }}
           aws-region: ap-south-1
           role-duration-seconds: 3600
       - name: Promote exact approved OCI bytes and verify ECR digests

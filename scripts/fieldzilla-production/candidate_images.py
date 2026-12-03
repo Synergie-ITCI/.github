@@ -18,7 +18,7 @@ from pathlib import Path
 
 from application_runner import github_api
 from image_artifact import checksum
-from image_publication import KINDS, RECIPES, SOURCE, validate_request
+from image_publication import RECIPES, SOURCE, kinds_for, validate_request
 from image_runner import AWS_CREDENTIAL_INPUTS, command
 from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
@@ -93,6 +93,13 @@ RELEASES = {
         "118203cc1d9ddf3c9c306c8fc28a82545555aefd",
         "pr-qa-v1-rc497",
         "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+    ),
+    1007: (
+        "3a4d4c18947bd5a866719bfd39cfbf1c7c73447d",
+        "7a789447796d3c1e026d7535a0f7742f2f8e4f55",
+        "3733b0568812462683b8131903a9495b7b8e6eb8",
+        "pr-qa-v1-rc500",
+        "8f698fc846262d1e55f7683d387681ee81fdbb66",
     ),
 }
 MAX_IMAGE = 4 * 1024**3
@@ -346,7 +353,7 @@ def build(manifest, candidate: Path, output: Path, environment: dict):
     build_environment["DOCKER_CONFIG"] = str(config)
     if environment.get("BUILDX_BUILDER"):
         build_environment["BUILDX_BUILDER"] = environment["BUILDX_BUILDER"]
-    for kind in KINDS:
+    for kind in kinds_for(manifest):
         recipe = candidate / RECIPES[kind]
         if (
             recipe.is_symlink()
