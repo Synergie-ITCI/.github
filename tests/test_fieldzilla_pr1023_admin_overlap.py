@@ -7,8 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
+sys.path.insert(0, str(ROOT / "tests"))
 import admin_only_rollout as rollout  # noqa: E402
-from tests.test_fieldzilla_pr1005_admin_only import fixture  # noqa: E402
+from test_fieldzilla_pr1005_admin_only import fixture  # noqa: E402
 
 
 def owner_v3_fixture():

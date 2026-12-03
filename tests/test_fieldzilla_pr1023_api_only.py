@@ -8,9 +8,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "fieldzilla-production"))
+sys.path.insert(0, str(ROOT / "tests"))
 import api_only_rollout as rollout  # noqa: E402
 import api_only_runner as runner  # noqa: E402
-from tests.test_fieldzilla_pr1007_api_only import fixture  # noqa: E402
+from test_fieldzilla_pr1007_api_only import fixture  # noqa: E402
 
 
 def owner_v3_fixture():
