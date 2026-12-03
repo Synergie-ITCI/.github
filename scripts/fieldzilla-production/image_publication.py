@@ -17,7 +17,7 @@ from pathlib import Path
 from application_plan import ACCOUNT, REGION, REGISTRY
 
 KINDS = ("api", "admin-web")
-API_ONLY_PR = 1007
+API_ONLY_PRS = frozenset({1007, 1020})
 API_ONLY_ROLE = "SynergieFieldzillaProductionApiImagePublisher"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SOURCE = "https://github.com/Synergie-ITCI/programme-management-platform"
@@ -26,8 +26,8 @@ RECIPES = {"api": "apps/api/Dockerfile", "admin-web": "apps/admin-web/Dockerfile
 
 
 def kinds_for(manifest):
-    """Only the exact PR 1007 release may request an API-only artifact."""
-    return ("api",) if manifest.get("promotion_pr") == API_ONLY_PR else KINDS
+    """Only exact reviewed API-only releases may request an API-only artifact."""
+    return ("api",) if manifest.get("promotion_pr") in API_ONLY_PRS else KINDS
 MEDIA = {
     "application/vnd.docker.distribution.manifest.v2+json",
     "application/vnd.oci.image.manifest.v1+json",
@@ -288,7 +288,7 @@ class Publisher:
         self.ready = False
         self.authorize()
         identity = self.aws("sts", "get-caller-identity", {})
-        required_role = API_ONLY_ROLE if self.manifest["promotion_pr"] == API_ONLY_PR else ROLE
+        required_role = API_ONLY_ROLE if self.manifest["promotion_pr"] in API_ONLY_PRS else ROLE
         if identity.get("Account") != ACCOUNT or not re.fullmatch(
             rf"arn:aws:sts::{ACCOUNT}:assumed-role/{required_role}/[A-Za-z0-9+=,.@_-]+",
             identity.get("Arn", ""),
