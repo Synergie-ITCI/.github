@@ -1,0 +1,50 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyExactGroup",
+      "Effect": "Allow",
+      "Action": "autoscaling:DescribeAutoScalingGroups",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PinTwoHostsOnlyInProductionGroup",
+      "Effect": "Allow",
+      "Action": "autoscaling:UpdateAutoScalingGroup",
+      "Resource": "arn:aws:autoscaling:ap-south-1:918870682888:autoScalingGroup:1f873be8-56fd-4966-94c4-b46d87e6707a:autoScalingGroupName/fieldzilla-production-ecs",
+      "Condition": {
+        "NumericEquals": {
+          "autoscaling:MinSize": 2
+        }
+      }
+    },
+    {
+      "Sid": "ReadOnlyProductionCluster",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeServices",
+        "ecs:ListTasks",
+        "ecs:DescribeTasks",
+        "ecs:ListContainerInstances",
+        "ecs:DescribeContainerInstances"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production"
+        }
+      }
+    },
+    {
+      "Sid": "ReadOnlyProductionTargets",
+      "Effect": "Allow",
+      "Action": "elasticloadbalancing:DescribeTargetHealth",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-south-1"
+        }
+      }
+    }
+  ]
+}
