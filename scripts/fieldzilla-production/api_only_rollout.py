@@ -1,4 +1,4 @@
-"""Fail-closed state checks for the PR 1007 API-only ECS overlap lane.
+"""Fail-closed state checks for exact reviewed API-only ECS overlap releases.
 
 No command-line mutation entry point is exposed. A protected workflow must
 consume a one-use owner approval before calling ``begin``. The second host
@@ -21,6 +21,12 @@ MERGE = "3733b0568812462683b8131903a9495b7b8e6eb8"
 HEAD = "3a4d4c18947bd5a866719bfd39cfbf1c7c73447d"
 CANDIDATE_DIGEST = "sha256:763fac2322dbc47924c69d3bd1fe7f63c629d5b84f4445fd78671c431b4d0f82"
 PRIOR_DIGEST = "sha256:d2c07da32d2376523a5bc099836f5fdc13876973060f2532a20debae148f771f"
+OWNER_V3_HEAD = "d74bd2d55e3e66923b7759a77dac476550aea52f"
+OWNER_V3_MERGE = "8b28ff26cba8e54ca61e156004621b46bb7c1156"
+OWNER_V3_CANDIDATE_DIGEST = "sha256:b445b7b4e2edde56ba72044b8b66653878f45938e68bce770467abc4fe1151a8"
+OWNER_V3_PRIOR_DIGEST = CANDIDATE_DIGEST
+OWNER_V3_ADMIN_DIGEST = "sha256:b608b8b00b8c77b652c7899f22ab5ee11a2647ea14b0267a3110f640e941dedc"
+OWNER_V3_WORKER_DIGEST = "sha256:298f0d3f6ad254a53c1881b01722662c634c1091928da71518ddfe0ce1452153"
 API_REPOSITORY = (
     "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
     "synergie/fieldzilla/production/api"
@@ -54,8 +60,13 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "api_task_arn", "old_host", "new_host",
     }
     _require(set(manifest) == required, "API-only manifest fields differ")
-    _require(manifest["promotion_pr"] == 1007, "Promotion PR differs")
-    _require(manifest["head_sha"] == HEAD and manifest["source_sha"] == MERGE,
+    release = manifest.get("promotion_pr")
+    _require(release in {1007, 1023}, "Promotion PR differs")
+    head, merge, candidate, prior = (
+        (HEAD, MERGE, CANDIDATE_DIGEST, PRIOR_DIGEST) if release == 1007 else
+        (OWNER_V3_HEAD, OWNER_V3_MERGE, OWNER_V3_CANDIDATE_DIGEST, OWNER_V3_PRIOR_DIGEST)
+    )
+    _require(manifest["head_sha"] == head and manifest["source_sha"] == merge,
              "Reviewed head or identical-tree merge differs")
     for key in ("api_digest", "prior_api_digest", "admin_digest", "worker_digest"):
         _require(isinstance(manifest[key], str) and
@@ -63,13 +74,18 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
                  f"{key} is not an immutable digest")
     _require(manifest["api_digest"] != manifest["prior_api_digest"],
              "API replacement digest must differ")
-    _require(manifest["api_digest"] == CANDIDATE_DIGEST
-             and manifest["prior_api_digest"] == PRIOR_DIGEST,
+    _require(manifest["api_digest"] == candidate
+             and manifest["prior_api_digest"] == prior,
              "API replacement or rollback digest differs from approved values")
-    _require(manifest["prior_api_task_definition"].endswith("/fieldzilla-production-api:43")
+    _require(manifest["prior_api_task_definition"].endswith(
+                 "/fieldzilla-production-api:43" if release == 1007 else "/fieldzilla-production-api:44")
              and manifest["admin_task_definition"].endswith("/fieldzilla-production-admin-web:38")
              and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6"),
              "Existing API or Worker task definition differs from approved baseline")
+    if release == 1023:
+        _require(manifest["admin_digest"] == OWNER_V3_ADMIN_DIGEST
+                 and manifest["worker_digest"] == OWNER_V3_WORKER_DIGEST,
+                 "Admin or Worker baseline digest differs")
     for key, family in (
         ("prior_api_task_definition", API),
         ("admin_task_definition", ADMIN),
@@ -126,7 +142,8 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag == MERGE, "Candidate tag differs from reviewed merge")
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE},
+             "Candidate tag differs from reviewed merge")
     asg_reply = aws("autoscaling", "describe-auto-scaling-groups", {
         "AutoScalingGroupNames": [ASG],
     })
@@ -214,9 +231,9 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     admin_health, admin_host, _ = target(ADMIN_TARGET_GROUP)
     images = aws("ecr", "describe-images", {
         "repositoryName": "synergie/fieldzilla/production/api",
-        "imageIds": [{"imageTag": MERGE}],
+        "imageIds": [{"imageTag": candidate_tag}],
     }).get("imageDetails", [])
-    _require(len(images) == 1 and MERGE in images[0].get("imageTags", []),
+    _require(len(images) == 1 and candidate_tag in images[0].get("imageTags", []),
              "Exact reviewed merge image is unavailable")
     return {
         "container_instances": set(arns), "services": by_name,
@@ -224,7 +241,7 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
         "api_target_host": api_host, "admin_target_health": admin_health,
         "admin_target_host": admin_host,
         "api_draining_hosts": api_draining,
-        "candidate_tag": MERGE, "candidate_digest": images[0].get("imageDigest"),
+        "candidate_tag": candidate_tag, "candidate_digest": images[0].get("imageDigest"),
     }
 
 
@@ -238,10 +255,15 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     admin = _service(snapshot, ADMIN)
     worker = _service(snapshot, WORKER)
     configuration = api.get("deploymentConfiguration", {})
-    _require(configuration.get("minimumHealthyPercent") == 0
-             and configuration.get("maximumPercent") == 100
-             and configuration.get("deploymentCircuitBreaker", {}).get("rollback") is False,
+    expected_configuration = (0, 100, False) if manifest["promotion_pr"] == 1007 else (100, 200, True)
+    _require((configuration.get("minimumHealthyPercent"),
+              configuration.get("maximumPercent"),
+              configuration.get("deploymentCircuitBreaker", {}).get("rollback"))
+             == expected_configuration,
              "Existing API deployment settings differ from approved baseline")
+    if manifest["promotion_pr"] == 1023:
+        _require(configuration.get("deploymentCircuitBreaker", {}).get("enable") is True,
+                 "API automatic rollback is not enabled")
     for service, key in ((api, "prior_api_task_definition"),
                          (admin, "admin_task_definition"),
                          (worker, "worker_task_definition")):
@@ -250,19 +272,20 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     _task(snapshot, API, manifest["api_task_arn"],
           manifest["prior_api_task_definition"], manifest["prior_api_digest"],
           manifest["old_host"])
+    protected_host = manifest["old_host"] if manifest["promotion_pr"] == 1007 else manifest["new_host"]
     for name in (ADMIN, WORKER):
         prefix = "admin" if name == ADMIN else "worker"
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["old_host"])
+              protected_host)
     _require(snapshot.get("api_target_health") == "healthy"
              and snapshot.get("api_target_host") == manifest["old_host"]
              and not snapshot.get("api_draining_hosts")
              and snapshot.get("admin_target_health") == "healthy"
-             and snapshot.get("admin_target_host") == manifest["old_host"],
+             and snapshot.get("admin_target_host") == protected_host,
              "Existing API and Admin ALB targets must be healthy")
     _require(snapshot.get("candidate_digest") == manifest["api_digest"]
-             and snapshot.get("candidate_tag") == MERGE,
+             and snapshot.get("candidate_tag") == manifest["source_sha"],
              "Published API candidate provenance differs")
     _require(api.get("loadBalancers") == [{
         "targetGroupArn": API_TARGET_GROUP,
@@ -294,8 +317,8 @@ def api_task_request(prior_definition: dict[str, Any],
     )
     request["tags"] = [
         {"key": "environment", "value": "production"},
-        {"key": "source-sha", "value": MERGE},
-        {"key": "promotion-pr", "value": "1007"},
+        {"key": "source-sha", "value": manifest["source_sha"]},
+        {"key": "promotion-pr", "value": str(manifest["promotion_pr"])},
     ]
     return request
 
@@ -340,6 +363,7 @@ def begin(snapshot: dict[str, Any], manifest: dict[str, Any],
 def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     """Post-update ADMIN/Worker protection; also use before any rollback."""
     validate_manifest(manifest)
+    protected_host = manifest["old_host"] if manifest["promotion_pr"] == 1007 else manifest["new_host"]
     for name in (ADMIN, WORKER):
         prefix = "admin" if name == ADMIN else "worker"
         row = _service(snapshot, name)
@@ -347,9 +371,9 @@ def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None
                  f"{name} service definition changed")
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["old_host"])
+              protected_host)
     _require(snapshot.get("admin_target_health") == "healthy"
-             and snapshot.get("admin_target_host") == manifest["old_host"],
+             and snapshot.get("admin_target_host") == protected_host,
              "Admin target health changed")
 
 
@@ -367,3 +391,42 @@ def verify_deployed(snapshot: dict[str, Any], manifest: dict[str, Any],
              and snapshot.get("api_target_host") == manifest["new_host"]
              and snapshot.get("api_draining_hosts", set()) <= {manifest["old_host"]},
              "New API ALB target is not healthy on the second host")
+
+
+def rollback_request(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Restore only the PR #1023 prior API task with overlap preserved."""
+    validate_manifest(manifest)
+    _require(manifest["promotion_pr"] == 1023,
+             "Explicit API recovery is restricted to Owner v3")
+    return api_update_request(manifest["prior_api_task_definition"])
+
+
+def begin_rollback(snapshot: dict[str, Any], manifest: dict[str, Any], *,
+                   authorize: Callable[[], None],
+                   read_snapshot: Callable[[], dict[str, Any]],
+                   aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> None:
+    """Consume a separate recovery receipt before restoring the prior API."""
+    api = _service(snapshot, API)
+    current_definition = api.get("taskDefinition", "")
+    current_task_arn = snapshot.get("tasks", {}).get(API, {}).get("taskArn", "")
+    rollback_request(manifest)
+    verify_deployed(snapshot, manifest, current_definition, current_task_arn)
+    authorize()
+    verify_deployed(read_snapshot(), manifest, current_definition, current_task_arn)
+    aws("ecs", "update-service", rollback_request(manifest))
+
+
+def verify_rolled_back(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
+    """Accept only restored API :44 with Admin and Worker still unchanged."""
+    rollback_request(manifest)
+    verify_unchanged(snapshot, manifest)
+    api = _service(snapshot, API)
+    _require(api.get("taskDefinition") == manifest["prior_api_task_definition"],
+             "API service did not restore the prior task definition")
+    _task(snapshot, API, snapshot.get("tasks", {}).get(API, {}).get("taskArn", ""),
+          manifest["prior_api_task_definition"], manifest["prior_api_digest"],
+          manifest["old_host"])
+    _require(snapshot.get("api_target_health") == "healthy"
+             and snapshot.get("api_target_host") == manifest["old_host"]
+             and snapshot.get("api_draining_hosts", set()) <= {manifest["new_host"]},
+             "Restored API ALB target is not healthy on its original host")
