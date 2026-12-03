@@ -24,10 +24,12 @@ from execution_artifact import _unique_object, read_manifest_artifact
 from image_artifact import MAX_ARCHIVE, MAX_UNCOMPRESSED, checksum
 from image_publication import (
     ACCOUNT,
+    API_ONLY_ROLE,
     KINDS,
     REGION,
     REGISTRY,
     ROLE,
+    kinds_for,
     validate_request,
 )
 from image_runner import AWS_CREDENTIAL_INPUTS, command, download
@@ -322,6 +324,7 @@ def validate_manifest(manifest):
     base = {key: value for key, value in manifest.items() if key != "candidate_images"}
     validate_request(base)
     release = release_for(manifest)
+    kinds = kinds_for(manifest)
     candidate = manifest["candidate_images"]
     if (
         manifest["application"]["source_sha"] != release["head"]
@@ -336,11 +339,12 @@ def validate_manifest(manifest):
         )
         or not re.fullmatch(r"[0-9a-f]{64}", str(candidate["archive_sha256"]))
         or not isinstance(candidate["images"], dict)
-        or set(candidate["images"]) != set(KINDS)
+        or set(candidate["images"]) != set(kinds)
         or candidate != release["candidate"]
+        or tuple(release.get("kinds", KINDS)) != kinds
     ):
         raise ValueError("Candidate release identity or artifact binding differs")
-    for kind in KINDS:
+    for kind in kinds:
         row = candidate["images"][kind]
         if (
             not isinstance(row, dict)
@@ -415,11 +419,12 @@ def extract_candidate(candidate, destination: Path, caller_sha: str, release=Non
     )
     if checksum(archive_path) != candidate["archive_sha256"]:
         raise ValueError("Private candidate zip bytes differ")
+    kinds = tuple(release.get("kinds", KINDS))
     with zipfile.ZipFile(archive_path) as zipped:
         files = zipped.infolist()
-        expected = {"api.oci.tar", "admin-web.oci.tar", "images.json"}
+        expected = {kind + ".oci.tar" for kind in kinds} | {"images.json"}
         if (
-            len(files) != 3
+            len(files) != len(expected)
             or {item.filename for item in files} != expected
             or sum(item.file_size for item in files) > MAX_UNCOMPRESSED
             or zipped.getinfo("images.json").file_size > 64 * 1024
@@ -440,10 +445,10 @@ def extract_candidate(candidate, destination: Path, caller_sha: str, release=Non
             or metadata.get("platform") != "linux/arm64"
             or not isinstance(metadata.get("toolchain"), dict)
             or not isinstance(metadata.get("images"), dict)
-            or set(metadata["images"]) != set(KINDS)
+            or set(metadata["images"]) != set(kinds)
         ):
             raise ValueError("Candidate provenance manifest differs")
-        for kind in KINDS:
+        for kind in kinds:
             row = metadata["images"][kind]
             expected_row = candidate["images"][kind]
             if (
@@ -510,7 +515,7 @@ def ecr_image_digest(kind, merge=MERGE):
 def verify_existing_images(manifest, candidate):
     release = release_for(manifest)
     existing = {}
-    for kind in KINDS:
+    for kind in kinds_for(manifest):
         expected = manifest["existing_images"][kind]
         approved = candidate["images"][kind]["image_digest"]
         actual = ecr_image_digest(kind, release["merge"])
@@ -590,7 +595,7 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
     ):
         raise ValueError("Previously validated candidate differs")
     verify_builder(metadata, manifest)
-    for kind in KINDS:
+    for kind in kinds_for(manifest):
         path = output / "checked-candidate" / (kind + ".oci.tar")
         if (
             checksum(path) != candidate["images"][kind]["archive_sha256"]
@@ -601,12 +606,13 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
     identity = json.loads(
         command(["aws", "sts", "get-caller-identity", "--output", "json"])
     )
+    required_role = API_ONLY_ROLE if manifest["promotion_pr"] == 1007 else ROLE
     if identity.get("Account") != ACCOUNT or not re.fullmatch(
-        rf"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/[A-Za-z0-9+=,.@_-]+",
+        rf"arn:aws:sts::{ACCOUNT}:assumed-role/{required_role}/[A-Za-z0-9+=,.@_-]+",
         identity.get("Arn", ""),
     ):
         raise ValueError("Named image-only publisher role is required")
-    for kind in KINDS:
+    for kind in kinds_for(manifest):
         repository = "synergie/fieldzilla/production/" + kind
         reply = json.loads(
             command(
@@ -650,7 +656,7 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
         handle.write(auth_bytes)
     published = {}
     try:
-        for kind in KINDS:
+        for kind in kinds_for(manifest):
             receipt.verify()
             expected = candidate["images"][kind]["image_digest"]
             if existing[kind] is None:

@@ -17,6 +17,25 @@ from execution_gate import REPOSITORY
 from merge_metadata_recovery import verify_merge_metadata_recovery
 
 ROOT = Path(__file__).resolve().parents[2]
+PR1007_API_FILES = frozenset({
+    "apps/api/app/modules/identity_access/repository.py",
+    "apps/api/app/modules/identity_access/service.py",
+    "apps/api/app/modules/photo_evidence/quality.py",
+    "apps/api/app/modules/photo_evidence/repository.py",
+    "apps/api/app/modules/photo_evidence/review.py",
+    "apps/api/tests/architecture/test_admin_invitation_contracts.py",
+    "apps/api/tests/architecture/test_photo_evidence_review_labelling_foundation.py",
+    "apps/api/tests/unit/test_photo_review_scope.py",
+    "docs/operations/nidaan-medical-photo-access.md",
+})
+PR1007_API_HEAD = "3a4d4c18947bd5a866719bfd39cfbf1c7c73447d"
+PR1007_API_BASE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
+PR1007_API_MERGE = "3733b0568812462683b8131903a9495b7b8e6eb8"
+PR1007_QA_RELEASE = "pr-qa-v1-rc500"
+PR1007_QA_SHA = "8f698fc846262d1e55f7683d387681ee81fdbb66"
+PR1007_QA_RUN = 47062940009
+PR1007_QA_ARTIFACT = 15698111523
+PR1007_QA_ARCHIVE = "a699765860d91e263b3ce168056ffbef04753b5d32d75ff8926c934a5733ca2a"
 SQL_FREE_PRODUCTION_SOURCE = "08026deb18c37ec3dcb845abca93209625a2fc88"
 SQL_FREE_PRODUCTION_BASE = "0e6ab78dfeeb8348a9c3ab0c097e4989e4468fce"
 SQL_FREE_PRODUCTION_MIGRATION = "apps/api/alembic/versions/20261113_0074_tenant_bootstrap_owner_rls.py"
@@ -679,7 +698,58 @@ def verify_pr938_inherited_clinical_migration(manifest, *, api):
         raise ValueError("PR #938 changed files differ from reviewed bounded-memory fix")
 
 
+def verify_pr1007_api_image_scope(manifest, *, api):
+    """Exact, credential-free API image preparation; no production rollout authority.
+
+    PR #1007 passed ordinary QA without baseline alignment. Its immutable rc500
+    release cannot retrospectively contain a new baseline review row. This
+    exception is confined to image preparation/publication; publication still
+    consumes a separate one-use owner receipt before any ECR write.
+    """
+    proof = manifest.get("qa_evidence", {})
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1007
+        or manifest.get("application") != {"source_sha": PR1007_API_HEAD}
+        or manifest.get("base_sha") != PR1007_API_BASE
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"api": None}
+        or not isinstance(manifest.get("recipes"), dict)
+        or set(manifest["recipes"]) != {"api"}
+        or not isinstance(proof, dict)
+        or any(proof.get(key) != value for key, value in {
+            "policy_release": PR1007_QA_RELEASE,
+            "policy_sha": PR1007_QA_SHA,
+            "run_id": PR1007_QA_RUN,
+            "artifact_id": PR1007_QA_ARTIFACT,
+            "archive_sha256": PR1007_QA_ARCHIVE,
+        }.items())
+    ):
+        raise ValueError("PR #1007 API image authority differs")
+    pr = api("repos/Synergie-ITCI/programme-management-platform/pulls/1007")
+    if (
+        not isinstance(pr, dict)
+        or pr.get("head", {}).get("sha") != PR1007_API_HEAD
+        or pr.get("base", {}).get("sha") != PR1007_API_BASE
+        or pr.get("merge_commit_sha") != PR1007_API_MERGE
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1007 reviewed merge identity differs")
+    files = api("repos/Synergie-ITCI/programme-management-platform/pulls/1007/files?per_page=100")
+    if (
+        not isinstance(files, list)
+        or len(files) != len(PR1007_API_FILES)
+        or {row.get("filename") for row in files if isinstance(row, dict)} != PR1007_API_FILES
+    ):
+        raise ValueError("PR #1007 API-only file scope differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    if manifest.get("promotion_pr") == 1007:
+        verify_pr1007_api_image_scope(manifest, api=api)
+        return
     verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)
     verify_pr915_dashboard_export_migration(manifest, api=api)
