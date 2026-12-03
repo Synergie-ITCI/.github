@@ -25,6 +25,7 @@ from image_artifact import MAX_ARCHIVE, MAX_UNCOMPRESSED, checksum
 from image_publication import (
     ACCOUNT,
     API_ONLY_ROLE,
+    ADMIN_ONLY_ROLE,
     KINDS,
     REGION,
     REGISTRY,
@@ -630,7 +631,10 @@ def publish(raw, manifest, environment, central_sha, output: Path, comment_id: i
     identity = json.loads(
         command(["aws", "sts", "get-caller-identity", "--output", "json"])
     )
-    required_role = API_ONLY_ROLE if manifest["promotion_pr"] == 1007 else ROLE
+    required_role = (
+        API_ONLY_ROLE if manifest["promotion_pr"] == 1007 else
+        ADMIN_ONLY_ROLE if manifest["promotion_pr"] == 1005 else ROLE
+    )
     if identity.get("Account") != ACCOUNT or not re.fullmatch(
         rf"arn:aws:sts::{ACCOUNT}:assumed-role/{required_role}/[A-Za-z0-9+=,.@_-]+",
         identity.get("Arn", ""),
