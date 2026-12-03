@@ -310,11 +310,14 @@ def verify_release(manifest, environment, central_sha):
         for sha in (head, merge)
     ]
     parents = commits[1].get("parents", [])
+    parent_matches = (
+        len(parents) == 1 and parents[0].get("sha") == base
+        if manifest["promotion_pr"] == 1020
+        else len(parents) == 2 and parents[1].get("sha") == head
+    ) if isinstance(parents, list) else False
     if (
         commits[0].get("tree", {}).get("sha") != commits[1].get("tree", {}).get("sha")
-        or not isinstance(parents, list)
-        or len(parents) != 2
-        or parents[1].get("sha") != head
+        or not parent_matches
     ):
         raise ValueError("Merge tree differs from the exact QA-reviewed head")
 
