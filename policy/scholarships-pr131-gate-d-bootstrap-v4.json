@@ -1,0 +1,17 @@
+{
+  "base_ref": "main",
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "d3ec66c384a79fbc4e9814fff622cc561898ee8d09177101d810cf11e31b5bf5",
+    "deploy/gate-d-owner-receipt.py": "579f8fe9f3345fdca7ec36de607260d4c2ce6d2bbd74a58bb76bfd5ea5bbbf54",
+    "deploy/scholarships-gate-d-production-command-v4.json": "d67ccf084eb9a5244639acc3f76057f6b2ce8926a2a3c1b68003c157f334d570",
+    "deploy/ssm-bootstrap-v4.sh": "5a453d0928b02674fb549295b5c96bc288237884891dd08fce008167ec740f76",
+    "tests/test_gate_d_contract.py": "606b0795436f614dd4e5fba1534e30718a2f192ee6efed451b647ce626ee5713",
+    "tests/test_gate_d_owner_receipt.py": "7feb3a75f41887394b879c4035e365befa5f4b4596800cd0f1938d9e3b98e687"
+  },
+  "head_ref": "codex/gate-d-apache-module-check",
+  "head_sha": "3a50060ee567baabd4200eb99e781da90cc61d50",
+  "pr_number": 131,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}

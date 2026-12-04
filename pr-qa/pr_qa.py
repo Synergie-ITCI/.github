@@ -31,6 +31,7 @@ from scholarships_gate_d_contract import GATE_D_SSM_SHELL_FIX_MANIFEST as SCHOLA
 from scholarships_gate_d_contract import GATE_D_CURRENT_ROLLBACK_MANIFEST as SCHOLARSHIPS_GATE_D_CURRENT_ROLLBACK_MANIFEST
 from scholarships_gate_d_contract import verify_gate_d_current_rollback as verify_scholarships_gate_d_current_rollback
 from scholarships_gate_d_contract import verify_gate_d_pr129_current_rollback as verify_scholarships_gate_d_pr129_current_rollback
+from scholarships_gate_d_contract import verify_gate_d_pr131_bootstrap as verify_scholarships_gate_d_pr131_bootstrap
 from scholarships_gate_d_contract import verify_gate_d_mbdri_upload as verify_scholarships_gate_d_mbdri_upload
 from scholarships_gate_d_contract import verify_gate_d_ssm_wait as verify_scholarships_gate_d_ssm_wait
 from scholarships_gate_d_contract import verify_gate_d_isolated_upload as verify_scholarships_gate_d_isolated_upload
@@ -4480,6 +4481,27 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                                failures[:30], score=20)]
             return [warning('Deployment Risk', None,
                             'Exact Scholarships MBDRI upload release has owner-led technical certification; production activation remains separately gated.',
+                            [f'head={head}', 'technical-certification=owner-led', 'live-controls=NOT_VERIFIED'])]
+        if pr_number == 131:
+            head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
+            evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
+            comments = evidence.get('comments', []) if evidence and evidence.get('source') == 'github_api' else []
+            workflow_path = '.github/workflows/scholarships-gate-d-release.yml'
+            workflow = read_text(ctx.repo / workflow_path)
+            try:
+                failures = verify_scholarships_gate_d_pr131_bootstrap(
+                    ctx.repo, ctx.changed_files, head, comments,
+                    bool(controlled_gate_d_workflow_details(workflow_path, workflow, ctx=ctx)),
+                    ctx.base_ref, ctx.head_ref,
+                )
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                failures = ['PR #131 certification evidence is unreadable or malformed']
+            if failures:
+                return [failed('Deployment Risk', None,
+                               'Scholarships PR #131 Gate D bootstrap is uncertified or changed.',
+                               failures[:30], score=20)]
+            return [warning('Deployment Risk', None,
+                            'Exact PR #131 Gate D bootstrap has owner-led technical certification; activation remains separately gated.',
                             [f'head={head}', 'technical-certification=owner-led', 'live-controls=NOT_VERIFIED'])]
         if pr_number == 129:
             head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
