@@ -56,6 +56,7 @@ GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholar
 GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr125-isolated-upload.json"
 GATE_D_PR129_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr129-current-rollback.json"
 GATE_D_PR131_BOOTSTRAP_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr131-gate-d-bootstrap-v4.json"
+GATE_D_PR132_COMPILER_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr132-gate-d-v4-compiler.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
     127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
@@ -469,6 +470,52 @@ def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
             or workflow.find('for attempt in {1..240}; do') > workflow.find('test "$status" = Success')
             or 'AWS-RunShellScript' in workflow):
         errors.append('protected Gate D SSM wait or execution boundary changed')
+    return errors
+
+
+def verify_gate_d_pr132_compiler(repo: Path, changed: list[str], head: str,
+                                 comments: list[dict[str, Any]],
+                                 controlled_workflow: bool,
+                                 base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the pre-OIDC compiler binding for installed SSM v4."""
+    manifest_path = GATE_D_PR132_COMPILER_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/compile-ssm-document-v4.py',
+        'tests/test_gate_d_owner_receipt.py',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 132 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #132 certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #132 changed-file scope differs from certification')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 100_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #132 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #132 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    compiler = (repo / 'deploy/compile-ssm-document-v4.py').read_text()
+    if (not controlled_workflow
+            or "['python3', 'deploy/compile-ssm-document-v4.py']" not in workflow
+            or 'Scholarships-GateD-Production-Command-v1 --document-version 4' not in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow
+            or 'bootstrap = ROOT / "ssm-bootstrap-v4.sh"' not in compiler):
+        errors.append('PR #132 fixed pre-OIDC execution boundary changed')
     return errors
 
 
