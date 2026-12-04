@@ -55,6 +55,7 @@ GATE_D_MBDRI_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/sch
 GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr124-ssm-wait.json"
 GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr125-isolated-upload.json"
 GATE_D_PR129_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr129-current-rollback.json"
+GATE_D_PR131_BOOTSTRAP_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr131-gate-d-bootstrap-v4.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
     127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
@@ -468,6 +469,64 @@ def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
             or workflow.find('for attempt in {1..240}; do') > workflow.find('test "$status" = Success')
             or 'AWS-RunShellScript' in workflow):
         errors.append('protected Gate D SSM wait or execution boundary changed')
+    return errors
+
+
+def verify_gate_d_pr131_bootstrap(repo: Path, changed: list[str], head: str,
+                                  comments: list[dict[str, Any]],
+                                  controlled_workflow: bool,
+                                  base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the six-file dedicated-FPM Gate D bootstrap correction."""
+    manifest_path = GATE_D_PR131_BOOTSTRAP_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/gate-d-owner-receipt.py',
+        'deploy/scholarships-gate-d-production-command-v4.json',
+        'deploy/ssm-bootstrap-v4.sh',
+        'tests/test_gate_d_contract.py',
+        'tests/test_gate_d_owner_receipt.py',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 131 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #131 certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #131 changed-file scope differs from certification')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 100_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #131 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #131 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    bootstrap = (repo / 'deploy/ssm-bootstrap-v4.sh').read_text()
+    document = _read_json(repo / 'deploy/scholarships-gate-d-production-command-v4.json')
+    wrapper = document['mainSteps'][0]['inputs']['runCommand'][0]
+    encoded = re.findall(r'[A-Za-z0-9+/]{100,}={0,2}', wrapper)
+    if (len(encoded) != 2 or base64.b64decode(encoded[1]).decode() != bootstrap
+            or 'systemctl is-active --quiet scholarships-php8.3-fpm' not in bootstrap
+            or '/run/php/scholarships-php8.3-fpm.sock' not in bootstrap
+            or 'modules=$(apache2ctl -M 2>/dev/null)' not in bootstrap
+            or 'apache2ctl -M 2>/dev/null | grep -q' in bootstrap):
+        errors.append('PR #131 fixed SSM document or dedicated-FPM guard changed')
+    if (not controlled_workflow
+            or 'Scholarships-GateD-Production-Command-v1 --document-version 4' not in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow
+            or 'scholarships-gate-d-production-command-v4.json' not in receipt):
+        errors.append('PR #131 protected Gate D execution boundary changed')
     return errors
 
 
