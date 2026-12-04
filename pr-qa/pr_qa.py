@@ -2655,6 +2655,47 @@ def exact_scholarships_gate_d_current_rollback_promotion(ctx: PRContext) -> bool
                for rel, digest in files.items())
 
 
+def exact_scholarships_pr118_certified_staging_promotion(ctx: PRContext) -> bool:
+    """Promote only the current staging tree containing certified PR #129."""
+    if resolve_repository_name(ctx) != 'Synergie-ITCI/scholarships':
+        return False
+    pr = ctx.event.get('pull_request', {}) or {}
+    if (pr.get('number'), ctx.head_ref, ctx.base_ref) != (118, 'staging', 'main'):
+        return False
+    head = (pr.get('head') or {}).get('sha') or ''
+    base = (pr.get('base') or {}).get('sha') or ''
+    manifest = read_json(Path(__file__).resolve().parents[1] /
+                         'policy/scholarships-pr129-current-rollback.json')
+    source = manifest.get('head_sha', '')
+    certified = manifest.get('files')
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'application/controllers/home.php',
+        'application/models/applicantmodel.php',
+        'application/views/home/ApplicationNewReg.php',
+        'composer.json',
+        'database/migrations/2026_12_01_applicant_unique_aadhaar_per_year.sql',
+        'deploy/GATE_D_OWNER_RECEIPT.md',
+        'deploy/gate-d-owner-receipt.py',
+        'tests/application_duplicate_submission.php',
+    }
+    if (not re.fullmatch(r'[0-9a-f]{40}', head)
+            or not re.fullmatch(r'[0-9a-f]{40}', base)
+            or source != '47fa03fd71fc479322aa5bbf1ba16af1b6f3f8ef'
+            or not isinstance(certified, dict)
+            or set(ctx.changed_files) != expected
+            or resolve_fresh_origin_staging_tip(ctx.repo) != head
+            or resolve_fresh_origin_main_tip(ctx.repo) != base
+            or not commit_is_ancestor(ctx.repo, source, head)
+            or set(git_lines(ctx.repo, ['diff', '--name-only', f'{base}..{head}'])) != expected):
+        return False
+    if any(tree_file_sha256(ctx.repo, source, rel) != digest
+           for rel, digest in certified.items()):
+        return False
+    return all(tree_file_sha256(ctx.repo, head, rel) ==
+               tree_file_sha256(ctx.repo, source, rel) for rel in expected)
+
+
 def canonical_branch_promotion(ctx: PRContext) -> bool:
     pair = ((ctx.head_ref or "").lower(), (ctx.base_ref or "").lower())
     return pair in {
@@ -4373,6 +4414,9 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
         return [warning("Deployment Risk", None, "Verified protected Scholarships PR #90 SSM shell fix promotion: exact certified control files only; version 3 installation and production activation remain separately gated.")]
     if exact_scholarships_gate_d_current_rollback_promotion(ctx):
         return [warning("Deployment Risk", None, "Verified protected Scholarships PR #96 current rollback promotion: exact four certified files only; production activation remains separately gated.")]
+    if exact_scholarships_pr118_certified_staging_promotion(ctx):
+        return [warning("Deployment Risk", None,
+                        "Verified PR #118 promotion of the exact PR #129 certified staging tree; Gate C and production activation remain separately gated.")]
     if resolve_repository_name(ctx) == "Synergie-ITCI/scholarships":
         pr_number = extract_pr_number(ctx.event)
         if pr_number in (125, 126, 127):
