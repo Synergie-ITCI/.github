@@ -1196,7 +1196,66 @@ def verify_pr1051_performance_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1048_sync_image_scope(manifest, *, api):
+    """Bind the sync recovery API image to its reviewed files; no SQL, no Admin."""
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    head = "a771d7f80fbbe43e20066fedf220a5256e5b4f89"
+    base = "02752949250793224bb60d4d56342be91e5b1fee"
+    merge = "65c48ec6ea7428d046da15d2a8b7fdcda3bd2f7c"
+    evidence = {
+        "policy_release": "pr-qa-v1-rc497",
+        "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+        "run_id": 47299945383,
+        "artifact_id": 15822394201,
+        "archive_sha256": "7fd9599daa40d3e2ca2fb85fffcad7b4a549046544f3e8abd99bc329ce64d3a2",
+    }
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1048
+        or manifest.get("application") != {"source_sha": head}
+        or manifest.get("base_sha") != base
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"api": None}
+        or set(manifest.get("recipes", {})) != {"api"}
+        or manifest.get("qa_evidence") != evidence
+    ):
+        raise ValueError("PR #1048 API image authority differs")
+    pr = api(f"{root}/pulls/1048")
+    if (
+        pr.get("head", {}).get("sha") != head
+        or pr.get("base", {}).get("sha") != base
+        or pr.get("merge_commit_sha") != merge
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1048 reviewed merge identity differs")
+    run = api(f"{root}/actions/runs/{evidence['run_id']}")
+    if run.get("referenced_workflows") != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": "d8a8ede0c038453b0ab124f120c391a9e264d5a8",
+    }]:
+        raise ValueError("PR #1048 executing QA workflow identity differs")
+    allowed = {
+        "apps/api/app/modules/assignments/service.py",
+        "apps/api/app/modules/media/api.py",
+        "apps/api/app/modules/media/service.py",
+        "apps/api/app/modules/sync/api.py",
+        "apps/api/tests/architecture/test_p1d_evidence_contracts.py",
+        "apps/api/tests/unit/test_assignment_refusal_reasons.py",
+    }
+    files = api(f"{root}/pulls/1048/files?per_page=100")
+    if not isinstance(files, list) or len(files) != len(allowed) or {
+        row.get("filename") for row in files if isinstance(row, dict)
+    } != allowed:
+        raise ValueError("PR #1048 API source file scope differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    if manifest.get("promotion_pr") == 1048:
+        verify_pr1048_sync_image_scope(manifest, api=api)
+        return
     if manifest.get("promotion_pr") == 1051:
         verify_pr1051_performance_image_scope(manifest, api=api)
         return
