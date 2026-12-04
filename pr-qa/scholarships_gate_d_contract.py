@@ -481,6 +481,7 @@ def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
         'deploy/scholarships-gate-d-runtime-certifier-v3.json',
         'deploy/ssm-runtime-certifier-v3.sh',
         'tests/test_current_recovery_contract.py',
+        'tests/test_gate_d_contract.py',
         'tests/test_mbdri_upload_runtime_contract.py',
     }
     files = manifest.get('files')
