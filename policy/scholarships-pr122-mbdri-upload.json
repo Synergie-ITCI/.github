@@ -1,0 +1,13 @@
+{
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "40fffbd7fcd51e16833d65cc7cdf13625f815df8ecc2933f94b2881c670f6db6",
+    "deploy/GATE_D_OWNER_RECEIPT.md": "a48ceb8e9c1823bdfd92fd656fba6d89481ad6c9381a157ff15e0bac7f859fc0",
+    "deploy/gate-d-owner-receipt.py": "fbd18fc0a9f51674297f9513d28976a974df474a68c0f66c1c838709139e2fd5",
+    "tests/test_gate_d_owner_receipt.py": "de4e0cf88ac26a8de522bc1a85a9e72c174cecdfcfe8763ab923d6e0f4f6eca8"
+  },
+  "head_sha": "7e81fa9df2c6e86ac341bee91addc115d828ab9a",
+  "pr_number": 122,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}
