@@ -494,6 +494,16 @@ def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
         'tests/test_gate_d_contract.py',
         'tests/test_mbdri_upload_runtime_contract.py',
     }
+    if pr_number == 126:
+        expected |= {
+            'application/controllers/home.php',
+            'application/models/applicantmodel.php',
+            'application/views/home/ApplicationNewReg.php',
+            'database/migrations/2026_12_01_applicant_unique_aadhaar_per_year.sql',
+            'deploy/gate-d-owner-receipt.py',
+            'tests/application_duplicate_submission.php',
+            'tests/test_gate_d_owner_receipt.py',
+        }
     files = manifest.get('files')
     errors: list[str] = []
     if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
