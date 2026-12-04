@@ -4374,7 +4374,7 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
         return [warning("Deployment Risk", None, "Verified protected Scholarships PR #96 current rollback promotion: exact four certified files only; production activation remains separately gated.")]
     if resolve_repository_name(ctx) == "Synergie-ITCI/scholarships":
         pr_number = extract_pr_number(ctx.event)
-        if pr_number == 125:
+        if pr_number in (125, 126, 127):
             head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
             evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
             comments = evidence.get('comments', []) if evidence and evidence.get('source') == 'github_api' else []
@@ -4384,6 +4384,8 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                 failures = verify_scholarships_gate_d_isolated_upload(
                     ctx.repo, ctx.changed_files, head, comments,
                     bool(controlled_gate_d_workflow_details(workflow_path, workflow, ctx=ctx)),
+                    pr_number=pr_number, base_ref=ctx.base_ref or '',
+                    head_ref=ctx.head_ref or '',
                 )
             except (OSError, ValueError, TypeError, KeyError, IndexError):
                 failures = ['isolated upload certification evidence is unreadable or malformed']
