@@ -55,6 +55,14 @@ class OwnerV3AdminOverlapTests(unittest.TestCase):
             "Resource": "*",
             "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-south-1"}},
         }])
+        cluster_list = [row for row in policy["Statement"]
+                        if row["Action"] == "ecs:ListContainerInstances"]
+        self.assertEqual(cluster_list, [{
+            "Sid": "ListOnlyProductionClusterHosts",
+            "Effect": "Allow",
+            "Action": "ecs:ListContainerInstances",
+            "Resource": "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production",
+        }])
         updates = [row for row in policy["Statement"]
                    if row["Action"] == "ecs:UpdateService"]
         self.assertEqual(len(updates), 1)
