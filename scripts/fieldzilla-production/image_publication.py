@@ -29,7 +29,7 @@ RECIPES = {"api": "apps/api/Dockerfile", "admin-web": "apps/admin-web/Dockerfile
 
 def kinds_for(manifest):
     """Select a single image only for the exact reviewed API or Admin release."""
-    if manifest.get("promotion_pr") == API_ONLY_PR:
+    if manifest.get("promotion_pr") in {API_ONLY_PR, 1048}:
         return ("api",)
     if manifest.get("promotion_pr") in {ADMIN_ONLY_PR, 1039, 1042}:
         return ("admin-web",)
