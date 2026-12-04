@@ -87,7 +87,7 @@ A migration travels with the approval, with no separate migration authorization,
 - it was listed with the candidate before approval;
 - the same file content ran on staging;
 - it only adds things the previous code can ignore (new table, new index, or new optional column), so it can stay in place if code is rolled back;
-- a verified database backup is taken before it runs.
+- a verified database backup is stored off the server before it runs.
 
 Anything else, including any drop, delete, update, rename, type change, data load or statement the check cannot classify, is treated as destructive or irreversible and needs separate authorization under `audited-migration-authorization.md`. The automatic path refuses it.
 
@@ -97,9 +97,11 @@ Rollback restores code only. It does not restore the database automatically.
 
 Required checks, recovery requirements, execution receipts where they apply, and every rule for applications that have not been switched.
 
-### Pilot exception
+### Execution
 
-For the Saksham pilot only, the workflow may reach its hosts over SSH with a pinned host identity, although Gate D prefers OIDC and SSM for SSM-managed hosts. Moving to OIDC and SSM is required before any wider rollout.
+GitHub Actions obtains temporary AWS credentials through OIDC, for a role bound to the repository, branch, environment and exact central workflow commit. It runs only a fixed SSM document on the intended server. No stored AWS keys and no SSH. Another approved mechanism may be used only where SSM is genuinely unavailable.
+
+The artifact is built once, when the commit is deployed to staging, and stored under its digest. Production installs those same bytes. The database backup is stored off the server before anything changes.
 
 ## Permanent Principles
 

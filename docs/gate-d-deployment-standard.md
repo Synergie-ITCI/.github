@@ -6,7 +6,7 @@ Gate D governs deployment from an approved `main` release to production.
 
 Gate D is always separate from Gate C. Merging or promoting a release to `main` must not automatically deploy production.
 
-The only exception is an application switched to the four-stage release under "Amendment: One Production Approval" in `company-branch-release-governance.md`. There one Saurabh approval covers both gates and starts the deployment. Every other requirement of this standard still applies, except the pilot transport exception recorded in that amendment.
+The only exception is an application switched to the four-stage release under "Amendment: One Production Approval" in `company-branch-release-governance.md`. There one Saurabh approval covers both gates and starts the deployment. Every other requirement of this standard still applies.
 
 ## Required Deployment Pattern
 

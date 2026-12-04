@@ -1,12 +1,13 @@
-"""End to end: real runner and real host script on throwaway repositories.
+"""End to end: real runner, real SSM document and host script, throwaway repositories.
 
-GitHub is an in-memory fake; php, curl and mysqldump are stand-ins.
+GitHub, S3 and SSM are fakes; php, mysqldump, runuser, sha256sum and the health
+page are stand-ins. S3 URLs are file:// URLs that the real curl reads and writes.
 """
 
 import contextlib
 import io
 import os
-import shlex
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import release_aws  # noqa: E402
 import release_run as run  # noqa: E402
 import release_sql  # noqa: E402
 
@@ -36,12 +38,66 @@ esac
 printf "\\n--db-ok--\\n"
 """
 STUB_CURL = """#!/bin/bash
+for a in "$@"; do case "$a" in file://*) exec /usr/bin/curl "$@" ;; esac; done
 if [ -f broken ]; then echo 'Fatal error'; else echo '<html>Saksham</html>'; fi
 """
 STUB_DUMP = """#!/bin/bash
 [ -f "$STATE/fail-backup" ] && exit 2
 echo '-- Dump completed'
 """
+
+
+STUB_RUNUSER = """#!/bin/bash
+shift 3
+exec "$@"
+"""
+STUB_SHA = """#!/bin/bash
+exec /usr/bin/shasum -a 256 "$@" 2>/dev/null || exec /usr/bin/env -i /usr/bin/sha256sum "$@"
+"""
+
+
+class FakeAws:
+    """S3 as a directory; SSM by executing the real document with the same parameter checks."""
+
+    def __init__(self, store, env, environment, settings):
+        self.store, self.env = store, env
+        self.document = release_aws.document(
+            environment, "ubuntu", settings["APP_DIR"], settings["LOG_DIR"],
+            settings["HEALTH_URL"], settings["WORK_DIR"])
+        self.sent = []
+
+    def path(self, name):
+        target = self.store / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def put_artifact(self, name, source):
+        with open(self.path(name), "xb") as out:  # create only
+            out.write(Path(source).read_bytes())
+
+    def get_url(self, name):
+        return self.path(name).as_uri()
+
+    put_url = get_url
+
+    def size(self, name):
+        return self.path(name).stat().st_size
+
+    def run(self, parameters):
+        values = {}
+        for name, spec in self.document["parameters"].items():
+            values[name] = parameters.get(name, spec["default"])
+            if not re.fullmatch(spec["allowedPattern"], values[name]):
+                raise RuntimeError(f"parameter rejected: {name}")
+        script = "\n".join(self.document["mainSteps"][0]["inputs"]["runCommand"])
+        for name, value in values.items():
+            script = script.replace("{{ %s }}" % name, value)
+        self.sent.append(parameters["Action"])
+        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env=self.env, timeout=300)
+        if done.returncode:
+            raise RuntimeError(done.stderr[-400:])
+        return done.stdout.strip()
 
 
 def sh(cwd, *args):
@@ -108,7 +164,11 @@ class ReleaseTests(unittest.TestCase):
         self.state, bin_dir = base / "state", base / "bin"
         self.state.mkdir()
         bin_dir.mkdir()
-        for name, text in (("php", STUB_PHP), ("curl", STUB_CURL), ("mysqldump", STUB_DUMP)):
+        stubs = [("php", STUB_PHP), ("curl", STUB_CURL), ("mysqldump", STUB_DUMP),
+                 ("runuser", STUB_RUNUSER)]
+        if not shutil.which("sha256sum"):
+            stubs.append(("sha256sum", STUB_SHA))
+        for name, text in stubs:
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         self.origin, self.work = base / "origin.git", base / "work"
@@ -118,14 +178,17 @@ class ReleaseTests(unittest.TestCase):
         self.commit({"index.php": "v1", "composer.json": "{}"}, "main")
         self.old = sh(self.work, "rev-parse", "HEAD")
         sh(self.work, "push", "-q", "origin", "HEAD:staging")
-        self.hosts = {}
+        self.hosts, self.settings, self.env = {}, {}, {}
+        self.store = base / "s3"
         for env in ("staging", "production"):
             app = base / env
             subprocess.run(["git", "clone", "-q", str(self.origin), str(app)], check=True)
-            settings = {"APP_DIR": str(app), "BACKUP_DIR": str(base / ("backup-" + env)),
-                        "HEALTH_URL": "http://x/", "LOG_DIR": str(base / "logs"), "DEPLOY_ENV": env,
-                        "STATE": str(self.state), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-            self.hosts[env] = run.Host(["bash", "-s", "--"], settings)
+            self.settings[env] = {"APP_DIR": str(app), "WORK_DIR": str(base / ("work-" + env)),
+                                  "HEALTH_URL": "http://x/", "LOG_DIR": str(base / "logs")}
+            self.env[env] = dict(os.environ, STATE=str(self.state), DEPLOY_ENV=env,
+                                 PATH=f"{bin_dir}:{os.environ['PATH']}")
+            aws = FakeAws(self.store, self.env[env], env, self.settings[env])
+            self.hosts[env] = run.Host(aws, env)
         self.runner = base / "runner"
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.runner)], check=True)
         self.api = Api(self.work, self.origin)
@@ -152,7 +215,8 @@ class ReleaseTests(unittest.TestCase):
         sha = self.commit(files, "staging")
         sh(self.runner, "fetch", "-q", "origin")
         self.quiet(run.stage, self.api, self.runner, self.hosts["staging"], sha)
-        return sha, run.artifact_digest(self.runner, sha)
+        candidate = [d for d in self.api.deployments if d["sha"] == sha][-1]["payload"]["candidate"]
+        return sha, candidate["artifact_sha256"]
 
     def approve(self, release, age=timedelta(0)):
         self.api.requested = self.api.tick()
@@ -179,7 +243,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.live(), sha)
         self.assertEqual(self.api.merged, [sha])
         self.assertEqual((self.state / "production.applied").read_text(), "023_note\n")
-        self.assertTrue(list(Path(self.hosts["production"].settings["BACKUP_DIR"]).glob("*.sql.gz")))
+        self.assertEqual(len(list((self.store / "db" / "production").glob("*.sql.gz"))), 1)
+        self.assertEqual(list(Path(self.settings["production"]["WORK_DIR"]).glob("db.*")), [])
+        installed = list((self.store / "releases" / sha).glob("*.bundle"))
+        self.assertEqual([release_aws.sha256_file(installed[0])], [digest])
 
     def test_approval_cannot_be_used_twice(self):
         sha, digest = self.stage({"index.php": "v2"})
@@ -219,7 +286,7 @@ class ReleaseTests(unittest.TestCase):
             self.stage({"broken": "x"})
         self.assertEqual(self.live("staging"), self.old)
         sha = sh(self.work, "rev-parse", "staging")
-        self.assert_refused(f"{sha}:{run.artifact_digest(self.work, sha)}", "no healthy staging")
+        self.assert_refused(f"{sha}:{'a' * 64}", "no healthy staging")
 
     def test_destructive_migration_and_dependency_change_are_refused(self):
         sha, digest = self.stage({self.MIGRATION: "DELETE FROM users;"})
@@ -261,20 +328,51 @@ class ReleaseTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("php"), "needs php")
     def test_host_script_reaches_the_database_through_a_guarded_env_file(self):
-        app = Path(self.hosts["production"].settings["APP_DIR"])
+        app = Path(self.settings["production"]["APP_DIR"])
         (app / "application").mkdir()
         (app / "application" / "env.php").write_text(
             "<?php if (!defined('BASEPATH')) exit('No direct script access allowed');\n"
             "function saksham_load_env($p) { putenv('DB_HOST=127.0.0.1'); putenv('DB_PORT=1'); }\n")
-        settings = dict(self.hosts["production"].settings, PATH=os.environ["PATH"])
-        done = subprocess.run(["bash", "-s", "--", "applied"], capture_output=True, text=True,
-                              input="".join(f"export {k}={shlex.quote(v)}\n" for k, v in settings.items())
-                              + (ROOT / "tools" / "saksham_host.sh").read_text())
+        done = subprocess.run(["bash", str(ROOT / "tools" / "adapters" / "saksham.sh"), "applied"],
+                              capture_output=True, text=True,
+                              env=dict(os.environ, DEPLOY_ENV="production", **self.settings["production"]))
         self.assertNotEqual(done.returncode, 0)
         self.assertRegex(done.stderr, "database unreachable|mysqli")
 
+    def test_errors_logged_by_a_bad_release_do_not_condemn_the_restored_one(self):
+        log = Path(self.settings["production"]["LOG_DIR"]) / "app-error.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("")
+        host = self.hosts["production"]
+        self.quiet(host.run, "install", Sha=self.old)
+        log.write_text("PHP Fatal error: from the bad release\n")
+        self.assertFalse(self.quiet(host.healthy))
+        self.quiet(host.restore, self.old)
+        self.assertTrue(self.quiet(host.healthy))
+        log.write_text(log.read_text() + "PHP Fatal error: after the restore\n")
+        self.assertFalse(self.quiet(host.healthy))
+
+    def test_a_changed_artifact_is_refused_by_the_host(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        stored = self.store / "releases" / sha / f"{digest}.bundle"
+        stored.write_bytes(stored.read_bytes() + b"x")
+        with self.assertRaisesRegex(RuntimeError, "fetch"):
+            self.approve(f"{sha}:{digest}")
+        self.assertEqual(self.live(), self.old)
+        self.assertEqual(self.api.merged, [])
+
+    def test_document_parameters_reject_injection(self):
+        aws = self.hosts["production"].aws
+        for parameters in ({"Action": "live; id"}, {"Action": "restore", "Sha": "$(id)"},
+                           {"Action": "fetch", "Url": "https://x/\"; id; \""},
+                           {"Action": "install", "Migrations": "001_a; id"}):
+            with self.assertRaisesRegex(RuntimeError, "parameter rejected"):
+                aws.run(parameters)
+        with self.assertRaises(ValueError):
+            release_aws.document("production", "ubuntu", "/a; id", "/l", "https://x/", "/w")
+
     def test_preflight_needs_writable_git_directories_not_writable_objects(self):
-        app = Path(self.hosts["production"].settings["APP_DIR"])
+        app = Path(self.settings["production"]["APP_DIR"])
         sh(app, "fsck")
         obj = next(p for p in (app / ".git" / "objects").rglob("*") if p.is_file())
         obj.chmod(0o444)
@@ -288,7 +386,7 @@ class ReleaseTests(unittest.TestCase):
             self.quiet(self.hosts["production"].preflight)
 
     def test_preflight_refuses_modified_tracked_files(self):
-        app = Path(self.hosts["production"].settings["APP_DIR"])
+        app = Path(self.settings["production"]["APP_DIR"])
         (app / "index.php").write_text("edited on the host")
         with self.assertRaises(RuntimeError):
             self.quiet(self.hosts["production"].preflight)

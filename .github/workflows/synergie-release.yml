@@ -1,0 +1,129 @@
+name: Synergie Release
+
+# One release process for every application, whichever person or agent wrote the
+# change. Stage 1 (automatic CI) is the existing required checks. Applications
+# are enabled one at a time; Saksham is the pilot. Inactive until an application
+# adds a caller (see examples/) and the one-approval amendment is approved.
+#
+# GitHub OIDC -> scoped IAM role -> fixed SSM document. No stored keys, no SSH.
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: '<commit>:<artifact digest> from the staging summary'
+        required: false
+        type: string
+        default: ''
+      aws_region: {required: true, type: string}
+      artifact_bucket: {required: true, type: string}
+      artifact_prefix: {required: true, type: string}
+      managed_node: {required: true, type: string}
+      staging_role_arn: {required: true, type: string}
+      staging_document: {required: true, type: string}
+      staging_url: {required: true, type: string}
+      production_role_arn: {required: true, type: string}
+      production_document: {required: true, type: string}
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    name: Staging and acceptance
+    if: github.repository == 'Synergie-ITCI/saksham' && github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: saksham-staging
+    permissions:
+      contents: read
+      deployments: write
+      id-token: write
+    concurrency:
+      group: synergie-release-staging
+      cancel-in-progress: false
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout release tooling at this workflow's commit
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ job.workflow_sha }}
+          path: .release-tooling
+          persist-credentials: false
+      - name: Temporary AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.staging_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+      - name: Deploy to staging and verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          ARTIFACT_BUCKET: ${{ inputs.artifact_bucket }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+          MANAGED_NODE: ${{ inputs.managed_node }}
+          SSM_DOCUMENT: ${{ inputs.staging_document }}
+          STAGING_URL: ${{ inputs.staging_url }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$TOOLING_SHA"
+          python3 -m pip install --quiet boto3==1.40.61
+          python3 -B .release-tooling/tools/release_run.py staging
+
+  production:
+    name: Approve for Production and deploy
+    if: >-
+      github.repository == 'Synergie-ITCI/saksham' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.actor == 'SaurabhVermaIN' &&
+        github.triggering_actor == 'SaurabhVermaIN'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: saksham-production
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      deployments: write
+      id-token: write
+      pull-requests: write
+    concurrency:
+      group: synergie-release-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout release tooling at this workflow's commit
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ job.workflow_sha }}
+          path: .release-tooling
+          persist-credentials: false
+      - name: Temporary AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.production_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+          role-duration-seconds: 3600
+      - name: Verify the approval, deploy, verify and roll back if needed
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release }}
+          AWS_REGION: ${{ inputs.aws_region }}
+          ARTIFACT_BUCKET: ${{ inputs.artifact_bucket }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+          MANAGED_NODE: ${{ inputs.managed_node }}
+          SSM_DOCUMENT: ${{ inputs.production_document }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$TOOLING_SHA"
+          python3 -m pip install --quiet boto3==1.40.61
+          python3 -B .release-tooling/tools/release_run.py production

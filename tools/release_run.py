@@ -9,9 +9,9 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import release_aws  # noqa: E402
 import release_gate  # noqa: E402
 import release_sql  # noqa: E402
 
@@ -63,23 +64,18 @@ class GitHub:
 
 
 class Host:
-    """The host script, run by `transport` (ssh in the workflow, bash in tests)."""
+    """The application host, driven only through its fixed SSM document."""
 
-    def __init__(self, transport, settings, secrets=None):
-        self.transport, self.settings, self.secrets = transport, settings, secrets or {}
-        self.script = (HERE / "saksham_host.sh").read_text()
-        self.migrations = []
+    def __init__(self, aws, environment):
+        self.aws, self.environment = aws, environment
+        self.migrations, self.artifact, self.label = [], None, "release"
 
-    def run(self, *args):
-        exports = "".join(f"export {k}={shlex.quote(v)}\n"
-                          for k, v in {**self.settings, **self.secrets}.items())
-        command = self.transport + [shlex.quote(a) for a in args]
-        done = subprocess.run(command, input=exports + self.script, capture_output=True,
-                              text=True, timeout=900)
-        if done.returncode:
-            print(f"host {args[0]} failed: {done.stderr.strip()[-400:]}")
-            raise RuntimeError(f"host {args[0]} failed")
-        return done.stdout.strip()
+    def run(self, action, **parameters):
+        try:
+            return self.aws.run({"Action": action, **parameters})
+        except Exception as exc:
+            print(f"host {action} failed: {str(exc)[-400:]}")
+            raise RuntimeError(f"host {action} failed") from None
 
     def live(self):
         return self.run("live")
@@ -87,17 +83,26 @@ class Host:
     def preflight(self):
         self.run("preflight")
 
-    def fetch(self, sha):
-        self.run("fetch", sha)
+    def fetch(self, sha, digest):
+        """Give the host the stored artifact; it checks the digest before using it."""
+        self.artifact = (sha, digest)
+        self.run("fetch", Sha=sha, Digest=digest,
+                 Url=self.aws.get_url(f"releases/{sha}/{digest}.bundle"))
 
     def applied(self):
         return set(self.run("applied").split())
 
-    def backup(self, label="release"):
-        return bool(self.run("backup", label))
+    def backup(self):
+        """Off-host database backup; true only once the stored object is complete."""
+        name = f"db/{self.environment}/{self.label}.sql.gz"
+        digest, size = self.run("backup", Url=self.aws.put_url(name)).split()[-2:]
+        self.backup_object, self.backup_digest = name, digest
+        return int(size) > 0 and self.aws.size(name) == int(size)
 
     def install(self, sha, digest):
-        self.run("install", sha, *self.migrations)
+        if self.artifact != (sha, digest):
+            raise RuntimeError("the approved artifact is not on the host")
+        self.run("install", Sha=sha, Migrations=" ".join(self.migrations))
 
     def healthy(self):
         try:
@@ -107,16 +112,24 @@ class Host:
         return True
 
     def restore(self, sha):
-        self.run("restore", sha)
+        self.run("restore", Sha=sha)
 
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True).stdout
 
 
-def artifact_digest(repo, sha):
-    """Identity of the exact files of a commit; this application has no build step."""
+def content_digest(repo, sha):
+    """Identity of the exact files of a commit, used to name the rollback target."""
     return hashlib.sha256(git(repo, "ls-tree", "-r", "--full-tree", sha)).hexdigest()
+
+
+def build_artifact(repo, sha, directory):
+    """Bundle the commit once. Staging and production install these same bytes."""
+    bundle = Path(directory) / "candidate.bundle"
+    git(repo, "update-ref", "refs/release/candidate", sha)
+    git(repo, "bundle", "create", str(bundle), "refs/release/candidate")
+    return bundle, release_aws.sha256_file(bundle)
 
 
 def tree_of(repo, ref):
@@ -184,12 +197,16 @@ def summary(text):
 
 # ---------- stage 2: staging ----------
 
-def stage(api, repo, host, sha):
+def stage(api, repo, host, sha, url=""):
     if api.call("branches/staging")["commit"]["sha"] != sha:
         raise Refused("staging has already moved past this commit")
     host.preflight()
     previous = host.live()
-    host.fetch(sha)
+    with tempfile.TemporaryDirectory() as temp:
+        bundle, digest = build_artifact(repo, sha, temp)
+        host.aws.put_artifact(f"releases/{sha}/{digest}.bundle", bundle)
+    host.fetch(sha, digest)
+    host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
     added, edited = migrations_between(repo, previous, sha)
     done = host.applied()
     pending = [m for m in added if m["name"] not in done]
@@ -199,7 +216,7 @@ def stage(api, repo, host, sha):
     disclosed = [{"name": m["name"], "sha256": m["sha256"]}
                  for m in migrations_between(repo, "origin/main", sha)[0]]
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
-                 "tree": tree_of(repo, sha), "artifact_sha256": artifact_digest(repo, sha),
+                 "tree": tree_of(repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
     host.migrations = [m["name"] for m in pending]
     deployment = record(api, STAGING_ENV, sha, {"candidate": candidate, "applied": [
@@ -211,6 +228,7 @@ def stage(api, repo, host, sha):
     unsafe = [m["name"] for m in pending if m["unsafe"]]
     summary("\n".join([
         "## Staging is healthy: ready for your acceptance",
+        f"Test the application: {url}",
         f"Migrations: {', '.join(m['name'] for m in disclosed) or 'none'}",
         *([f"**Needs separate authorization (not additive):** {', '.join(unsafe)}"] if unsafe else []),
         "To approve for production, run this workflow from `main` with:",
@@ -256,7 +274,7 @@ def gather(api, repo, host, sha, approval, pull, env):
     if not staged:
         raise Refused("this commit has no healthy staging deployment")
     candidate = staged[0]["payload"]["candidate"]
-    if candidate["artifact_sha256"] != artifact_digest(repo, sha) or candidate["tree"] != tree_of(repo, sha):
+    if candidate["tree"] != tree_of(repo, sha):
         raise Refused("recorded candidate does not match the commit")
     production = records(api, PRODUCTION_ENV)
     live = host.live()
@@ -264,7 +282,7 @@ def gather(api, repo, host, sha, approval, pull, env):
     expected = last_good["payload"]["candidate"]["sha"] if last_good else live
     if not SHA.fullmatch(live):
         raise Refused("live production commit is unknown")
-    host.fetch(sha)
+    host.fetch(sha, candidate["artifact_sha256"])
     git(repo, "fetch", "-q", "origin", "main")
     added, edited = migrations_between(repo, live, sha)
     done = host.applied()
@@ -289,7 +307,7 @@ def gather(api, repo, host, sha, approval, pull, env):
         "promotion_author": (pull or {}).get("user"),
         "consumed_approvals": [r["payload"].get("approval_id") for r in production],
         "production": {"live_sha": live, "rollback_sha": expected,
-                       "rollback_artifact_sha256": artifact_digest(repo, live)},
+                       "rollback_artifact_sha256": content_digest(repo, live)},
         "database": {
             "pending": [m for m in added if m["name"] not in done],
             # Every attempt counts: this candidate is healthy on staging, so what it
@@ -338,12 +356,17 @@ def produce(api, repo, host, env, now=None):
         if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
             promote(api, repo, sha, candidate)
         host.migrations = [m["name"] for m in facts["database"]["pending"]]
+        host.label = f"{sha}-{approval['id']}"
         outcome, log = release_gate.deploy(candidate, rollback, host)
         for line in log:
             summary(line)
     finally:
         set_state(api, deployment, "success" if outcome == "deployed" else "failure")
-    summary(f"## Production: {outcome}\ncommit `{sha}`; previous `{rollback}`")
+    summary("\n".join([
+        f"## Production: {outcome}",
+        f"live commit `{sha if outcome == 'deployed' else host.live()}`; previous `{rollback}`",
+        f"artifact `{candidate['artifact_sha256']}`",
+        f"database backup `{getattr(host, 'backup_object', 'not taken')}`"]))
     return outcome
 
 
@@ -351,15 +374,13 @@ def main():
     env = os.environ
     stage_name = sys.argv[1]
     api = GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-           "-o", f"UserKnownHostsFile={env['KNOWN_HOSTS_FILE']}",
-           f"{env['SSH_USER']}@{env['SSH_HOST']}", "bash", "-s", "--"]
-    host = Host(ssh, {k: env[k] for k in ("APP_DIR", "BACKUP_DIR", "HEALTH_URL", "LOG_DIR", "DEPLOY_ENV")},
-                {"AUTH_HEADER": env["AUTH_HEADER"]})
+    aws = release_aws.Aws(env["AWS_REGION"], env["ARTIFACT_BUCKET"], env["ARTIFACT_PREFIX"],
+                          env["MANAGED_NODE"], env["SSM_DOCUMENT"])
+    host = Host(aws, "staging" if stage_name == "staging" else "production")
     repo = Path(env.get("APP_CHECKOUT", "."))
     try:
         if stage_name == "staging":
-            stage(api, repo, host, env["GITHUB_SHA"])
+            stage(api, repo, host, env["GITHUB_SHA"], env.get("STAGING_URL", ""))
             return 0
         outcome = produce(api, repo, host, env)
         return {"deployed": 0, "none": 0, "refused": 1, "rolled_back": 1}.get(outcome, 2)

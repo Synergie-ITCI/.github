@@ -1,5 +1,6 @@
-# Saksham host operations for the four-stage release. Sent over SSH to `bash -s`.
-# Requires: APP_DIR BACKUP_DIR HEALTH_URL LOG_DIR DEPLOY_ENV. Secrets stay on the host.
+# Saksham host operations for the Synergie release. Delivered inside a fixed SSM
+# document and run as the checkout owner.
+# Requires: APP_DIR WORK_DIR HEALTH_URL LOG_DIR DEPLOY_ENV. Secrets stay on the host.
 set -euo pipefail
 umask 077
 cmd="$1"; shift
@@ -32,27 +33,35 @@ case "$cmd" in
 $logs"
     [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "tracked files were modified on the host" >&2; exit 1; }
     ;;
-  fetch)
-    git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER:-}" fetch --no-tags -q origin "$1"
+  fetch)  # <sha> <bundle url> <bundle sha256>: the one artifact built at staging
+    mkdir -p "$WORK_DIR"
+    bundle="$WORK_DIR/$3.bundle"
+    curl -fsS --max-time 600 -o "$bundle" "$2"
+    [ "$(sha256sum "$bundle" | cut -d' ' -f1)" = "$3" ] || { rm -f "$bundle"; echo "artifact digest mismatch" >&2; exit 1; }
+    git bundle verify -q "$bundle" >/dev/null
+    git fetch -q --no-tags "$bundle" refs/release/candidate
+    rm -f "$bundle"
     git cat-file -e "$1^{commit}" ;;
   applied)
     db_php '$r = $db->query("SELECT version FROM schema_migrations"); if (!$r) exit(1);
       while ($row = $r->fetch_row()) echo $row[0], "\n";' ;;
-  backup)
-    mkdir -p "$BACKUP_DIR"
-    out="$BACKUP_DIR/$DEPLOY_ENV-$(date -u +%Y%m%dT%H%M%SZ)-$1.sql.gz"
+  backup)  # <upload url>: dump, check, copy off the host, keep nothing here
+    mkdir -p "$WORK_DIR"
+    out="$(mktemp "$WORK_DIR/db.XXXXXX")"
+    trap 'rm -f "$out"' EXIT
     settings="$(db_php 'foreach (["DB_HOST"=>"H","DB_PORT"=>"P","DB_USERNAME"=>"U","DB_PASSWORD"=>"W","DB_DATABASE"=>"D"] as $k=>$v)
       echo $v, "=", escapeshellarg((string)getenv($k)), "\n";')"
     eval "$settings"
     MYSQL_PWD="$W" mysqldump --host="${H:-localhost}" --port="${P:-3306}" --user="$U" \
-      --single-transaction --quick --routines --triggers "$D" | gzip -c > "$out"
+      --single-transaction --quick --routines --triggers --no-tablespaces "$D" | gzip -c > "$out"
     gzip -t "$out"
     gzip -dc "$out" | tail -n 1 | grep -q 'Dump completed' || { echo "backup is incomplete" >&2; exit 1; }
-    echo "$out" ;;
+    curl -fsS --max-time 900 -o /dev/null -T "$out" "$1"
+    echo "$(sha256sum "$out" | cut -d' ' -f1) $(wc -c < "$out" | tr -d ' ')" ;;
   install)
     sha="$1"; shift
-    mkdir -p "$BACKUP_DIR"
-    log_state > "$BACKUP_DIR/$DEPLOY_ENV.logstate"
+    mkdir -p "$WORK_DIR"
+    log_state > "$WORK_DIR/$DEPLOY_ENV.logstate"
     git reset -q --hard "$sha"
     for version in "$@"; do
       DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="$sha" php scripts/run_migrations.php "$version"
@@ -64,14 +73,18 @@ $logs"
       echo "error text on home page" >&2; exit 1
     fi
     db_php 'if (!$db->query("SELECT 1")) exit(1);'
-    if [ -f "$BACKUP_DIR/$DEPLOY_ENV.logstate" ]; then
+    if [ -f "$WORK_DIR/$DEPLOY_ENV.logstate" ]; then
       while read -r file size; do
         [ -f "$file" ] || continue
         if tail -c "+$((size + 1))" "$file" | grep -qE 'PHP (Fatal|Parse) error'; then
           echo "new fatal errors in $file" >&2; exit 1
         fi
-      done < "$BACKUP_DIR/$DEPLOY_ENV.logstate"
+      done < "$WORK_DIR/$DEPLOY_ENV.logstate"
     fi ;;
-  restore) git reset -q --hard "$1" ;;
+  restore)
+    git reset -q --hard "$1"
+    # Judge the restored release by what it logs, not by the failed one's errors.
+    mkdir -p "$WORK_DIR"
+    log_state > "$WORK_DIR/$DEPLOY_ENV.logstate" ;;
   *) echo "unknown command" >&2; exit 2 ;;
 esac

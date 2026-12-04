@@ -1,0 +1,36 @@
+# Proposed Saksham .github/workflows/deploy.yml. Do not install until activation:
+# it replaces the current deploy workflow. Pin @<commit> to the approved central
+# commit; the AWS role trust names the same commit.
+name: Deploy Saksham
+
+on:
+  push:
+    branches: [staging, main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Approve for Production: paste <commit>:<artifact digest> from the staging summary'
+        required: true
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  release:
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      release: ${{ inputs.release }}
+      aws_region: ap-south-1
+      artifact_bucket: ${{ vars.RELEASE_BUCKET }}
+      artifact_prefix: ${{ vars.RELEASE_PREFIX }}
+      managed_node: ${{ vars.RELEASE_MANAGED_NODE }}
+      staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
+      staging_document: ${{ vars.RELEASE_STAGING_DOCUMENT }}
+      staging_url: ${{ vars.RELEASE_STAGING_URL }}
+      production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
+      production_document: ${{ vars.RELEASE_PRODUCTION_DOCUMENT }}
