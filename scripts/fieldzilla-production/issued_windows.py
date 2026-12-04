@@ -1252,7 +1252,83 @@ def verify_pr1048_sync_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1059_dashboard_api_image_scope(manifest, *, api):
+    """Bind the API-only query image to the exact reviewed production exception."""
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    head = "28a2f7ee53fb5cb9cd61581509ecbcb1a009331f"
+    base = "df352f70353d44d495b29437683775390b9fcfab"
+    merge = "7e9312cf32d395d48be4b1def39535d3b2e9a1a3"
+    evidence = {
+        "policy_release": "pr-qa-v1-rc497",
+        "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+        "run_id": 47335959568,
+        "artifact_id": 15841863118,
+        "archive_sha256": "ea2b1fd426cd58d34c53ebc7e17a000885f289ec8ab0ebe3a18d9551eb1ca823",
+    }
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1059
+        or manifest.get("application") != {"source_sha": head}
+        or manifest.get("base_sha") != base
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"api": None}
+        or set(manifest.get("recipes", {})) != {"api"}
+        or manifest.get("qa_evidence") != evidence
+    ):
+        raise ValueError("PR #1059 API image authority differs")
+    pr = api(f"{root}/pulls/1059")
+    if (
+        pr.get("head", {}).get("sha") != head
+        or pr.get("base", {}).get("sha") != base
+        or pr.get("merge_commit_sha") != merge
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1059 reviewed merge identity differs")
+    exception = api(f"{root}/pulls/1062")
+    if (
+        exception.get("head", {}).get("sha")
+        != "d2298eb93e7d7ed5022d96181878f323977d5aa1"
+        or exception.get("merge_commit_sha")
+        != "60d3f161f0693a6b0feffbfa38ed6cc1310a112d"
+        or not exception.get("merged_at")
+        or exception.get("base", {}).get("ref") != "development"
+    ):
+        raise ValueError("PR #1059 governance exception is not merged")
+    run = api(f"{root}/actions/runs/{evidence['run_id']}")
+    if run.get("referenced_workflows") != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": "f26e20010401c100f50629113b24557500928c2c",
+    }]:
+        raise ValueError("PR #1059 executing QA workflow identity differs")
+    allowed = {
+        "apps/api/app/modules/reporting/repository.py",
+        "apps/api/tests/unit/test_outreach_metric_contract.py",
+    }
+    files = api(f"{root}/pulls/1059/files?per_page=100")
+    if not isinstance(files, list) or len(files) != len(allowed) or {
+        row.get("filename") for row in files if isinstance(row, dict)
+    } != allowed:
+        raise ValueError("PR #1059 API source file scope differs")
+    comment = api(f"{root}/issues/comments/7412246201")
+    if (
+        comment.get("user", {}).get("login") != "SaurabhVermaIN"
+        or comment.get("issue_url") != f"https://api.github.com/{root}/issues/1059"
+        or comment.get("created_at") != comment.get("updated_at")
+        or comment.get("body") != (
+            "ACCEPT FIELDZILLA DASHBOARD 1059 STAGING GAP AT "
+            f"{head} FOR PRODUCTION READ-ONLY ACCEPTANCE"
+        )
+    ):
+        raise ValueError("PR #1059 owner staging exception differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    if manifest.get("promotion_pr") == 1059:
+        verify_pr1059_dashboard_api_image_scope(manifest, api=api)
+        return
     if manifest.get("promotion_pr") == 1048:
         verify_pr1048_sync_image_scope(manifest, api=api)
         return
