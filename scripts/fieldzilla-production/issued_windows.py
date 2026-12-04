@@ -1130,7 +1130,76 @@ def verify_pr1039_responsive_admin_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1051_performance_image_scope(manifest, *, api):
+    """Bind the API/Admin performance image to its reviewed staging exception."""
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    head = "e930f84ef0078053e25fd00f510446259b3ab05d"
+    base = "ce7bc228d36127cdf3f9a1e53d39e598a6652d42"
+    merge = "02752949250793224bb60d4d56342be91e5b1fee"
+    evidence = {
+        "policy_release": "pr-qa-v1-rc497",
+        "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+        "run_id": 47297181157,
+        "artifact_id": 15822338972,
+        "archive_sha256": "02bc7cd23ed150ab918e2baed3ff84e1ee513e937e09776600f6c5c7f1ad8bd1",
+    }
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1051
+        or manifest.get("application") != {"source_sha": head}
+        or manifest.get("base_sha") != base
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"api": None, "admin-web": None}
+        or set(manifest.get("recipes", {})) != {"api", "admin-web"}
+        or manifest.get("qa_evidence") != evidence
+    ):
+        raise ValueError("PR #1051 performance image authority differs")
+    pr = api(f"{root}/pulls/1051")
+    if (
+        pr.get("head", {}).get("sha") != head
+        or pr.get("base", {}).get("sha") != base
+        or pr.get("merge_commit_sha") != merge
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1051 reviewed merge identity differs")
+    run = api(f"{root}/actions/runs/{evidence['run_id']}")
+    if run.get("referenced_workflows") != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": "fca7081ec2dc33d2cb2e66ee9b91b9aa51e394b1",
+    }]:
+        raise ValueError("PR #1051 executing QA workflow identity differs")
+    files = api(f"{root}/pulls/1051/files?per_page=100")
+    allowed = {
+        "apps/admin-web/nginx.conf",
+        "apps/api/app/modules/reporting/analytics.py",
+        "apps/api/app/modules/reporting/dashboard_config.py",
+        "apps/api/app/modules/reporting/repository.py",
+        "apps/api/tests/unit/test_dashboard_configuration.py",
+    }
+    if not isinstance(files, list) or len(files) != len(allowed) or {
+        row.get("filename") for row in files if isinstance(row, dict)
+    } != allowed:
+        raise ValueError("PR #1051 API/Admin source file scope differs")
+    comment = api(f"{root}/issues/comments/7406204455")
+    if (
+        comment.get("user", {}).get("login") != "SaurabhVermaIN"
+        or comment.get("issue_url") != f"https://api.github.com/{root}/issues/1051"
+        or comment.get("created_at") != comment.get("updated_at")
+        or comment.get("body") != (
+            "ACCEPT FIELDZILLA PERFORMANCE 1051 STAGING GAP AT "
+            f"{head} FOR PRODUCTION READ-ONLY ACCEPTANCE"
+        )
+    ):
+        raise ValueError("PR #1051 owner staging exception differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+    if manifest.get("promotion_pr") == 1051:
+        verify_pr1051_performance_image_scope(manifest, api=api)
+        return
     if manifest.get("promotion_pr") == 1007:
         verify_pr1007_api_image_scope(manifest, api=api)
         return
