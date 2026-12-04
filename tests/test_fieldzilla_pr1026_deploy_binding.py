@@ -135,6 +135,12 @@ class FilterDeployBindingTests(unittest.TestCase):
                 self.assertEqual(registrations[0]["Condition"]["StringEquals"]["aws:RequestTag/source-sha"], api.FILTER_MERGE)
                 self.assertTrue(updates[0]["Resource"].endswith("/" + service))
                 self.assertNotIn("worker", json.dumps(policy).lower())
+                if kind == "admin":
+                    host_reads = [row for row in policy["Statement"]
+                                  if row["Action"] == "ecs:ListContainerInstances"]
+                    self.assertEqual(len(host_reads), 1)
+                    self.assertEqual(host_reads[0]["Resource"],
+                                     "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production")
                 trust = (ROOT / "iam" / f"fieldzilla-pr1026-{kind}-only-deploy-trust.template.json").read_text()
                 self.assertEqual(trust.count("${IMMUTABLE_RELEASE_TAG}"), 1)
 
