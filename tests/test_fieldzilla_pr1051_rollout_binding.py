@@ -24,7 +24,7 @@ def performance_api_fixture():
         "prior_api_digest": api.PERFORMANCE_PRIOR_API_DIGEST,
         "prior_api_task_definition": manifest["prior_api_task_definition"].replace(":45", ":46"),
         "admin_task_definition": manifest["admin_task_definition"].replace(":38", ":39"),
-        "admin_digest": api.PERFORMANCE_ADMIN_DIGEST,
+        "admin_digest": "sha256:c17d62e5785a82b445b5ca2f40306dad40b9e2fa9936c9e783b4f4fd18ec97b4",
         "worker_digest": api.PERFORMANCE_WORKER_DIGEST,
     })
     snapshot["services"][api.API]["taskDefinition"] = manifest["prior_api_task_definition"]
