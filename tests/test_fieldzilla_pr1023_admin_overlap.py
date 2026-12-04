@@ -1,6 +1,7 @@
 """Fail-closed Admin overlap after the reviewed Owner v3 API is healthy."""
 
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -43,6 +44,24 @@ def owner_v3_fixture():
 
 
 class OwnerV3AdminOverlapTests(unittest.TestCase):
+    def test_admin_deploy_policy_reads_task_definitions_only_in_production_region(self):
+        policy = json.loads((ROOT / "iam/fieldzilla-pr1023-admin-only-deploy-policy.json").read_text())
+        read = [row for row in policy["Statement"]
+                if row["Action"] == "ecs:DescribeTaskDefinition"]
+        self.assertEqual(read, [{
+            "Sid": "ReadTaskDefinitionsInProductionRegion",
+            "Effect": "Allow",
+            "Action": "ecs:DescribeTaskDefinition",
+            "Resource": "*",
+            "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-south-1"}},
+        }])
+        updates = [row for row in policy["Statement"]
+                   if row["Action"] == "ecs:UpdateService"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["Resource"],
+                         "arn:aws:ecs:ap-south-1:918870682888:service/"
+                         "fieldzilla-production/fieldzilla-production-admin-web")
+
     def test_exact_api_first_admin_second_request(self):
         manifest, snapshot, prior = owner_v3_fixture()
         rollout.preflight(snapshot, manifest)
