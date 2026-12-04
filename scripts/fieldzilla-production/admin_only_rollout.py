@@ -37,6 +37,12 @@ RESPONSIVE_ADMIN_DIGEST = "sha256:ffc2e61a5f7fec740fdd4d6c14455b023d83645e37292e
 RESPONSIVE_PRIOR_ADMIN_DIGEST = FILTER_ADMIN_DIGEST
 RESPONSIVE_API_DIGEST = FILTER_API_DIGEST
 RESPONSIVE_WORKER_DIGEST = FILTER_WORKER_DIGEST
+PERFORMANCE_HEAD = "e930f84ef0078053e25fd00f510446259b3ab05d"
+PERFORMANCE_MERGE = "02752949250793224bb60d4d56342be91e5b1fee"
+PERFORMANCE_ADMIN_DIGEST = "sha256:376af7f34aa027a419ed20dd21efea9225fdcb031bfe009ab73527bf5c0dd89d"
+PERFORMANCE_PRIOR_ADMIN_DIGEST = FILTER_ADMIN_DIGEST
+PERFORMANCE_API_DIGEST = "sha256:ea80403f45fa88190e6010f903c763ccea550ee99c30a2cb100fbb3fc85f7d55"
+PERFORMANCE_WORKER_DIGEST = FILTER_WORKER_DIGEST
 ADMIN_REPOSITORY = (
     "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
     "synergie/fieldzilla/production/admin-web"
@@ -74,6 +80,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         1023: (OWNER_V3_HEAD, OWNER_V3_MERGE),
         1026: (FILTER_HEAD, FILTER_MERGE),
         1039: (RESPONSIVE_HEAD, RESPONSIVE_MERGE),
+        1051: (PERFORMANCE_HEAD, PERFORMANCE_MERGE),
     }.get(manifest["promotion_pr"])
     _require(release is not None, "Promotion PR differs")
     _require((manifest["head_sha"], manifest["source_sha"]) == release,
@@ -127,6 +134,21 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
             and manifest["api_host"] == manifest["old_host"],
             "Responsive release requires Admin :39 with API :46, and Worker :6 on the other host",
+        )
+    if manifest["promotion_pr"] == 1051:
+        _require(
+            manifest["admin_digest"] == PERFORMANCE_ADMIN_DIGEST
+            and manifest["prior_admin_digest"] == PERFORMANCE_PRIOR_ADMIN_DIGEST
+            and manifest["api_digest"] == PERFORMANCE_API_DIGEST
+            and manifest["worker_digest"] == PERFORMANCE_WORKER_DIGEST,
+            "Performance candidate, rollback, API, or Worker digest differs",
+        )
+        _require(
+            manifest["prior_admin_task_definition"].endswith("/fieldzilla-production-admin-web:39")
+            and manifest["api_task_definition"].endswith("/fieldzilla-production-api:47")
+            and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
+            and manifest["api_host"] == manifest["new_host"],
+            "Performance release requires Admin :39, API :47 on the second host, and Worker :6",
         )
     for key, family in (
         ("prior_admin_task_definition", ADMIN),
@@ -186,7 +208,7 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, RESPONSIVE_MERGE},
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, RESPONSIVE_MERGE, PERFORMANCE_MERGE},
              "Candidate tag differs from reviewed merge")
     service_names = (ADMIN, API, WORKER)
     reply = aws("ecs", "describe-services", {
@@ -281,8 +303,9 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
 
 
 def worker_host(manifest: dict[str, Any]) -> str:
-    """PR 1039 starts after the filter release moved Admin beside API."""
-    return manifest["new_host"] if manifest["promotion_pr"] == 1039 else manifest["old_host"]
+    """Preserve the reviewed Worker host for each Admin overlap release."""
+    return (manifest["new_host"] if manifest["promotion_pr"] in {1039, 1051}
+            else manifest["old_host"])
 
 
 def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
@@ -297,9 +320,10 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     admin = _service(snapshot, ADMIN)
     api = _service(snapshot, API)
     worker = _service(snapshot, WORKER)
-    if manifest["promotion_pr"] in {1023, 1026, 1039}:
+    if manifest["promotion_pr"] in {1023, 1026, 1039, 1051}:
         config = admin.get("deploymentConfiguration", {})
-        expected = (100, 200, True) if manifest["promotion_pr"] == 1039 else (0, 100, False)
+        expected = ((100, 200, True) if manifest["promotion_pr"] in {1039, 1051}
+                    else (0, 100, False))
         _require((config.get("minimumHealthyPercent"),
                   config.get("maximumPercent"),
                   config.get("deploymentCircuitBreaker", {}).get("rollback")) == expected,

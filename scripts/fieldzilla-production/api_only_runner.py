@@ -19,6 +19,7 @@ from pathlib import Path
 from api_only_rollout import (
     API, ADMIN, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, ADMIN_TARGET_GROUP,
     OWNER_V3_HEAD, OWNER_V3_MERGE, FILTER_HEAD, FILTER_MERGE,
+    PERFORMANCE_HEAD, PERFORMANCE_MERGE, protected_host,
     UnsafeRollout,
     begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
     verify_deployed, verify_rolled_back,
@@ -32,6 +33,7 @@ from execution_gate import REPOSITORY
 BASE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
 OWNER_V3_BASE = "68c54e032df1d04030a677291756ca3c6cfbe4e0"
 FILTER_BASE = "735a5f4165fd3baca8e7aa7cbe407175cecc0351"
+PERFORMANCE_BASE = "ce7bc228d36127cdf3f9a1e53d39e598a6652d42"
 REGION = "ap-south-1"
 
 
@@ -65,12 +67,13 @@ class ApiAws:
 
 def verify_source(manifest=None):
     promotion_pr = 1007 if manifest is None else manifest["promotion_pr"]
-    if promotion_pr not in {1007, 1023, 1026}:
+    if promotion_pr not in {1007, 1023, 1026, 1051}:
         raise UnsafeRollout("Promotion PR is outside API-only authority")
     head_sha, base_sha, merge_sha = {
         1007: (HEAD, BASE, MERGE),
         1023: (OWNER_V3_HEAD, OWNER_V3_BASE, OWNER_V3_MERGE),
         1026: (FILTER_HEAD, FILTER_BASE, FILTER_MERGE),
+        1051: (PERFORMANCE_HEAD, PERFORMANCE_BASE, PERFORMANCE_MERGE),
     }[promotion_pr]
     pr = github_api(f"repos/{REPOSITORY}/pulls/{promotion_pr}")
     if (pr.get("state") != "closed" or pr.get("merged") is not True
@@ -119,7 +122,7 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
-    if operation == "recover" and manifest["promotion_pr"] not in {1023, 1026}:
+    if operation == "recover" and manifest["promotion_pr"] not in {1023, 1026, 1051}:
         raise UnsafeRollout("Explicit API recovery is outside reviewed releases")
     verify_source(manifest)
     receipt = ApprovalReceipt(
@@ -153,24 +156,24 @@ def check_writers(aws, manifest):
         tasks = aws("ecs", "describe-tasks", {
             "cluster": CLUSTER, "tasks": listed,
         }).get("tasks", [])
-        protected_host = manifest["old_host"] if manifest["promotion_pr"] in {1007, 1026} else manifest["new_host"]
+        host = protected_host(manifest, name)
         if (len(tasks) != 1
                 or tasks[0].get("taskDefinitionArn") != manifest[prefix + "_task_definition"]
-                or tasks[0].get("containerInstanceArn") != protected_host
+                or tasks[0].get("containerInstanceArn") != host
                 or len(tasks[0].get("containers", [])) != 1
                 or tasks[0]["containers"][0].get("imageDigest") != manifest[prefix + "_digest"]):
             raise UnsafeRollout(f"{name} image or host changed during API rollout")
     target = aws("elbv2", "describe-target-health", {
         "TargetGroupArn": ADMIN_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
-    protected_host = manifest["old_host"] if manifest["promotion_pr"] in {1007, 1026} else manifest["new_host"]
+    host = protected_host(manifest, ADMIN)
     old_host = aws("ecs", "describe-container-instances", {
-        "cluster": CLUSTER, "containerInstances": [protected_host],
+        "cluster": CLUSTER, "containerInstances": [host],
     }).get("containerInstances", [])
     if (len(target) != 1 or target[0].get("TargetHealth", {}).get("State") != "healthy"
             or target[0].get("Target", {}).get("Port") != 80
             or len(old_host) != 1
-            or old_host[0].get("containerInstanceArn") != protected_host
+            or old_host[0].get("containerInstanceArn") != host
             or target[0].get("Target", {}).get("Id") != old_host[0].get("ec2InstanceId")):
         raise UnsafeRollout("Admin ALB target health changed during API rollout")
 
