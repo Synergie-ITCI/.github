@@ -25,9 +25,17 @@ def responsive_fixture():
         "prior_admin_digest": admin.RESPONSIVE_PRIOR_ADMIN_DIGEST,
         "prior_admin_task_definition": manifest["prior_admin_task_definition"].replace(":38", ":39"),
     })
+    manifest["old_host"], manifest["new_host"] = manifest["new_host"], manifest["old_host"]
+    manifest["api_host"] = manifest["old_host"]
     snapshot["services"][admin.ADMIN]["taskDefinition"] = manifest["prior_admin_task_definition"]
+    snapshot["services"][admin.ADMIN]["deploymentConfiguration"] = {
+        "minimumHealthyPercent": 100, "maximumPercent": 200,
+        "deploymentCircuitBreaker": {"enable": True, "rollback": True},
+    }
     snapshot["tasks"][admin.ADMIN]["taskDefinitionArn"] = manifest["prior_admin_task_definition"]
+    snapshot["tasks"][admin.ADMIN]["containerInstanceArn"] = manifest["old_host"]
     snapshot["tasks"][admin.ADMIN]["containers"][0]["imageDigest"] = manifest["prior_admin_digest"]
+    snapshot["admin_target_host"] = manifest["old_host"]
     snapshot["candidate_tag"] = manifest["source_sha"]
     snapshot["candidate_digest"] = manifest["admin_digest"]
     prior["taskDefinitionArn"] = manifest["prior_admin_task_definition"]
@@ -44,6 +52,10 @@ class ResponsiveAdminRolloutBindingTests(unittest.TestCase):
                          admin.ADMIN_REPOSITORY + "@" + admin.RESPONSIVE_ADMIN_DIGEST)
         wrong = copy.deepcopy(snapshot)
         wrong["services"][admin.API]["taskDefinition"] = wrong["services"][admin.API]["taskDefinition"].replace(":46", ":47")
+        with self.assertRaises(admin.UnsafeRollout):
+            admin.preflight(wrong, manifest)
+        wrong = copy.deepcopy(snapshot)
+        wrong["tasks"][admin.WORKER]["containerInstanceArn"] = manifest["old_host"]
         with self.assertRaises(admin.UnsafeRollout):
             admin.preflight(wrong, manifest)
         with self.assertRaises(admin.UnsafeRollout):
