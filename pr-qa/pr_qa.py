@@ -31,6 +31,7 @@ from scholarships_gate_d_contract import GATE_D_SSM_SHELL_FIX_MANIFEST as SCHOLA
 from scholarships_gate_d_contract import GATE_D_CURRENT_ROLLBACK_MANIFEST as SCHOLARSHIPS_GATE_D_CURRENT_ROLLBACK_MANIFEST
 from scholarships_gate_d_contract import verify_gate_d_current_rollback as verify_scholarships_gate_d_current_rollback
 from scholarships_gate_d_contract import verify_gate_d_mbdri_upload as verify_scholarships_gate_d_mbdri_upload
+from scholarships_gate_d_contract import verify_gate_d_ssm_wait as verify_scholarships_gate_d_ssm_wait
 from scholarships_gate_d_contract import verify as verify_scholarships_gate_d_contract
 from scholarships_gate_d_contract import verify_first_cutover as verify_scholarships_first_cutover
 from scholarships_gate_d_contract import verify_first_cutover_followup as verify_scholarships_first_cutover_followup
@@ -4372,6 +4373,26 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
         return [warning("Deployment Risk", None, "Verified protected Scholarships PR #96 current rollback promotion: exact four certified files only; production activation remains separately gated.")]
     if resolve_repository_name(ctx) == "Synergie-ITCI/scholarships":
         pr_number = extract_pr_number(ctx.event)
+        if pr_number == 124:
+            head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
+            evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
+            comments = evidence.get('comments', []) if evidence and evidence.get('source') == 'github_api' else []
+            workflow_path = '.github/workflows/scholarships-gate-d-release.yml'
+            workflow = read_text(ctx.repo / workflow_path)
+            try:
+                failures = verify_scholarships_gate_d_ssm_wait(
+                    ctx.repo, ctx.changed_files, head, comments,
+                    bool(controlled_gate_d_workflow_details(workflow_path, workflow, ctx=ctx)),
+                )
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                failures = ['Gate D SSM wait certification evidence is unreadable or malformed']
+            if failures:
+                return [failed('Deployment Risk', None,
+                               'Scholarships Gate D SSM wait control is uncertified or changed.',
+                               failures[:30], score=20)]
+            return [warning('Deployment Risk', None,
+                            'Exact Scholarships Gate D SSM wait has owner-led technical certification; production activation remains separately gated.',
+                            [f'head={head}', 'technical-certification=owner-led', 'live-controls=NOT_VERIFIED'])]
         if pr_number == 122:
             head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
             evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
