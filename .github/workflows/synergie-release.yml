@@ -5,7 +5,7 @@ name: Synergie Release
 # are enabled one at a time; Saksham is the pilot. Inactive until an application
 # adds a caller (see examples/) and the one-approval amendment is approved.
 #
-# GitHub OIDC -> scoped IAM role -> fixed SSM document. No stored keys, no SSH.
+# GitHub OIDC -> scoped IAM role -> fixed SSM document. No stored credentials; the server is reached only through SSM.
 on:
   workflow_call:
     inputs:
