@@ -42,6 +42,60 @@ def wildcard_ruleset(*, organization: bool = False) -> dict:
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_rc527_interrupted_pre_push_recovery_is_exact_and_single_use(self) -> None:
+        name = "pr-qa-v1-rc527"
+        commit = "22a571223ee33f8c386bc808576a5e7ca6e63604"
+        tag_object = "4c049c6e4ea5057d1cbd7234888fd860af44fac2"
+        branch = f"refs/heads/pr-qa-release-source/{name}"
+        protection = ("2026-10-14T13:19:05.354+05:30", "wildcard_namespace")
+        expected = release.annotation(name, commit, 25061784, protection[0], 47302648478, protection[1])
+        pushes: list[tuple[str, ...]] = []
+        published = False
+
+        def command(*args, **_kwargs):
+            nonlocal published
+            values = {
+                ("git", "remote", "get-url", "origin"): release.ORIGIN + "\n",
+                ("git", "status", "--porcelain"): "",
+                ("git", "branch", "--show-current"): "main\n",
+                ("git", "rev-parse", "HEAD"): "c" * 40 + "\n",
+                ("git", "rev-parse", "refs/remotes/origin/main"): "c" * 40 + "\n",
+                ("git", "rev-parse", f"refs/tags/{name}"): tag_object + "\n",
+                ("git", "cat-file", "-t", f"refs/tags/{name}"): "tag\n",
+                ("git", "rev-parse", f"refs/tags/{name}^{{commit}}"): commit + "\n",
+                ("git", "cat-file", "-p", f"refs/tags/{name}"): "tag header\n\n" + expected,
+                ("git", "ls-remote", "origin", branch): f"{commit}\t{branch}\n",
+                ("python3", "pr-qa/release_pin.py", "--resolve-active"):
+                    "Resolved active release pr-qa-v1-rc526 at fc9e26f976ae7d57ec0918431a515a6fabf118bb\n",
+                ("python3", "noop"): "",
+            }
+            if args == ("gh", "api", f"repos/{release.REPOSITORY}/git/ref/tags/{name}"):
+                return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+            if args == ("git", "push", "origin", f"refs/tags/{name}:refs/tags/{name}"):
+                pushes.append(args)
+                published = True
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args not in values:
+                self.fail(f"unexpected command: {args}")
+            return subprocess.CompletedProcess(args, 0, values[args], "")
+
+        with patch.object(release, "command", side_effect=command), \
+             patch.object(release, "api", return_value={"login": "SaurabhVermaIN"}), \
+             patch.object(release, "verify_source_on_main"), \
+             patch.object(release, "verify_protection", return_value=protection), \
+             patch.object(release, "remote_tag_object", side_effect=lambda _: tag_object if published else None), \
+             patch.object(release, "completed_provenance", return_value={"id": 47302648478}), \
+             patch.object(release, "preflight_command", return_value=["python3", "noop"]), \
+             patch.object(release, "recover_published") as verified:
+            release.recover_unpublished_rc527(check_only=True)
+            self.assertEqual(pushes, [])
+            release.recover_unpublished_rc527(check_only=False)
+            self.assertEqual(len(pushes), 1)
+            verified.assert_called_once_with(name, commit, 25061784)
+            with self.assertRaisesRegex(ValueError, "already exists remotely"):
+                release.recover_unpublished_rc527(check_only=False)
+            self.assertEqual(len(pushes), 1)
+
     def test_rc404_failed_push_recovery_is_exact_and_single_use(self) -> None:
         name = "pr-qa-v1-rc404"
         commit = "48e74d0f6e9d82b7cd04e1063b42bbd84c70f118"
