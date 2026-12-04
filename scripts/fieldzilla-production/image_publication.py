@@ -31,7 +31,7 @@ def kinds_for(manifest):
     """Select a single image only for the exact reviewed API or Admin release."""
     if manifest.get("promotion_pr") == API_ONLY_PR:
         return ("api",)
-    if manifest.get("promotion_pr") in {ADMIN_ONLY_PR, 1039}:
+    if manifest.get("promotion_pr") in {ADMIN_ONLY_PR, 1039, 1042}:
         return ("admin-web",)
     return KINDS
 MEDIA = {
