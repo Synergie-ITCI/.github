@@ -20,7 +20,7 @@ from admin_only_rollout import (
     ADMIN, API, WORKER, CLUSTER, HEAD, MERGE, OWNER_V3_HEAD, OWNER_V3_MERGE,
     FILTER_HEAD, FILTER_MERGE, RESPONSIVE_HEAD, RESPONSIVE_MERGE,
     API_TARGET_GROUP, UnsafeRollout,
-    begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
+    begin, begin_rollback, collect_snapshot, preflight, validate_manifest, worker_host,
     verify_deployed, verify_rolled_back,
 )
 from application_runner import github_api
@@ -156,7 +156,7 @@ def check_writers(aws, manifest):
         if (len(tasks) != 1
                 or tasks[0].get("taskDefinitionArn") != manifest[prefix + "_task_definition"]
                 or tasks[0].get("containerInstanceArn") != (
-                    manifest["api_host"] if name == API else manifest["old_host"]
+                    manifest["api_host"] if name == API else worker_host(manifest)
                 )
                 or len(tasks[0].get("containers", [])) != 1
                 or tasks[0]["containers"][0].get("imageDigest") != manifest[prefix + "_digest"]):

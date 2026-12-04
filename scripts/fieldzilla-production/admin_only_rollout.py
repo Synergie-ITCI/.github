@@ -125,8 +125,8 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             manifest["prior_admin_task_definition"].endswith("/fieldzilla-production-admin-web:39")
             and manifest["api_task_definition"].endswith("/fieldzilla-production-api:46")
             and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
-            and manifest["api_host"] == manifest["new_host"],
-            "Responsive release requires Admin :39, API :46 on the second host, and Worker :6",
+            and manifest["api_host"] == manifest["old_host"],
+            "Responsive release requires Admin :39 with API :46, and Worker :6 on the other host",
         )
     for key, family in (
         ("prior_admin_task_definition", ADMIN),
@@ -280,6 +280,11 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     }
 
 
+def worker_host(manifest: dict[str, Any]) -> str:
+    """PR 1039 starts after the filter release moved Admin beside API."""
+    return manifest["new_host"] if manifest["promotion_pr"] == 1039 else manifest["old_host"]
+
+
 def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     """Reject drift before registration or any ECS service update."""
     validate_manifest(manifest)
@@ -294,9 +299,10 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     worker = _service(snapshot, WORKER)
     if manifest["promotion_pr"] in {1023, 1026, 1039}:
         config = admin.get("deploymentConfiguration", {})
-        _require(config.get("minimumHealthyPercent") == 0
-                 and config.get("maximumPercent") == 100
-                 and config.get("deploymentCircuitBreaker", {}).get("rollback") is False,
+        expected = (100, 200, True) if manifest["promotion_pr"] == 1039 else (0, 100, False)
+        _require((config.get("minimumHealthyPercent"),
+                  config.get("maximumPercent"),
+                  config.get("deploymentCircuitBreaker", {}).get("rollback")) == expected,
                  "Original Admin deployment settings differ from verified baseline")
     for service, key in ((admin, "prior_admin_task_definition"),
                          (api, "api_task_definition"),
@@ -310,7 +316,7 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
         prefix = "api" if name == API else "worker"
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["api_host"] if name == API else manifest["old_host"])
+              manifest["api_host"] if name == API else worker_host(manifest))
     _require(snapshot.get("admin_target_health") == "healthy"
              and snapshot.get("admin_target_host") == manifest["old_host"]
              and not snapshot.get("admin_draining_hosts")
@@ -406,7 +412,7 @@ def verify_unchanged(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None
                  f"{name} service definition changed")
         _task(snapshot, name, manifest[prefix + "_task_arn"],
               manifest[prefix + "_task_definition"], manifest[prefix + "_digest"],
-              manifest["api_host"] if name == API else manifest["old_host"])
+              manifest["api_host"] if name == API else worker_host(manifest))
     _require(snapshot.get("api_target_health") == "healthy"
              and snapshot.get("api_target_host") == manifest["api_host"],
              "API target health changed")
