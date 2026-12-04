@@ -1,0 +1,40 @@
+# Proposed Saksham .github/workflows/deploy.yml. Do not install until activation:
+# it replaces the current deploy workflow. Pin @<commit> to the approved central commit.
+name: Deploy Saksham
+
+on:
+  push:
+    branches: [staging, main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Approve for Production: paste <commit>:<artifact digest> from the staging summary'
+        required: true
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  deployments: write
+  pull-requests: write
+
+jobs:
+  release:
+    uses: Synergie-ITCI/.github/.github/workflows/saksham-release.yml@<commit>
+    with:
+      release: ${{ inputs.release }}
+      ssh_known_hosts: ${{ vars.SAKSHAM_SSH_KNOWN_HOSTS }}
+      runner_labels: ${{ vars.SAKSHAM_RUNNER_LABELS }}
+      staging_app_dir: ${{ vars.SAKSHAM_STAGING_APP_DIR }}
+      staging_log_dir: ${{ vars.SAKSHAM_STAGING_LOG_DIR }}
+      staging_url: ${{ vars.SAKSHAM_STAGING_URL }}
+      production_app_dir: ${{ vars.SAKSHAM_PRODUCTION_APP_DIR }}
+      production_log_dir: ${{ vars.SAKSHAM_PRODUCTION_LOG_DIR }}
+      production_url: ${{ vars.SAKSHAM_PRODUCTION_URL }}
+    secrets:
+      STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+      STAGING_HOST: ${{ secrets.STAGING_HOST }}
+      STAGING_USER: ${{ secrets.STAGING_USER }}
+      PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+      PROD_HOST: ${{ secrets.PROD_HOST }}
+      PROD_USER: ${{ secrets.PROD_USER }}

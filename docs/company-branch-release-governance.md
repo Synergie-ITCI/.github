@@ -63,6 +63,44 @@ Production deployment requires a separate explicit Saurabh approval.
 
 The deployment must use the exact approved SHA/artifact and preserve a verified rollback/recovery path.
 
+## Amendment: One Production Approval (four-stage release)
+
+Takes effect for an application only when the Executive Release Authority has approved this amendment and a merged, owner-approved change switches that application's release workflow to it. Until then Gate C and Gate D above remain separate and unchanged. Saksham is the first pilot.
+
+The stages are: develop with automatic CI (Gate A); staging and acceptance (Gate B, with Saurabh accepting the working application); Approve for Production; automatic production deployment.
+
+### The approval
+
+Saurabh is the sole Executive Release Authority. One explicit "Approve for Production" decision by Saurabh is both the Gate C and the Gate D authorization and records acceptance of staging. No separate Gate C or Gate D request is made.
+
+- For Saurabh's own pull requests it is Saurabh's run of the release workflow naming the exact commit and artifact. Authorship never disqualifies it, and no independent human approval is required.
+- For a developer's pull request it is Saurabh's approving review of the exact `staging → main` head, after which merging it starts the deployment. Saurabh may use the release workflow instead once the required checks pass.
+
+It is bound to one tested commit and artifact, is valid only if given after healthy staging, works once, and expires after 24 hours. A failed or rolled-back deployment consumes it.
+
+It authorizes the merge to `main`, the deployment of the same artifact that ran on staging, the database migrations described below, and restoration of the previous release if verification fails. It authorizes nothing else. Agents must never give it.
+
+### Database migrations
+
+A migration travels with the approval, with no separate migration authorization, only if all of these hold:
+
+- it was listed with the candidate before approval;
+- the same file content ran on staging;
+- it only adds things the previous code can ignore (new table, new index, or new optional column), so it can stay in place if code is rolled back;
+- a verified database backup is taken before it runs.
+
+Anything else, including any drop, delete, update, rename, type change, data load or statement the check cannot classify, is treated as destructive or irreversible and needs separate authorization under `audited-migration-authorization.md`. The automatic path refuses it.
+
+Rollback restores code only. It does not restore the database automatically.
+
+### Unchanged
+
+Required checks, recovery requirements, execution receipts where they apply, and every rule for applications that have not been switched.
+
+### Pilot exception
+
+For the Saksham pilot only, the workflow may reach its hosts over SSH with a pinned host identity, although Gate D prefers OIDC and SSM for SSM-managed hosts. Moving to OIDC and SSM is required before any wider rollout.
+
 ## Permanent Principles
 
 - The canonical promotion path is `feature → development → staging → main`; direct feature-to-staging, feature-to-main, and development-to-main promotions are rejected unless a separately documented governed exception applies.
