@@ -25,6 +25,12 @@ OWNER_V3_ADMIN_DIGEST = "sha256:485946f3e74971614d5552e01adefa689d28366e28150700
 OWNER_V3_PRIOR_ADMIN_DIGEST = "sha256:b608b8b00b8c77b652c7899f22ab5ee11a2647ea14b0267a3110f640e941dedc"
 OWNER_V3_API_DIGEST = "sha256:b445b7b4e2edde56ba72044b8b66653878f45938e68bce770467abc4fe1151a8"
 OWNER_V3_WORKER_DIGEST = "sha256:298f0d3f6ad254a53c1881b01722662c634c1091928da71518ddfe0ce1452153"
+FILTER_HEAD = "df3da189ef486f315b301c135ad5bdd122db3e34"
+FILTER_MERGE = "0eeb6ecac6294f82f32f6ff6494dc12586994fac"
+FILTER_ADMIN_DIGEST = "sha256:c17d62e5785a82b445b5ca2f40306dad40b9e2fa9936c9e783b4f4fd18ec97b4"
+FILTER_PRIOR_ADMIN_DIGEST = OWNER_V3_PRIOR_ADMIN_DIGEST
+FILTER_API_DIGEST = "sha256:1aeea248555f78a651c74a87fefc842fb5f2264145510789f8bc831c0cf63a56"
+FILTER_WORKER_DIGEST = OWNER_V3_WORKER_DIGEST
 ADMIN_REPOSITORY = (
     "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
     "synergie/fieldzilla/production/admin-web"
@@ -60,6 +66,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
     release = {
         1005: (HEAD, MERGE),
         1023: (OWNER_V3_HEAD, OWNER_V3_MERGE),
+        1026: (FILTER_HEAD, FILTER_MERGE),
     }.get(manifest["promotion_pr"])
     _require(release is not None, "Promotion PR differs")
     _require((manifest["head_sha"], manifest["source_sha"]) == release,
@@ -83,6 +90,21 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
             and manifest["api_host"] == manifest["old_host"],
             "Owner v3 requires Admin :38, Worker :6 and API on the original Admin host",
+        )
+    if manifest["promotion_pr"] == 1026:
+        _require(
+            manifest["admin_digest"] == FILTER_ADMIN_DIGEST
+            and manifest["prior_admin_digest"] == FILTER_PRIOR_ADMIN_DIGEST
+            and manifest["api_digest"] == FILTER_API_DIGEST
+            and manifest["worker_digest"] == FILTER_WORKER_DIGEST,
+            "Filter candidate, rollback, API, or Worker digest differs",
+        )
+        _require(
+            manifest["prior_admin_task_definition"].endswith("/fieldzilla-production-admin-web:38")
+            and manifest["api_task_definition"].endswith("/fieldzilla-production-api:46")
+            and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6")
+            and manifest["api_host"] == manifest["new_host"],
+            "Filter release requires Admin :38, API :46 on the second host, and Worker :6",
         )
     for key, family in (
         ("prior_admin_task_definition", ADMIN),
@@ -142,7 +164,7 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag in {MERGE, OWNER_V3_MERGE},
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE},
              "Candidate tag differs from reviewed merge")
     service_names = (ADMIN, API, WORKER)
     reply = aws("ecs", "describe-services", {
@@ -248,7 +270,7 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     admin = _service(snapshot, ADMIN)
     api = _service(snapshot, API)
     worker = _service(snapshot, WORKER)
-    if manifest["promotion_pr"] == 1023:
+    if manifest["promotion_pr"] in {1023, 1026}:
         config = admin.get("deploymentConfiguration", {})
         _require(config.get("minimumHealthyPercent") == 0
                  and config.get("maximumPercent") == 100
