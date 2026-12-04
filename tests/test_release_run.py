@@ -5,6 +5,7 @@ page are stand-ins. S3 URLs are file:// URLs that the real curl reads and writes
 """
 
 import contextlib
+import hashlib
 import io
 import os
 import re
@@ -80,8 +81,9 @@ class FakeAws:
 
     put_url = get_url
 
-    def size(self, name):
-        return self.path(name).stat().st_size
+    def digest(self, name):
+        data = self.path(name).read_bytes()
+        return hashlib.sha256(data).hexdigest(), len(data)
 
     def run(self, parameters):
         values = {}
@@ -319,6 +321,34 @@ class ReleaseTests(unittest.TestCase):
         self.api.run_id += 1
         self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
         self.assertEqual(self.live(), self.old)
+
+    def test_backup_whose_stored_bytes_differ_changes_nothing(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        aws = self.hosts["production"].aws
+        real = aws.run
+
+        def corrupt(parameters):
+            output = real(parameters)
+            if parameters["Action"] == "backup":
+                (stored,) = (aws.store / "db" / "production").glob("*.sql.gz")
+                data = bytearray(stored.read_bytes())
+                data[-1] ^= 1  # same size, different content
+                stored.write_bytes(bytes(data))
+            return output
+
+        aws.run = corrupt
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
+        self.assertEqual(self.live(), self.old)
+
+    def test_stored_object_digest_is_computed_from_the_downloaded_bytes(self):
+        class S3:
+            def get_object(self, Bucket, Key):
+                assert (Bucket, Key) == ("b", "p/db/x")
+                return {"Body": io.BytesIO(b"z" * 3_000_000)}
+
+        aws = release_aws.Aws.__new__(release_aws.Aws)
+        aws.s3, aws.bucket, aws.prefix = S3(), "b", "p"
+        self.assertEqual(aws.digest("db/x"), (hashlib.sha256(b"z" * 3_000_000).hexdigest(), 3_000_000))
 
     def test_php_that_exits_early_is_not_a_healthy_database(self):
         (self.state / "silent-php").write_text("")

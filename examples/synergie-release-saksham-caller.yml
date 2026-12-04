@@ -1,6 +1,6 @@
-# Proposed Saksham .github/workflows/deploy.yml. Do not install until activation:
-# it replaces the current deploy workflow. Pin @<commit> to the approved central
-# commit; the AWS role trust names the same commit.
+# Saksham release caller, installed as .github/workflows/deploy.yml only at
+# activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
+# central QA release that checks it. The AWS role trust names the same commit.
 name: Deploy Saksham
 
 on:

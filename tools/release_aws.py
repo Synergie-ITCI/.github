@@ -96,8 +96,14 @@ class Aws:
         return self.s3.generate_presigned_url(
             "put_object", Params={"Bucket": self.bucket, "Key": self._key(name)}, ExpiresIn=URL_SECONDS)
 
-    def size(self, name):
-        return self.s3.head_object(Bucket=self.bucket, Key=self._key(name))["ContentLength"]
+    def digest(self, name):
+        """Read the stored object back and return (sha256, size) of its actual bytes."""
+        body = self.s3.get_object(Bucket=self.bucket, Key=self._key(name))["Body"]
+        digest, size = hashlib.sha256(), 0
+        for block in iter(lambda: body.read(1 << 20), b""):
+            digest.update(block)
+            size += len(block)
+        return digest.hexdigest(), size
 
     def run(self, parameters):
         command = self.ssm.send_command(

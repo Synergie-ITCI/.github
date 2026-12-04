@@ -101,7 +101,7 @@ Required checks, recovery requirements, execution receipts where they apply, and
 
 GitHub Actions obtains temporary AWS credentials through OIDC, for a role bound to the repository, branch, environment and exact central workflow commit. It runs only a fixed SSM document on the intended server. No stored AWS keys and no SSH. Another approved mechanism may be used only where SSM is genuinely unavailable.
 
-The artifact is built once, when the commit is deployed to staging, and stored under its digest. Production installs those same bytes. The database backup is stored off the server before anything changes.
+The artifact is built once, when the commit is deployed to staging, and stored under its digest. Production installs those same bytes. The database backup is stored off the server, then read back and its SHA-256 compared with the dump, before anything changes.
 
 ## Permanent Principles
 

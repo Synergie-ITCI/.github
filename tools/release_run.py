@@ -93,11 +93,11 @@ class Host:
         return set(self.run("applied").split())
 
     def backup(self):
-        """Off-host database backup; true only once the stored object is complete."""
+        """Off-host database backup; true only if the stored bytes are the bytes dumped."""
         name = f"db/{self.environment}/{self.label}.sql.gz"
         digest, size = self.run("backup", Url=self.aws.put_url(name)).split()[-2:]
         self.backup_object, self.backup_digest = name, digest
-        return int(size) > 0 and self.aws.size(name) == int(size)
+        return int(size) > 0 and self.aws.digest(name) == (digest, int(size))
 
     def install(self, sha, digest):
         if self.artifact != (sha, digest):
