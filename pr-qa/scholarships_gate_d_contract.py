@@ -54,6 +54,7 @@ GATE_D_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy
 GATE_D_MBDRI_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr122-mbdri-upload.json"
 GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr124-ssm-wait.json"
 GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr125-isolated-upload.json"
+GATE_D_PR129_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr129-current-rollback.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
     127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
@@ -467,6 +468,58 @@ def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
             or workflow.find('for attempt in {1..240}; do') > workflow.find('test "$status" = Success')
             or 'AWS-RunShellScript' in workflow):
         errors.append('protected Gate D SSM wait or execution boundary changed')
+    return errors
+
+
+def verify_gate_d_pr129_current_rollback(repo: Path, changed: list[str], head: str,
+                                         comments: list[dict[str, Any]],
+                                         controlled_workflow: bool,
+                                         base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the reviewed current-live rollback binding on PR #129."""
+    manifest_path = GATE_D_PR129_CURRENT_ROLLBACK_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/GATE_D_OWNER_RECEIPT.md',
+        'deploy/gate-d-owner-receipt.py',
+        'deploy/mbdri-upload/README.md',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 129 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref
+            or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #129 current rollback certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #129 current rollback changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #129 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #129 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    source = '4c0dad80fae55878455f835c1995bbfbb536a93e'
+    artifact = '5375f5c0b6d8a5755bff11603af8b75b0fae369dd5d94a3b0d4ad357b21df28b'
+    if (not controlled_workflow
+            or f'test "$EXPECTED_CURRENT" = {source}' not in workflow
+            or 'Scholarships-GateD-Production-Command-v1 --document-version 3' not in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow):
+        errors.append('PR #129 protected Gate D execution boundary changed')
+    if (f"ROLLBACK_SOURCE = '{source}'" not in receipt
+            or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt):
+        errors.append('PR #129 current rollback source or artifact changed')
     return errors
 
 
