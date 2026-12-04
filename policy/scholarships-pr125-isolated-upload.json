@@ -9,9 +9,10 @@
     "deploy/scholarships-gate-d-runtime-certifier-v3.json": "964076fcd3f8ecd7947bd1c0fb8075869a818f2ad575955d5ce3c661130bc3b9",
     "deploy/ssm-runtime-certifier-v3.sh": "05f14912cee79f887ac5986f838dd2fde389ac19170a3c4320710a318b53c9e9",
     "tests/test_current_recovery_contract.py": "174d3370909ece2ae69cb70efaf6fcdc4eb3e8b2f7a98f75a5fb51d5fbcfd889",
+    "tests/test_gate_d_contract.py": "c47843b009667810a7a62f220b2a177225fd7c330e6aa9c166ed2d991f643d68",
     "tests/test_mbdri_upload_runtime_contract.py": "cca95b0b18c620b510922047578fb47b0bd5c6a10bff3492ee4ff781934760ff"
   },
-  "head_sha": "96537692deea5dfbfb3793552ad8bfd02d6fcb00",
+  "head_sha": "1968f71e5d31518bc3f05db9ef0a6daa32bb0ffa",
   "pr_number": 125,
   "removed_paths": [],
   "repository": "Synergie-ITCI/scholarships",

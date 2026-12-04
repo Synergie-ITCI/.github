@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pr-qa'))
 import scholarships_gate_d_contract as contract
 
 
-HEAD = '96537692deea5dfbfb3793552ad8bfd02d6fcb00'
+HEAD = '1968f71e5d31518bc3f05db9ef0a6daa32bb0ffa'
 
 
 class IsolatedUploadCertificationTests(unittest.TestCase):
