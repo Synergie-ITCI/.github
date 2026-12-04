@@ -73,6 +73,26 @@ class IsolatedUploadCertificationTests(unittest.TestCase):
         pool.write_text(pool.read_text().replace('220M', '500M'))
         self.assertIn('certified file changed', ' '.join(self.verify()))
 
+    def test_exact_staging_and_main_promotions(self):
+        for pr, base, branch in ((126, 'staging', 'release/mbdri-upload-runtime-staging'),
+                                 (127, 'main', 'release/mbdri-upload-runtime-main')):
+            with self.subTest(pr=pr):
+                manifest = json.loads(self.manifest.read_text())
+                manifest.update(pr_number=pr, base_ref=base, head_ref=branch)
+                self.manifest.write_text(json.dumps(manifest))
+                with (patch.dict(contract.GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS,
+                                 {pr: self.manifest}),
+                      patch.object(contract, '_owner_certified', return_value=True)):
+                    def verify(base_ref=base, head_ref=branch, head=HEAD):
+                        return contract.verify_gate_d_isolated_upload(
+                            self.root, list(self.files), head, [], True,
+                            pr_number=pr, base_ref=base_ref, head_ref=head_ref)
+
+                    self.assertEqual(verify(), [])
+                    self.assertIn('identity changed', ' '.join(verify(base_ref='other')))
+                    self.assertIn('identity changed', ' '.join(verify(head_ref='other')))
+                    self.assertIn('identity changed', ' '.join(verify(head='a' * 40)))
+
 
 if __name__ == '__main__':
     unittest.main()

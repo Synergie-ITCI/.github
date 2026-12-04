@@ -1,0 +1,22 @@
+{
+  "base_ref": "staging",
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "d5f024423d01b8d9e008e93a3e02d403db157054c06974cac6703ebb4420a0cc",
+    "deploy/compile-ssm-runtime-certifier-v3.py": "287ab773d41ace7b49198152200fdd7b66dda0af4850b67a3ac981d81d8a79be",
+    "deploy/mbdri-upload-runtime/README.md": "7d6046d877d64c7651f76c250f0d8e7000c6167da71ea8af8dcfdde9363e513d",
+    "deploy/mbdri-upload-runtime/php-fpm.conf": "9f4840e714eed10022929cd96bef7e4f13e79dad9f2ec8f5d830fb1e4a02d1d8",
+    "deploy/mbdri-upload-runtime/pool.conf": "1f6f5d59bccca925bc35323b1b8eb8717bd2cd5c6fc743d97dbe49285dfb600a",
+    "deploy/mbdri-upload-runtime/scholarships-php8.3-fpm.service": "3f05aa8e4966b67077c1021d0c1e112ce0f1f746716067221c344a4ec792f3e5",
+    "deploy/scholarships-gate-d-runtime-certifier-v3.json": "964076fcd3f8ecd7947bd1c0fb8075869a818f2ad575955d5ce3c661130bc3b9",
+    "deploy/ssm-runtime-certifier-v3.sh": "05f14912cee79f887ac5986f838dd2fde389ac19170a3c4320710a318b53c9e9",
+    "tests/test_current_recovery_contract.py": "174d3370909ece2ae69cb70efaf6fcdc4eb3e8b2f7a98f75a5fb51d5fbcfd889",
+    "tests/test_gate_d_contract.py": "9a54b531cd6760298a2ef537322e90f11cf42044ec7240b3b8e29fdc6664e02c",
+    "tests/test_mbdri_upload_runtime_contract.py": "cca95b0b18c620b510922047578fb47b0bd5c6a10bff3492ee4ff781934760ff"
+  },
+  "head_ref": "release/mbdri-upload-runtime-staging",
+  "head_sha": "fe91f74243c8ceb1fe0294e4a4ba146915aac70a",
+  "pr_number": 126,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}

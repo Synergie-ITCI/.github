@@ -54,6 +54,10 @@ GATE_D_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy
 GATE_D_MBDRI_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr122-mbdri-upload.json"
 GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr124-ssm-wait.json"
 GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr125-isolated-upload.json"
+GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
+    126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
+    127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
+}
 HOST = "mi-04a256fa549e372a8"
 ACCOUNT = "918870682888"
 RELEASE_DOCUMENT = "Scholarships-GateD-Production-Command-v1"
@@ -468,9 +472,15 @@ def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
 
 def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
                                   comments: list[dict[str, Any]],
-                                  controlled_workflow: bool) -> list[str]:
-    """Certify only PR #125's isolated FPM and read-only runtime verifier."""
-    manifest = _read_json(GATE_D_ISOLATED_UPLOAD_MANIFEST)
+                                  controlled_workflow: bool, *,
+                                  pr_number: int = 125, base_ref: str = '',
+                                  head_ref: str = '') -> list[str]:
+    """Certify exact isolated runtime source or its two reviewed promotions."""
+    manifest_path = (GATE_D_ISOLATED_UPLOAD_MANIFEST if pr_number == 125
+                     else GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS.get(pr_number))
+    if manifest_path is None:
+        return ['isolated upload PR is not certified']
+    manifest = _read_json(manifest_path)
     expected = {
         '.github/workflows/scholarships-gate-d-release.yml',
         'deploy/compile-ssm-runtime-certifier-v3.py',
@@ -487,9 +497,11 @@ def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
     files = manifest.get('files')
     errors: list[str] = []
     if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
-            or manifest.get('pr_number') != 125 or manifest.get('head_sha') != head
+            or manifest.get('pr_number') != pr_number or manifest.get('head_sha') != head
             or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
-            or manifest.get('removed_paths') != []):
+            or manifest.get('removed_paths') != []
+            or (pr_number != 125 and (manifest.get('base_ref') != base_ref
+                                      or manifest.get('head_ref') != head_ref))):
         errors.append('isolated upload certification identity changed')
     if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
         errors.append('isolated upload changed-file scope changed')
@@ -503,7 +515,7 @@ def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
     if errors:
         return errors
     if not _owner_certified(comments, 'SaurabhVermaIN', head,
-                            hashlib.sha256(GATE_D_ISOLATED_UPLOAD_MANIFEST.read_bytes()).hexdigest()):
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
         errors.append('owner-led isolated upload technical certification is absent')
     workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
     certifier = (repo / 'deploy/ssm-runtime-certifier-v3.sh').read_text()
