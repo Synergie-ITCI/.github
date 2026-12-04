@@ -52,6 +52,7 @@ GATE_D_OWNER_RECEIPT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/sc
 GATE_D_SSM_SHELL_FIX_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr90-ssm-shell-fix.json"
 GATE_D_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr96-current-rollback.json"
 GATE_D_MBDRI_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr122-mbdri-upload.json"
+GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr124-ssm-wait.json"
 HOST = "mi-04a256fa549e372a8"
 ACCOUNT = "918870682888"
 RELEASE_DOCUMENT = "Scholarships-GateD-Production-Command-v1"
@@ -412,6 +413,55 @@ def verify_gate_d_mbdri_upload(repo: Path, changed: list[str], head: str,
             or "ROOT / 'scholarships-gate-d-production-command-v3.json'" not in receipt
             or 'receipt.consume()' not in receipt):
         errors.append('one-use MBDRI owner receipt or rollback binding changed')
+    return errors
+
+
+def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
+                           comments: list[dict[str, Any]],
+                           controlled_workflow: bool) -> list[str]:
+    """Certify only PR #124's bounded wait for the same fixed SSM command."""
+    manifest = _read_json(GATE_D_SSM_WAIT_MANIFEST)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'tests/test_gate_d_contract.py',
+    }
+    files = manifest.get('files')
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 124 or manifest.get('head_sha') != head
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('Gate D SSM wait certification identity changed')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('Gate D SSM wait changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'Gate D SSM wait certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(GATE_D_SSM_WAIT_MANIFEST.read_bytes()).hexdigest()):
+        errors.append('owner-led Gate D SSM wait technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    required = (
+        'Scholarships-GateD-Production-Command-v1 --document-version 3',
+        'aws ssm wait command-executed --command-id "$command_id"',
+        'for attempt in {1..240}; do',
+        'aws ssm get-command-invocation --command-id "$command_id"',
+        'Pending|InProgress|Delayed) sleep 10',
+        '*) echo "SSM command ended with status $status" >&2; exit 1',
+        'test "$status" = Success',
+        'grep -Fx "SCHOLARSHIPS_RELEASE_ACTIVE=$SOURCE_SHA"',
+    )
+    if (not controlled_workflow or any(token not in workflow for token in required)
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or workflow.find('for attempt in {1..240}; do') > workflow.find('test "$status" = Success')
+            or 'AWS-RunShellScript' in workflow):
+        errors.append('protected Gate D SSM wait or execution boundary changed')
     return errors
 
 

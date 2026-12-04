@@ -1,0 +1,11 @@
+{
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "e40e3893645abf302750adbe5cccd2e17eef6588d8a53315c43376caee529be8",
+    "tests/test_gate_d_contract.py": "275b7967cb30b1a8222ab31f5d62234be052109626b9b88b40489a78331045a2"
+  },
+  "head_sha": "993a9d2c7f2d13b36b59001211d10a27f85e4ef9",
+  "pr_number": 124,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}
