@@ -39,6 +39,12 @@ PERFORMANCE_API_DIGEST = "sha256:ea80403f45fa88190e6010f903c763ccea550ee99c30a2c
 PERFORMANCE_PRIOR_API_DIGEST = FILTER_API_DIGEST
 PERFORMANCE_ADMIN_DIGEST = "sha256:c17d62e5785a82b445b5ca2f40306dad40b9e2fa9936c9e783b4f4fd18ec97b4"
 PERFORMANCE_WORKER_DIGEST = FILTER_WORKER_DIGEST
+DASHBOARD_HEAD = "28a2f7ee53fb5cb9cd61581509ecbcb1a009331f"
+DASHBOARD_MERGE = "7e9312cf32d395d48be4b1def39535d3b2e9a1a3"
+DASHBOARD_API_DIGEST = "sha256:9ec882cf6366dee1e4800b6baec9a1285725b5c58b114d5c53c28a25d33db310"
+DASHBOARD_PRIOR_API_DIGEST = PERFORMANCE_API_DIGEST
+DASHBOARD_ADMIN_DIGEST = "sha256:376af7f34aa027a419ed20dd21efea9225fdcb031bfe009ab73527bf5c0dd89d"
+DASHBOARD_WORKER_DIGEST = PERFORMANCE_WORKER_DIGEST
 API_REPOSITORY = (
     "918870682888.dkr.ecr.ap-south-1.amazonaws.com/"
     "synergie/fieldzilla/production/api"
@@ -78,6 +84,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         1023: (OWNER_V3_HEAD, OWNER_V3_MERGE, OWNER_V3_CANDIDATE_DIGEST, OWNER_V3_PRIOR_DIGEST),
         1026: (FILTER_HEAD, FILTER_MERGE, FILTER_API_DIGEST, FILTER_PRIOR_API_DIGEST),
         1051: (PERFORMANCE_HEAD, PERFORMANCE_MERGE, PERFORMANCE_API_DIGEST, PERFORMANCE_PRIOR_API_DIGEST),
+        1059: (DASHBOARD_HEAD, DASHBOARD_MERGE, DASHBOARD_API_DIGEST, DASHBOARD_PRIOR_API_DIGEST),
     }
     _require(release in releases, "Promotion PR differs")
     head, merge, candidate, prior = releases[release]
@@ -93,9 +100,10 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
              and manifest["prior_api_digest"] == prior,
              "API replacement or rollback digest differs from approved values")
     _require(manifest["prior_api_task_definition"].endswith(
-                 {1007: "/fieldzilla-production-api:43", 1023: "/fieldzilla-production-api:44", 1026: "/fieldzilla-production-api:45", 1051: "/fieldzilla-production-api:46"}[release])
+                 {1007: "/fieldzilla-production-api:43", 1023: "/fieldzilla-production-api:44", 1026: "/fieldzilla-production-api:45", 1051: "/fieldzilla-production-api:46", 1059: "/fieldzilla-production-api:47"}[release])
              and manifest["admin_task_definition"].endswith(
-                 "/fieldzilla-production-admin-web:39" if release == 1051
+                 "/fieldzilla-production-admin-web:41" if release == 1059
+                 else "/fieldzilla-production-admin-web:39" if release == 1051
                  else "/fieldzilla-production-admin-web:38")
              and manifest["worker_task_definition"].endswith("/fieldzilla-production-worker:6"),
              "Existing API or Worker task definition differs from approved baseline")
@@ -111,6 +119,10 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         _require(manifest["admin_digest"] == PERFORMANCE_ADMIN_DIGEST
                  and manifest["worker_digest"] == PERFORMANCE_WORKER_DIGEST,
                  "Performance release Admin or Worker baseline digest differs")
+    if release == 1059:
+        _require(manifest["admin_digest"] == DASHBOARD_ADMIN_DIGEST
+                 and manifest["worker_digest"] == DASHBOARD_WORKER_DIGEST,
+                 "Dashboard release Admin or Worker baseline digest differs")
     for key, family in (
         ("prior_api_task_definition", API),
         ("admin_task_definition", ADMIN),
@@ -167,7 +179,7 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE},
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE, DASHBOARD_MERGE},
              "Candidate tag differs from reviewed merge")
     asg_reply = aws("autoscaling", "describe-auto-scaling-groups", {
         "AutoScalingGroupNames": [ASG],
@@ -274,7 +286,7 @@ def protected_host(manifest: dict[str, Any], name: str) -> str:
     """Preserve each unchanged service's reviewed host during API overlap."""
     if manifest["promotion_pr"] == 1051:
         return manifest["old_host"] if name == ADMIN else manifest["new_host"]
-    return (manifest["old_host"] if manifest["promotion_pr"] in {1007, 1026}
+    return (manifest["old_host"] if manifest["promotion_pr"] in {1007, 1026, 1059}
             else manifest["new_host"])
 
 
@@ -294,7 +306,7 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
               configuration.get("deploymentCircuitBreaker", {}).get("rollback"))
              == expected_configuration,
              "Existing API deployment settings differ from approved baseline")
-    if manifest["promotion_pr"] in {1023, 1026, 1051}:
+    if manifest["promotion_pr"] in {1023, 1026, 1051, 1059}:
         _require(configuration.get("deploymentCircuitBreaker", {}).get("enable") is True,
                  "API automatic rollback is not enabled")
     for service, key in ((api, "prior_api_task_definition"),
@@ -427,7 +439,7 @@ def verify_deployed(snapshot: dict[str, Any], manifest: dict[str, Any],
 def rollback_request(manifest: dict[str, Any]) -> dict[str, Any]:
     """Restore the exact reviewed prior API task with overlap preserved."""
     validate_manifest(manifest)
-    _require(manifest["promotion_pr"] in {1023, 1026, 1051},
+    _require(manifest["promotion_pr"] in {1023, 1026, 1051, 1059},
              "Explicit API recovery is outside reviewed releases")
     return api_update_request(manifest["prior_api_task_definition"])
 

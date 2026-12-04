@@ -423,6 +423,30 @@ RELEASES = {
             },
         },
     },
+    1059: {
+        "head": "28a2f7ee53fb5cb9cd61581509ecbcb1a009331f",
+        "base": "df352f70353d44d495b29437683775390b9fcfab",
+        "merge": "7e9312cf32d395d48be4b1def39535d3b2e9a1a3",
+        "tree": "8104815da59b0b2834f411a7077454a1efdd6138",
+        "qa_release": "pr-qa-v1-rc497",
+        "qa_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+        "artifact_name": "fieldzilla-pr1059-candidate-images-7e9312cf32d395d48be4b1def39535d3b2e9a1a3",
+        "builder_tag": "pr-qa-v1-rc535",
+        "builder_sha": "f2f7a59b09b82644bae61d34b5cc38a63c5d5e6d",
+        "builder_caller": "5bf760ac0180ccfca44d136065d6b5aa39b52991",
+        "kinds": ("api",),
+        "candidate": {
+            "artifact_id": 15848440795,
+            "run_id": 47346714867,
+            "archive_sha256": "728edb4ed4ba4dac0da109fcb83a1ca40e3984373cb953b04e2044dbba3143ab",
+            "images": {
+                "api": {
+                    "image_digest": "sha256:9ec882cf6366dee1e4800b6baec9a1285725b5c58b114d5c53c28a25d33db310",
+                    "archive_sha256": "48fbfb839f69a8705ed06bd848e694d9123af91039aff36cb450d2e2496f8014",
+                },
+            },
+        },
+    },
 }
 
 
