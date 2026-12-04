@@ -1,0 +1,15 @@
+{
+  "base_ref": "staging",
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "be4a6ffa656da272bb8861153d388d64dfc9d46467a850085d27eda792ce233c",
+    "deploy/GATE_D_OWNER_RECEIPT.md": "394591a86c8d978a371b7b7b88ebffa7df034b6236f73d9eed90b3a479c01d8e",
+    "deploy/gate-d-owner-receipt.py": "c62feec04fc063a070f55eaf9cf1d447ce3747a24f3a0993d5e049f3dee896e6",
+    "deploy/mbdri-upload/README.md": "bebed171799ab00f03d0212bdd581dbca805fa87755fbc1565a814d599147757"
+  },
+  "head_ref": "codex/pr118-staging-main-reconcile",
+  "head_sha": "47fa03fd71fc479322aa5bbf1ba16af1b6f3f8ef",
+  "pr_number": 129,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}
