@@ -82,7 +82,7 @@ class ReleasePinTests(unittest.TestCase):
 
     def test_scholarships_uses_only_published_rc533(self):
         selected = self.manifest["consumer_release_selection"]["repositories"]["Synergie-ITCI/scholarships"]
-        self.assertEqual(selected, {"release": "pr-qa-v1-rc533", "commit": "631ad5e93b78efb5e7b0c37740a0b12328bcc5f2"})
+        self.assertEqual(selected, {"release": "pr-qa-v1-rc537", "commit": "3323b830f8153ae19e7cac67190de0100a6e5ebb"})
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(self.manifest, "Synergie-ITCI/scholarships")
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
