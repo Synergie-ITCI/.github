@@ -22,7 +22,14 @@ log_state() { for f in "$LOG_DIR"/*error*.log; do [ -f "$f" ] && printf '%s %s\n
 case "$cmd" in
   live) git rev-parse HEAD ;;
   preflight)
-    [ -z "$(find .git ! -writable -print -quit)" ] || { echo ".git is not writable by this user" >&2; exit 1; }
+    # Git replaces files by rename and keeps objects read-only, so what must be
+    # writable is every directory, plus the reflogs it appends to.
+    dirs="$(find .git -type d)" && logs="$(find .git -type f -path '.git/logs/*')" \
+      || { echo ".git could not be inspected" >&2; exit 1; }
+    while IFS= read -r path; do
+      [ -z "$path" ] || [ -w "$path" ] || { echo "not writable by this user: $path" >&2; exit 1; }
+    done <<< "$dirs
+$logs"
     [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "tracked files were modified on the host" >&2; exit 1; }
     ;;
   fetch)

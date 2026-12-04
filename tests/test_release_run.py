@@ -273,6 +273,26 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertRegex(done.stderr, "database unreachable|mysqli")
 
+    def test_preflight_needs_writable_git_directories_not_writable_objects(self):
+        app = Path(self.hosts["production"].settings["APP_DIR"])
+        sh(app, "fsck")
+        obj = next(p for p in (app / ".git" / "objects").rglob("*") if p.is_file())
+        obj.chmod(0o444)
+        self.quiet(self.hosts["production"].preflight)
+        locked = app / ".git" / "refs"
+        locked.chmod(0o555)
+        self.addCleanup(locked.chmod, 0o755)
+        if os.access(locked, os.W_OK):
+            self.skipTest("running with privileges that ignore permissions")
+        with self.assertRaises(RuntimeError):
+            self.quiet(self.hosts["production"].preflight)
+
+    def test_preflight_refuses_modified_tracked_files(self):
+        app = Path(self.hosts["production"].settings["APP_DIR"])
+        (app / "index.php").write_text("edited on the host")
+        with self.assertRaises(RuntimeError):
+            self.quiet(self.hosts["production"].preflight)
+
     def test_developer_promotion_needs_the_owner_review_after_staging(self):
         sha, _ = self.stage({"index.php": "v2"})
         self.api.call("pulls/9/merge", {"sha": sha, "merge_method": "merge"}, "PUT")
