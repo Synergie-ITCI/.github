@@ -53,6 +53,7 @@ GATE_D_SSM_SHELL_FIX_MANIFEST = Path(__file__).resolve().parents[1] / "policy/sc
 GATE_D_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr96-current-rollback.json"
 GATE_D_MBDRI_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr122-mbdri-upload.json"
 GATE_D_SSM_WAIT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr124-ssm-wait.json"
+GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr125-isolated-upload.json"
 HOST = "mi-04a256fa549e372a8"
 ACCOUNT = "918870682888"
 RELEASE_DOCUMENT = "Scholarships-GateD-Production-Command-v1"
@@ -462,6 +463,70 @@ def verify_gate_d_ssm_wait(repo: Path, changed: list[str], head: str,
             or workflow.find('for attempt in {1..240}; do') > workflow.find('test "$status" = Success')
             or 'AWS-RunShellScript' in workflow):
         errors.append('protected Gate D SSM wait or execution boundary changed')
+    return errors
+
+
+def verify_gate_d_isolated_upload(repo: Path, changed: list[str], head: str,
+                                  comments: list[dict[str, Any]],
+                                  controlled_workflow: bool) -> list[str]:
+    """Certify only PR #125's isolated FPM and read-only runtime verifier."""
+    manifest = _read_json(GATE_D_ISOLATED_UPLOAD_MANIFEST)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/compile-ssm-runtime-certifier-v3.py',
+        'deploy/mbdri-upload-runtime/README.md',
+        'deploy/mbdri-upload-runtime/php-fpm.conf',
+        'deploy/mbdri-upload-runtime/pool.conf',
+        'deploy/mbdri-upload-runtime/scholarships-php8.3-fpm.service',
+        'deploy/scholarships-gate-d-runtime-certifier-v3.json',
+        'deploy/ssm-runtime-certifier-v3.sh',
+        'tests/test_current_recovery_contract.py',
+        'tests/test_mbdri_upload_runtime_contract.py',
+    }
+    files = manifest.get('files')
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 125 or manifest.get('head_sha') != head
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('isolated upload certification identity changed')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('isolated upload changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'isolated upload certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(GATE_D_ISOLATED_UPLOAD_MANIFEST.read_bytes()).hexdigest()):
+        errors.append('owner-led isolated upload technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    certifier = (repo / 'deploy/ssm-runtime-certifier-v3.sh').read_text()
+    pool = (repo / 'deploy/mbdri-upload-runtime/pool.conf').read_text()
+    service = (repo / 'deploy/mbdri-upload-runtime/scholarships-php8.3-fpm.service').read_text()
+    required = (
+        'Document.DefaultVersion --output text)" = 3',
+        'Document.LatestVersion --output text)" = 3',
+        'scholarships-gate-d-runtime-certifier-v3.json',
+        'gate-d-owner-receipt.py consume',
+        'Scholarships-GateD-Production-Command-v1 --document-version 3',
+    )
+    if (not controlled_workflow or any(token not in workflow for token in required)
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow
+            or "socket = '/run/php/scholarships-php8.3-fpm.sock'" not in certifier
+            or 'jkcementypsscholarship.synergieinsights.in.conf' not in certifier
+            or 'systemctl is-active --quiet scholarships-php8.3-fpm' not in certifier
+            or 'listen = /run/php/scholarships-php8.3-fpm.sock' not in pool
+            or 'php_admin_value[upload_max_filesize] = 10M' not in pool
+            or 'php_admin_value[post_max_size] = 220M' not in pool
+            or 'pm.max_children = 4' not in pool
+            or '--fpm-config /etc/scholarships-php-fpm/php-fpm.conf' not in service):
+        errors.append('isolated upload runtime or protected Gate D boundary changed')
     return errors
 
 
