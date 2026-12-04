@@ -19,7 +19,7 @@ from pathlib import Path
 from api_only_rollout import (
     API, ADMIN, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, ADMIN_TARGET_GROUP,
     OWNER_V3_HEAD, OWNER_V3_MERGE, FILTER_HEAD, FILTER_MERGE,
-    PERFORMANCE_HEAD, PERFORMANCE_MERGE, protected_host,
+    PERFORMANCE_HEAD, PERFORMANCE_MERGE, DASHBOARD_HEAD, DASHBOARD_MERGE, protected_host,
     UnsafeRollout,
     begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
     verify_deployed, verify_rolled_back,
@@ -34,6 +34,7 @@ BASE = "7a789447796d3c1e026d7535a0f7742f2f8e4f55"
 OWNER_V3_BASE = "68c54e032df1d04030a677291756ca3c6cfbe4e0"
 FILTER_BASE = "735a5f4165fd3baca8e7aa7cbe407175cecc0351"
 PERFORMANCE_BASE = "ce7bc228d36127cdf3f9a1e53d39e598a6652d42"
+DASHBOARD_BASE = "df352f70353d44d495b29437683775390b9fcfab"
 REGION = "ap-south-1"
 
 
@@ -67,13 +68,14 @@ class ApiAws:
 
 def verify_source(manifest=None):
     promotion_pr = 1007 if manifest is None else manifest["promotion_pr"]
-    if promotion_pr not in {1007, 1023, 1026, 1051}:
+    if promotion_pr not in {1007, 1023, 1026, 1051, 1059}:
         raise UnsafeRollout("Promotion PR is outside API-only authority")
     head_sha, base_sha, merge_sha = {
         1007: (HEAD, BASE, MERGE),
         1023: (OWNER_V3_HEAD, OWNER_V3_BASE, OWNER_V3_MERGE),
         1026: (FILTER_HEAD, FILTER_BASE, FILTER_MERGE),
         1051: (PERFORMANCE_HEAD, PERFORMANCE_BASE, PERFORMANCE_MERGE),
+        1059: (DASHBOARD_HEAD, DASHBOARD_BASE, DASHBOARD_MERGE),
     }[promotion_pr]
     pr = github_api(f"repos/{REPOSITORY}/pulls/{promotion_pr}")
     if (pr.get("state") != "closed" or pr.get("merged") is not True
@@ -122,7 +124,7 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
-    if operation == "recover" and manifest["promotion_pr"] not in {1023, 1026, 1051}:
+    if operation == "recover" and manifest["promotion_pr"] not in {1023, 1026, 1051, 1059}:
         raise UnsafeRollout("Explicit API recovery is outside reviewed releases")
     verify_source(manifest)
     receipt = ApprovalReceipt(
