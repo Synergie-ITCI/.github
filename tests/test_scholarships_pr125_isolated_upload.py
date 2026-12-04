@@ -74,21 +74,43 @@ class IsolatedUploadCertificationTests(unittest.TestCase):
         self.assertIn('certified file changed', ' '.join(self.verify()))
 
     def test_exact_staging_and_main_promotions(self):
+        staging_additions = {
+            'application/controllers/home.php',
+            'application/models/applicantmodel.php',
+            'application/views/home/ApplicationNewReg.php',
+            'database/migrations/2026_12_01_applicant_unique_aadhaar_per_year.sql',
+            'deploy/gate-d-owner-receipt.py',
+            'tests/application_duplicate_submission.php',
+            'tests/test_gate_d_owner_receipt.py',
+        }
         for pr, base, branch in ((126, 'staging', 'release/mbdri-upload-runtime-staging'),
                                  (127, 'main', 'release/mbdri-upload-runtime-main')):
             with self.subTest(pr=pr):
+                files = dict(self.files)
+                if pr == 126:
+                    for rel in staging_additions:
+                        path = self.root / rel
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text('reviewed\n')
+                        files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
                 manifest = json.loads(self.manifest.read_text())
-                manifest.update(pr_number=pr, base_ref=base, head_ref=branch)
+                manifest.update(pr_number=pr, base_ref=base, head_ref=branch,
+                                files=files)
                 self.manifest.write_text(json.dumps(manifest))
                 with (patch.dict(contract.GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS,
                                  {pr: self.manifest}),
                       patch.object(contract, '_owner_certified', return_value=True)):
                     def verify(base_ref=base, head_ref=branch, head=HEAD):
                         return contract.verify_gate_d_isolated_upload(
-                            self.root, list(self.files), head, [], True,
+                            self.root, list(files), head, [], True,
                             pr_number=pr, base_ref=base_ref, head_ref=head_ref)
 
                     self.assertEqual(verify(), [])
+                    if pr == 126:
+                        self.assertIn('scope changed', ' '.join(
+                            contract.verify_gate_d_isolated_upload(
+                                self.root, list(self.files), HEAD, [], True,
+                                pr_number=pr, base_ref=base, head_ref=branch)))
                     self.assertIn('identity changed', ' '.join(verify(base_ref='other')))
                     self.assertIn('identity changed', ' '.join(verify(head_ref='other')))
                     self.assertIn('identity changed', ' '.join(verify(head='a' * 40)))
