@@ -18,6 +18,7 @@ from pathlib import Path
 
 from admin_only_rollout import (
     ADMIN, API, WORKER, CLUSTER, HEAD, MERGE, OWNER_V3_HEAD, OWNER_V3_MERGE,
+    FILTER_HEAD, FILTER_MERGE,
     API_TARGET_GROUP, UnsafeRollout,
     begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
     verify_deployed, verify_rolled_back,
@@ -30,6 +31,7 @@ from execution_gate import REPOSITORY
 
 BASE = "0e2c70e4db13d4060a801d3db8bfd37fa8dd6cee"
 OWNER_V3_BASE = "68c54e032df1d04030a677291756ca3c6cfbe4e0"
+FILTER_BASE = "735a5f4165fd3baca8e7aa7cbe407175cecc0351"
 REGION = "ap-south-1"
 
 
@@ -65,6 +67,7 @@ def verify_source(manifest):
     release = {
         1005: (HEAD, BASE, MERGE),
         1023: (OWNER_V3_HEAD, OWNER_V3_BASE, OWNER_V3_MERGE),
+        1026: (FILTER_HEAD, FILTER_BASE, FILTER_MERGE),
     }.get(manifest["promotion_pr"])
     if release is None:
         raise UnsafeRollout("Admin-only promotion PR differs")
@@ -160,13 +163,13 @@ def check_writers(aws, manifest):
         "TargetGroupArn": API_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
     host = None
-    if manifest["promotion_pr"] == 1023:
+    if manifest["promotion_pr"] in {1023, 1026}:
         host = aws("ecs", "describe-container-instances", {
             "cluster": CLUSTER, "containerInstances": [manifest["api_host"]],
         }).get("containerInstances", [])
     if (len(target) != 1 or target[0].get("TargetHealth", {}).get("State") != "healthy"
             or target[0].get("Target", {}).get("Port") != 8000
-            or (manifest["promotion_pr"] == 1023 and (
+            or (manifest["promotion_pr"] in {1023, 1026} and (
                 len(host) != 1
                 or host[0].get("containerInstanceArn") != manifest["api_host"]
                 or target[0].get("Target", {}).get("Id") != host[0].get("ec2InstanceId")
