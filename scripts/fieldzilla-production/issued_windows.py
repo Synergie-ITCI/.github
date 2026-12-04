@@ -120,6 +120,21 @@ PR1026_QA_RUN = 47168253626
 PR1026_QA_ARTIFACT = 15757756213
 PR1026_QA_ARCHIVE = "9ff679a6538eeaf98303f828af5c06d9363c172bdff632ce6642b156d32eda82"
 PR1026_QA_WORKFLOW_SHA = "dda2fddff51857188e42cea0a26ca564efe3e644"
+PR1042_FONT_FILES = frozenset({
+    "apps/admin-web/package-lock.json",
+    "apps/admin-web/package.json",
+    "apps/admin-web/public/font-licenses/FjallaOne-OFL.txt",
+    "apps/admin-web/public/font-licenses/IBMPlexMono-OFL.txt",
+    "apps/admin-web/public/font-licenses/SourceSans3-OFL.txt",
+    "apps/admin-web/src/styles.css",
+})
+PR1042_FONT_HEAD = "330501a3d1a7b4fc79f7716450a1ffa34ab4b5e8"
+PR1042_FONT_BASE = "6201770cb73295c19c06e1ec7b590eb73f6a0acc"
+PR1042_FONT_MERGE = "9179030ddfb34de96dc47709a0f7cba34c51d7c3"
+PR1042_QA_RUN = 47269595593
+PR1042_QA_ARTIFACT = 15811160385
+PR1042_QA_ARCHIVE = "302875336c47ab44bd3ce112670979a7579592d505d801d4bc7d899ba58e796f"
+PR1042_QA_WORKFLOW_SHA = "56142832669a54a969df988a91fca73984596b4e"
 SQL_FREE_PRODUCTION_SOURCE = "08026deb18c37ec3dcb845abca93209625a2fc88"
 SQL_FREE_PRODUCTION_BASE = "0e6ab78dfeeb8348a9c3ab0c097e4989e4468fce"
 SQL_FREE_PRODUCTION_MIGRATION = "apps/api/alembic/versions/20261113_0074_tenant_bootstrap_owner_rls.py"
@@ -995,6 +1010,58 @@ def verify_pr1026_filter_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1042_admin_font_image_scope(manifest, *, api):
+    """Bind the no-migration Admin image to its exact reviewed font-only PR."""
+    proof = manifest.get("qa_evidence", {})
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1042
+        or manifest.get("application") != {"source_sha": PR1042_FONT_HEAD}
+        or manifest.get("base_sha") != PR1042_FONT_BASE
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"admin-web": None}
+        or not isinstance(manifest.get("recipes"), dict)
+        or set(manifest["recipes"]) != {"admin-web"}
+        or not isinstance(proof, dict)
+        or any(proof.get(key) != value for key, value in {
+            "policy_release": "pr-qa-v1-rc497",
+            "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+            "run_id": PR1042_QA_RUN,
+            "artifact_id": PR1042_QA_ARTIFACT,
+            "archive_sha256": PR1042_QA_ARCHIVE,
+        }.items())
+    ):
+        raise ValueError("PR #1042 Admin image authority differs")
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    pr = api(f"{root}/pulls/1042")
+    if (
+        not isinstance(pr, dict)
+        or pr.get("head", {}).get("sha") != PR1042_FONT_HEAD
+        or pr.get("base", {}).get("sha") != PR1042_FONT_BASE
+        or pr.get("merge_commit_sha") != PR1042_FONT_MERGE
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1042 reviewed merge identity differs")
+    run = api(f"{root}/actions/runs/{PR1042_QA_RUN}")
+    workflows = run.get("referenced_workflows") if isinstance(run, dict) else None
+    if workflows != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": PR1042_QA_WORKFLOW_SHA,
+    }]:
+        raise ValueError("PR #1042 executing QA workflow identity differs")
+    files = api(f"{root}/pulls/1042/files?per_page=100")
+    if (
+        not isinstance(files, list)
+        or len(files) != len(PR1042_FONT_FILES)
+        or {row.get("filename") for row in files if isinstance(row, dict)}
+        != PR1042_FONT_FILES
+    ):
+        raise ValueError("PR #1042 Admin-only file scope differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
     if manifest.get("promotion_pr") == 1007:
         verify_pr1007_api_image_scope(manifest, api=api)
@@ -1007,6 +1074,9 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
         return
     if manifest.get("promotion_pr") == 1026:
         verify_pr1026_filter_image_scope(manifest, api=api)
+        return
+    if manifest.get("promotion_pr") == 1042:
+        verify_pr1042_admin_font_image_scope(manifest, api=api)
         return
     verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)
