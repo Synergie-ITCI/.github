@@ -1062,6 +1062,74 @@ def verify_pr1042_admin_font_image_scope(manifest, *, api):
     verify_no_changed_sql(manifest, api=api)
 
 
+def verify_pr1039_responsive_admin_image_scope(manifest, *, api):
+    """Permit only the reviewed Admin candidate and recorded staging exception."""
+    root = "repos/Synergie-ITCI/programme-management-platform"
+    head = "10c4563dfd72b8e0448409f19ddd28935d1db95d"
+    base = "86741be9c9f7b6ab11e91f62188803357dede72e"
+    merge = "6201770cb73295c19c06e1ec7b590eb73f6a0acc"
+    evidence = {
+        "policy_release": "pr-qa-v1-rc497",
+        "policy_sha": "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
+        "run_id": 47258998726,
+        "artifact_id": 15805413046,
+        "archive_sha256": "8a40c641b0d13766f394ab2f83456689c22bb4bffc09edb22d0858a223d1d591",
+    }
+    if (
+        manifest.get("scope") != "production-images"
+        or manifest.get("operation") != "prepare"
+        or manifest.get("promotion_pr") != 1039
+        or manifest.get("application") != {"source_sha": head}
+        or manifest.get("base_sha") != base
+        or manifest.get("review_authorizations") != {"baseline": None, "sql": None}
+        or manifest.get("existing_images") != {"admin-web": None}
+        or set(manifest.get("recipes", {})) != {"admin-web"}
+        or manifest.get("qa_evidence") != evidence
+    ):
+        raise ValueError("PR #1039 Admin image authority differs")
+    pr = api(f"{root}/pulls/1039")
+    if (
+        pr.get("head", {}).get("sha") != head
+        or pr.get("base", {}).get("sha") != base
+        or pr.get("merge_commit_sha") != merge
+        or not pr.get("merged_at")
+    ):
+        raise ValueError("PR #1039 reviewed merge identity differs")
+    run = api(f"{root}/actions/runs/{evidence['run_id']}")
+    if run.get("referenced_workflows") != [{
+        "path": "Synergie-ITCI/.github/.github/workflows/pr-qa.yml@main",
+        "ref": "refs/heads/main",
+        "sha": "56142832669a54a969df988a91fca73984596b4e",
+    }]:
+        raise ValueError("PR #1039 executing QA workflow identity differs")
+    files = api(f"{root}/pulls/1039/files?per_page=100")
+    allowed = {
+        "apps/admin-web/src/SurveyorAssignments.tsx",
+        "apps/admin-web/src/components.test.tsx",
+        "apps/admin-web/src/components.tsx",
+        "apps/admin-web/src/styles.css",
+        "docs/acceptance/responsive-layout-2026-12-04/after-1024.png",
+        "docs/acceptance/responsive-layout-2026-12-04/before-1024.png",
+        "docs/acceptance/responsive-layout-2026-12-04/viewport-audit.md",
+    }
+    if not isinstance(files, list) or len(files) != len(allowed) or {
+        row.get("filename") for row in files if isinstance(row, dict)
+    } != allowed:
+        raise ValueError("PR #1039 Admin source file scope differs")
+    comment = api(f"{root}/issues/comments/7400954594")
+    if (
+        comment.get("user", {}).get("login") != "SaurabhVermaIN"
+        or comment.get("issue_url") != f"https://api.github.com/{root}/issues/1039"
+        or comment.get("created_at") != comment.get("updated_at")
+        or comment.get("body") != (
+            "ACCEPT FIELDZILLA RESPONSIVE 1039 STAGING VISUAL GAP AT "
+            f"{head} FOR PRODUCTION READ-ONLY ACCEPTANCE"
+        )
+    ):
+        raise ValueError("PR #1039 owner staging exception differs")
+    verify_no_changed_sql(manifest, api=api)
+
+
 def verify_issued_windows(manifest, *, api, activated_policies, now=None):
     if manifest.get("promotion_pr") == 1007:
         verify_pr1007_api_image_scope(manifest, api=api)
@@ -1077,6 +1145,9 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
         return
     if manifest.get("promotion_pr") == 1042:
         verify_pr1042_admin_font_image_scope(manifest, api=api)
+        return
+    if manifest.get("promotion_pr") == 1039:
+        verify_pr1039_responsive_admin_image_scope(manifest, api=api)
         return
     verify_pr938_inherited_clinical_migration(manifest, api=api)
     verify_pr935_clinical_correction_migration(manifest, api=api)
