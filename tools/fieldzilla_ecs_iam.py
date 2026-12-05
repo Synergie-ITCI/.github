@@ -134,6 +134,9 @@ def _migration_statements(environment):
         statements += [
             {"Sid": "SnapshotProductionBeforeMigration", "Effect": "Allow",
              "Action": "rds:CreateDBSnapshot", "Resource": [database, snapshot]},
+            # The instance copies its tags to snapshots, which needs this on the new snapshot only.
+            {"Sid": "CopyInstanceTagsToReleaseSnapshot", "Effect": "Allow",
+             "Action": "rds:AddTagsToResource", "Resource": snapshot},
             {"Sid": "VerifyProductionRecoveryPoint", "Effect": "Allow",
              "Action": ["rds:DescribeDBInstances", "rds:DescribeDBSnapshots"],
              "Resource": [database, snapshot]},

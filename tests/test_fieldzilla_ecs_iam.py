@@ -48,6 +48,8 @@ class ComponentIamTests(unittest.TestCase):
                                   "secretsmanager:GetSecretValue", "ecs:StopTask", "iam:*"):
                     self.assertNotIn(forbidden, actions)
                 for statement in policy["Statement"]:
+                    if statement["Action"] == "rds:AddTagsToResource":
+                        self.assertTrue(statement["Resource"].endswith(":snapshot:fieldzilla-release-*"))
                     if statement["Sid"] == "RunOnlyTheMigrationTask":
                         self.assertIn(f"fieldzilla-{environment}-release-migration:*", statement["Resource"])
 
