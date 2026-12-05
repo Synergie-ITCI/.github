@@ -8,10 +8,12 @@ Policy: `company-branch-release-governance.md`, `gate-d-deployment-standard.md`,
 
 An application uses the four-stage release only if its deploy workflow calls `.github/workflows/synergie-release.yml`. Otherwise Gates A to D and its existing workflow apply, unchanged.
 
+Today only `Synergie-ITCI/saksham` does (since 5 December 2026). What is verified and what is outstanding: [`four-stage-release-pilot.md`](four-stage-release-pilot.md). There, merging to `staging` deploys staging automatically, and production starts only with Saurabh's approval.
+
 ## What you may do
 
 - Create and maintain pull requests, run and fix checks, merge to `development` and `staging` where the rules allow.
-- Read the staging summary and report it to Saurabh with the application address and the approval command it prints.
+- Read the staging summary and report it to Saurabh with the application address, the commit and any disclosed database changes.
 - Submit a value Saurabh has signed, if Saurabh asks you to.
 
 ## What you must not do
@@ -22,9 +24,9 @@ An application uses the four-stage release only if its deploy workflow calls `.g
 
 ## Approve for Production
 
-Saurabh opens the **Approve for Production** app on their Mac, reads what will be released, presses the button and touches the fingerprint sensor. There is no Terminal step, hash to copy, file to move or separate GitHub approval. One authorization covers one release and expires after 24 hours; the pipeline then merges, deploys, verifies and rolls back by itself. **Exception…** in the same app is the Executive Override.
+Saurabh opens the **Approve for Production** app on their Mac, reads what will be released, presses the button and touches the fingerprint sensor. There is no Terminal step, hash to copy, file to move or separate GitHub approval. One authorization covers one release and expires after 24 hours; the pipeline then merges, deploys, verifies and rolls back by itself. The app shows no window while the release runs; wait for its result message and do not approve again. **Exception…** in the same app is the Executive Override.
 
-Any agent may prepare a release and open the app (`open -a "Approve for Production"`). Only the fingerprint authorizes. Agents must not press its buttons or drive the screen to do so, and must not trigger a fingerprint prompt the owner did not ask for.
+Any agent may prepare a release and open the app (`open "/Applications/Approve for Production.app"`; its window is titled "Synergie Production Approval"). Only the fingerprint authorizes. Agents must not press its buttons or drive the screen to do so, and must not trigger a fingerprint prompt the owner did not ask for.
 
 One-time setup, from an up-to-date central checkout: `python3 tools/release_approve.py --install` (macOS asks the owner for the Mac password), then the owner opens the app, creates the key and compares its fingerprint with the registration change. Re-install the same way after the app's code changes.
 

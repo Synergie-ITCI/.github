@@ -65,7 +65,7 @@ The deployment must use the exact approved SHA/artifact and preserve a verified 
 
 ## Amendment: One Production Approval (four-stage release)
 
-Takes effect for an application only when the Executive Release Authority has approved this amendment and a merged, owner-approved change switches that application's release workflow to it. Until then Gate C and Gate D above remain separate and unchanged. Saksham is the first pilot.
+Takes effect for an application only when the Executive Release Authority has approved this amendment and a merged, owner-approved change switches that application's release workflow to it. Until then Gate C and Gate D above remain separate and unchanged. Saksham is the first pilot; the amendment is in effect for Saksham since 5 December 2026 and for no other application (see [`four-stage-release-pilot.md`](four-stage-release-pilot.md)).
 
 The stages are: develop with automatic CI (Gate A); staging and acceptance (Gate B, with Saurabh accepting the working application); Approve for Production; automatic production deployment.
 
