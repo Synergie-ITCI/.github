@@ -13,6 +13,8 @@ import pr_qa as engine  # noqa: E402
 
 PATH = ".github/workflows/deploy.yml"
 TEMPLATE = ROOT / "examples" / "synergie-release-saksham-caller.yml"
+ADMIN_PATH = ".github/workflows/fieldzilla-admin-release.yml"
+API_PATH = ".github/workflows/fieldzilla-api-release.yml"
 
 
 class SynergieReleaseCallerTests(unittest.TestCase):
@@ -25,6 +27,7 @@ class SynergieReleaseCallerTests(unittest.TestCase):
         self.text = TEMPLATE.read_text(encoding="utf-8").replace("<commit>", self.commit)
 
     def classify(self, text, repository="Synergie-ITCI/saksham", path=PATH):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
         (self.repo / path).write_text(text, encoding="utf-8")
         ctx = SimpleNamespace(repo=self.repo, config={}, policy={},
                               event={"repository": {"full_name": repository}})
@@ -52,6 +55,22 @@ class SynergieReleaseCallerTests(unittest.TestCase):
     def test_unknown_engine_commit_fails_closed(self):
         with mock.patch.object(engine, "run_git", return_value=""):
             self.assertFalse(self.classify(self.text.replace(self.commit, "")))
+
+    def test_component_callers_are_exact_and_isolated(self):
+        repository = "Synergie-ITCI/programme-management-platform"
+        for path, template in ((ADMIN_PATH, "synergie-release-fieldzilla-admin-caller.yml"),
+                               (API_PATH, "synergie-release-fieldzilla-api-caller.yml")):
+            with self.subTest(path=path):
+                text = (ROOT / "examples" / template).read_text().replace("<commit>", self.commit)
+                self.assertTrue(self.classify(text, repository=repository, path=path))
+                self.assertFalse(self.classify(text.replace(self.commit, "0" * 40),
+                                               repository=repository, path=path))
+                self.assertFalse(self.classify(text.replace("authorization: ${{ inputs.authorization }}",
+                                                           "authorization: preset"),
+                                               repository=repository, path=path))
+                other = API_PATH if path == ADMIN_PATH else ADMIN_PATH
+                self.assertFalse(self.classify(text, repository=repository, path=other))
+        self.assertFalse(self.classify(self.text, repository=repository, path=PATH))
 
 
 if __name__ == "__main__":
