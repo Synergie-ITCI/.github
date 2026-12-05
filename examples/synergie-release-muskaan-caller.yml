@@ -1,0 +1,63 @@
+# Muskaan release caller, installed as .github/workflows/deploy.yml only at
+# activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
+# central QA release that checks it. The AWS role trust names the same commit.
+# The application's own tests must pass before anything is deployed.
+name: Deploy Muskaan
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: true
+
+permissions:
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  tests:
+    name: Application tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          coverage: none
+      - run: |
+          set -e
+          php tests/api_access_static.php
+          php tests/applicant_financial_controls_static.php
+          php tests/approved_amount_filters_static.php
+          php tests/cookie_headers_runtime.php
+          php tests/database_config_runtime.php
+          php tests/download_http_negative.php
+          php tests/downloadaws_http_negative.php
+          php tests/idfy_secret_static.php
+          php tests/migration_static.php
+          php tests/security_smoke.php
+          php tests/sso_settings_static.php
+          php tests/xss_output_escape_static.php
+
+  release:
+    needs: tests
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      application: muskaan
+      authorization: ${{ inputs.authorization }}
+      aws_region: ap-south-1
+      staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
+      staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
+      staging_url: ${{ vars.RELEASE_STAGING_URL }}
+      production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
+      production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}
