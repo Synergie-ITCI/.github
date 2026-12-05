@@ -30,7 +30,8 @@ LABEL = "synergie-executive"
 INSTALLED = Path("/Library/Synergie/Approval")  # administrator-owned: agents cannot edit it
 APP = "/Applications/Approve for Production.app"
 FILES = ["tools/release_approve.py", "tools/release_override.py", "tools/release_run.py",
-         "tools/release_gate.py", "policy/release-applications.json"]
+         "tools/release_gate.py", "policy/release-applications.json",
+         "policy/executive-override-signers"]
 
 
 # ---------- native dialogs; text is passed as data, never as script ----------

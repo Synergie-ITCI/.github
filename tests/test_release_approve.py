@@ -133,6 +133,7 @@ class ApprovalExperienceTests(unittest.TestCase):
 
     def test_installed_copy_is_complete_and_protected(self):
         command = approve.install_command(base.ROOT)
+        self.assertIn("policy/executive-override-signers", approve.FILES)
         for name in approve.FILES:
             self.assertTrue((base.ROOT / name).is_file(), name)
             self.assertIn(str(approve.INSTALLED / name), command)
