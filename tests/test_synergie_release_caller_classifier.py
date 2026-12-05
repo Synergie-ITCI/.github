@@ -62,6 +62,10 @@ class SynergieReleaseCallerTests(unittest.TestCase):
                                (API_PATH, "synergie-release-fieldzilla-api-caller.yml")):
             with self.subTest(path=path):
                 text = (ROOT / "examples" / template).read_text().replace("<commit>", self.commit)
+                self.assertIn("  contents: write\n", text)
+                self.assertIn("  pull-requests: write\n", text)
+                self.assertFalse(self.classify(text.replace("  contents: write\n", "  contents: read\n"),
+                                               repository=repository, path=path))
                 self.assertTrue(self.classify(text, repository=repository, path=path))
                 self.assertFalse(self.classify(text.replace(self.commit, "0" * 40),
                                                repository=repository, path=path))
