@@ -39,7 +39,8 @@ class SynergieReleaseCallerTests(unittest.TestCase):
         for text in (
             other_commit,
             self.text.replace(f"@{self.commit}", "@main"),
-            self.text.replace("[staging, main]", "[staging, main, development]"),
+            self.text.replace("[staging]", "[staging, main]"),
+            self.text.replace("authorization: ${{ inputs.authorization }}", "authorization: preset"),
             self.text.replace("id-token: write", "id-token: write\n  packages: write"),
             self.text + "\n  extra:\n    runs-on: self-hosted\n    steps:\n      - run: ssh host\n",
         ):

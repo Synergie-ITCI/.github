@@ -13,36 +13,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_release_run as base  # noqa: E402  (a module, so its tests are not collected twice)
-from test_release_run import run  # noqa: E402
+from test_release_run import REPOSITORY, keypair, run, signed  # noqa: E402
 import release_override as override  # noqa: E402
-
-REPOSITORY = "Synergie-ITCI/saksham"
-
-
-def keypair(directory, name, passphrase=""):
-    key = Path(directory) / name
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-f", str(key)], check=True)
-    return key
-
-
-def signed(key, document):
-    with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp) / "o.json"
-        path.write_text(document)
-        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", override.NAMESPACE, str(path)],
-                       check=True, capture_output=True)
-        return override.pack(document, Path(f"{path}.sig").read_text())
 
 
 class Keys:
     def make_keys(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.keys = Path(temp.name)
-        self.owner = keypair(self.keys, "owner")
-        self.signers = self.keys / "signers"
-        public = Path(f"{self.owner}.pub").read_text()
-        self.signers.write_text(f'# test\nexecutive namespaces="{override.NAMESPACE}" {public}')
+        base.trust(self)
 
     def document(self, commit="a" * 40, artifact="b" * 64, rules=(), uses=1, hours=1, now=None):
         return override.request(REPOSITORY, commit, artifact, list(rules), uses, hours, "urgent fix", now)
@@ -92,21 +69,8 @@ class SignatureTests(Keys, unittest.TestCase):
 
 
 class OverrideReleaseTests(Keys, base.ReleaseTests):
-    def setUp(self):
-        base.ReleaseTests.setUp(self)
-        self.make_keys()
-        patcher = mock.patch.object(override, "SIGNERS", self.signers)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def submit(self, value):
-        self.api.run_id += 1
-        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ID": str(self.api.run_id),
-               "OVERRIDE_INPUT": value, "GITHUB_REPOSITORY": REPOSITORY}
-        return self.quiet(run.produce, self.api, self.runner, self.hosts["production"], env)
-
     def value(self, sha, digest, **kwargs):
-        return signed(self.owner, self.document(sha, digest, **kwargs))
+        return signed(self.owner, self.document(sha, digest, now=self.api.clock, **kwargs))
 
     def test_retry_after_rollback_without_another_approval(self):
         sha, digest = self.stage({"index.php": "v2"})
@@ -130,7 +94,7 @@ class OverrideReleaseTests(Keys, base.ReleaseTests):
             self.submit(self.value(sha, digest))
         self.assertEqual(self.submit(self.value(sha, digest, rules=["required-checks", "retain-backup"])),
                          "deployed")
-        self.assertEqual(len(list((self.store / "held" / "production").glob("*.sql.gz"))), 1)
+        self.assertEqual(len(list((self.store / "held" / "production").glob("*.backup.gz"))), 1)
 
     def test_emergency_release_of_a_commit_staging_found_unhealthy(self):
         with self.assertRaises(run.Refused):

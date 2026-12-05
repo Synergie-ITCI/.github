@@ -26,28 +26,19 @@ def facts():
         "staging": {"sha": NEW, "artifact_sha256": ART, "healthy": True,
                     "verified_at": "2026-12-05T10:00:00Z"},
         "required_checks": ["pr-qa"], "check_results": {"pr-qa": "success"},
-        "approval": {"kind": "dispatch", "id": 7, "actor": dict(OWNER), "candidate_sha": NEW,
-                     "candidate_artifact_sha256": ART, "run_attempt": 1, "ref": "refs/heads/main", "event": "workflow_dispatch",
+        "approval": {"kind": "signed", "id": "approval:a", "candidate_sha": NEW,
+                     "candidate_artifact_sha256": ART, "accepts_destructive": False,
                      "at": "2026-12-05T11:00:00Z"},
-        "promotion_author": dict(OWNER), "consumed_approvals": [],
+        "consumed_approvals": [],
         "production": {"live_sha": OLD, "rollback_sha": OLD, "rollback_artifact_sha256": PREV},
-        "database": {"pending": [dict(MIGRATION, risk=[], runnable=True)], "rehearsed": [dict(MIGRATION)],
+        "data": {"pending": [dict(MIGRATION, risk=[], runnable=True)], "rehearsed": [dict(MIGRATION)],
                      "dependency_changes": False, "edited_applied": []},
     }
 
 
-def review(f):
-    f["promotion_author"] = {"login": "dev", "id": 1}
-    f["approval"] = {"kind": "review", "id": 8, "actor": dict(OWNER), "state": "APPROVED",
-                     "commit_id": NEW, "at": "2026-12-05T11:00:00Z"}
-
-
 class AuthorizeTests(unittest.TestCase):
-    def test_owner_dispatch_and_owner_review_pass(self):
+    def test_signed_approval_passes(self):
         self.assertEqual(gate.authorize(facts(), NOW), [])
-        f = facts()
-        review(f)
-        self.assertEqual(gate.authorize(f, NOW), [])
 
     def test_every_altered_fact_is_refused(self):
         cases = {
@@ -59,29 +50,26 @@ class AuthorizeTests(unittest.TestCase):
             "no checks": ("required_checks", []),
             "failed check": ("check_results", {"pr-qa": "failure"}),
             "skipped check": ("check_results", {"pr-qa": "skipped"}),
-            "other actor": ("approval.actor", {"login": "dev", "id": 1}),
-            "login without id": ("approval.actor", {"login": "SaurabhVermaIN", "id": 1}),
             "other candidate": ("approval.candidate_sha", OLD),
-            "rerun": ("approval.run_attempt", 2),
-            "branch dispatch": ("approval.ref", "refs/heads/feature"),
-            "pushed not dispatched": ("approval.event", "push"),
             "unknown kind": ("approval.kind", "comment"),
+            "github review is not an approval": ("approval.kind", "review"),
+            "workflow run is not an approval": ("approval.kind", "dispatch"),
             "before staging": ("approval.at", "2026-12-05T09:00:00Z"),
             "expired": ("staging.verified_at", "2026-12-01T00:00:00Z"),
             "no zone": ("approval.at", "2026-12-05T11:00:00"),
-            "reused": ("consumed_approvals", [7]),
+            "reused": ("consumed_approvals", ["approval:a"]),
             "wrong rollback": ("production.rollback_sha", NEW),
             "no rollback artifact": ("production.rollback_artifact_sha256", ""),
             "other artifact approved": ("approval.candidate_artifact_sha256", PREV),
-            "destructive, not accepted": ("database.pending", [dict(MIGRATION, risk=["DROP"], runnable=True)]),
-            "unclassified migration": ("database.pending", [dict(MIGRATION, risk=None, runnable=True)]),
-            "unrunnable migration": ("database.pending", [dict(MIGRATION, risk=[], runnable=False)]),
-            "unrehearsed migration": ("database.rehearsed", []),
+            "destructive, not accepted": ("data.pending", [dict(MIGRATION, risk=["DROP"], runnable=True)]),
+            "unclassified migration": ("data.pending", [dict(MIGRATION, risk=None, runnable=True)]),
+            "unrunnable migration": ("data.pending", [dict(MIGRATION, risk=[], runnable=False)]),
+            "unrehearsed migration": ("data.rehearsed", []),
             "undisclosed migration": ("candidate.migrations", []),
-            "migration changed after rehearsal": ("database.rehearsed",
+            "migration changed after rehearsal": ("data.rehearsed",
                                                   [dict(MIGRATION, sha256="2" * 64)]),
-            "edited applied migration": ("database.edited_applied", ["001_x"]),
-            "dependencies changed": ("database.dependency_changes", True),
+            "edited applied migration": ("data.edited_applied", ["001_x"]),
+            "dependencies changed": ("data.dependency_changes", True),
             "short sha": ("candidate.sha", "abc"),
             "no digest": ("candidate.artifact_sha256", ""),
         }
@@ -99,11 +87,10 @@ class AuthorizeTests(unittest.TestCase):
 
     def test_one_approval_covers_a_destructive_migration_it_accepts(self):
         f = facts()
-        f["database"]["pending"][0]["risk"] = ["DROP TABLE t"]
+        f["data"]["pending"][0]["risk"] = ["DROP TABLE t"]
+        self.assertIn("does not accept", gate.authorize(f, NOW)[0])
         f["approval"]["accepts_destructive"] = True
         self.assertEqual(gate.authorize(f, NOW), [])
-        review(f)
-        self.assertIn("does not accept", gate.authorize(f, NOW)[0])
 
     def test_override_replaces_the_approval_within_its_scope_only(self):
         def override(**changes):
@@ -129,22 +116,8 @@ class AuthorizeTests(unittest.TestCase):
             self.assertEqual(gate.authorize(f, NOW), [], rule)
         f = override(waive=["staging", "required-checks", "unrehearsed-migrations",
                             "destructive-migrations", "unrecorded-live", "retain-backup"])
-        for key, value in (("merged_main_tree", "f" * 40), ("database", dict(f["database"], edited_applied=["x"]))):
+        for key, value in (("merged_main_tree", "f" * 40), ("data", dict(f["data"], edited_applied=["x"]))):
             self.assertTrue(gate.authorize(dict(f, **{key: value}), NOW), key)
-
-    def test_review_rules(self):
-        for key, value in (("state", "COMMENTED"), ("commit_id", OLD)):
-            f = facts()
-            review(f)
-            f["approval"][key] = value
-            self.assertTrue(gate.authorize(f, NOW))
-
-    def test_authorship_never_disqualifies_the_owner(self):
-        for make in (lambda f: None, review):
-            f = facts()
-            make(f)
-            f["promotion_author"] = dict(OWNER)
-            self.assertEqual(gate.authorize(f, NOW), [])
 
     def test_any_missing_fact_is_refused(self):
         for key in facts():

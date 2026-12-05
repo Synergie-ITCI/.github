@@ -1,15 +1,24 @@
 # Saksham host operations for the Synergie release. Delivered inside a fixed SSM
 # document and run as the checkout owner.
 # Requires: APP_DIR WORK_DIR HEALTH_URL LOG_DIR DEPLOY_ENV. Secrets stay on the host.
+# APP_RUNNER, if set, runs the application's PHP as an unprivileged sandboxed user.
+# Anything that code prints is untrusted: it is parsed, never evaluated.
 set -euo pipefail
 umask 077
 cmd="$1"; shift
 cd "$APP_DIR"
 
+app_php() {
+  if [ -n "${APP_RUNNER:-}" ]; then
+    sudo -n TARGET_REF="${TARGET_REF:-}" "$APP_RUNNER" "$@"
+  else
+    DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="${TARGET_REF:-}" php "$@"
+  fi
+}
 db_php() {  # run PHP with the application's own database settings
   # env.php exits silently unless BASEPATH is defined; the marker proves PHP got through.
   local out
-  out="$(php -r 'define("BASEPATH", getcwd()."/system/"); mysqli_report(MYSQLI_REPORT_OFF);
+  out="$(app_php -r 'define("BASEPATH", getcwd()."/system/"); mysqli_report(MYSQLI_REPORT_OFF);
     require getcwd()."/application/env.php"; saksham_load_env(getcwd()."/.env");
     $db = mysqli_init();
     if (!@$db->real_connect(getenv("DB_HOST") ?: "localhost", getenv("DB_USERNAME"), getenv("DB_PASSWORD"),
@@ -57,11 +66,15 @@ $logs"
     out="$(mktemp "$WORK_DIR/db.XXXXXX")"
     trap 'rm -f "$out"' EXIT
     settings="$(db_php 'foreach (["DB_HOST"=>"H","DB_PORT"=>"P","DB_USERNAME"=>"U","DB_PASSWORD"=>"W","DB_DATABASE"=>"D"] as $k=>$v)
-      echo $v, "=", escapeshellarg((string)getenv($k)), "\n";')"
-    eval "$settings"
+      echo $v, " ", base64_encode((string)getenv($k)), "\n";')"
+    H= P= U= W= D=
+    while read -r name value; do
+      case "$name" in H|P|U|W|D) printf -v "$name" '%s' "$(printf '%s' "$value" | base64 -d)" ;; esac
+    done <<< "$settings"
     # Fail closed unless there is room for the dump and every table is in it.
     bytes="$(db_php '$r = $db->query("SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = DATABASE()");
       if (!$r) exit(1); echo $r->fetch_row()[0], "\n";')"
+    [[ "$bytes" =~ ^[0-9]{1,15}$ ]] || { echo "database size could not be read" >&2; exit 1; }
     free_kb="$(df -Pk "$WORK_DIR" | awk 'NR==2 {print $4}')"
     [ "$((free_kb * 1024))" -gt "$((bytes / 2))" ] || { echo "not enough free disk for a backup" >&2; exit 1; }
     tables="$(db_php '$r = $db->query("SHOW FULL TABLES WHERE Table_type = \"BASE TABLE\""); if (!$r) exit(1);
@@ -95,7 +108,7 @@ $logs"
       marker="$WORK_DIR/attempted/$DEPLOY_ENV.$attempt.$version"
       [ ! -e "$marker" ] || { echo "migration $version already ran partway in this release" >&2; exit 1; }
       : > "$marker"
-      DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="$sha" php scripts/run_migrations.php "$version" >&2
+      TARGET_REF="$sha" app_php scripts/run_migrations.php "$version" >&2
     done
     lost="$(LC_ALL=C comm -23 <(printf '%s\n' "$before") <(columns))"
     if [ -n "$lost" ]; then

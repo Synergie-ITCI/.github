@@ -4850,24 +4850,21 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
     return details, safe_paths
 
 
-SYNERGIE_RELEASE_CALLERS = {
-    "Synergie-ITCI/saksham": (".github/workflows/deploy.yml", "examples/synergie-release-saksham-caller.yml"),
-}
-
-
 def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> bool:
     """Accept only the central caller template, pinned to the commit running this check.
 
     The deployment logic lives in the reusable workflow at that commit, so a caller
     that differs in any byte, or pins anything else, gets no exemption.
     """
-    expected_path, template = SYNERGIE_RELEASE_CALLERS.get(resolve_repository_name(ctx), (None, None))
-    if path != expected_path:
-        return False
     try:
+        registry = json.loads((FRAMEWORK_ROOT / "policy" / "release-applications.json").read_text(encoding="utf-8"))
+        caller = (registry.get(resolve_repository_name(ctx)) or {}).get("caller") or {}
+        if path != caller.get("path"):
+            return False
+        template = caller["template"]
         commit = run_git(FRAMEWORK_ROOT, ["rev-parse", "--verify", "HEAD^{commit}"]).strip()
         expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError, KeyError, AttributeError):
         return False
     return bool(re.fullmatch(r"[0-9a-f]{40}", commit)) and text == expected.replace("<commit>", commit)
 

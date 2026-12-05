@@ -1,13 +1,16 @@
-"""Executive Override: a scoped exception signed by the Executive Release Authority.
+"""Production authorization signed by the Executive Release Authority.
 
-The signature is the authorization. The signing key is protected by a passphrase
-that only the owner knows, so an agent can prepare a request and submit a signed
-one, but cannot create one. Verification uses the public key registered in
+Two kinds, one mechanism. An approval is "Approve for Production" for one tested
+commit and artifact. An override is a scoped exception to standard rules. The
+signing key is protected by a passphrase only the owner knows, so an agent can
+prepare and submit, but cannot authorize, whatever GitHub account it uses.
+Verification uses the public key registered in
 policy/executive-override-signers at the pinned central commit.
 
+    release_override.py approve ...   owner only: sign an approval (and optionally submit it)
     release_override.py request ...   print an override for the owner to read and sign
     release_override.py sign FILE     owner only: sign it and print the workflow input
-    release_override.py verify VALUE  check a signed override
+    release_override.py verify VALUE  check a signed authorization
 """
 
 import argparse
@@ -36,7 +39,10 @@ RULES = {
 # Never waivable: the signature and its scope; the exact commit and artifact;
 # main matching that content; a verified off-server backup before any change; no
 # migration run twice; verification and code rollback afterwards.
-FIELDS = {"id", "repository", "commit", "artifact_sha256", "rules", "uses", "not_after", "reason"}
+FIELDS = {"kind", "id", "repository", "commit", "artifact_sha256", "rules", "uses", "issued_at",
+          "not_after", "reason"}
+APPROVAL_LIFETIME = timedelta(hours=24)
+APPLICATIONS = Path(__file__).resolve().parents[1] / "policy" / "release-applications.json"
 
 
 class Invalid(Exception):
@@ -60,12 +66,21 @@ def _check(override, repository, now):
     if not str(override["reason"]).strip():
         raise Invalid("a reason is required")
     try:
-        expires = datetime.fromisoformat(str(override["not_after"]).replace("Z", "+00:00"))
-        expired = now >= expires
+        issued, expires = (datetime.fromisoformat(str(override[k]).replace("Z", "+00:00"))
+                           for k in ("issued_at", "not_after"))
+        expired, early = now >= expires, issued > now + timedelta(minutes=5)
     except (ValueError, TypeError):
-        raise Invalid("not_after must be a time with a zone") from None
+        raise Invalid("issued_at and not_after must be times with a zone") from None
     if expired:
         raise Invalid("it has expired")
+    if early:
+        raise Invalid("it is dated in the future")
+    if override["kind"] == "approval":
+        if (override["uses"] != 1 or set(rules) - {"destructive-migrations"}
+                or expires - issued > APPROVAL_LIFETIME):
+            raise Invalid("an approval is single-use, lasts at most 24 hours and waives nothing")
+    elif override["kind"] != "override":
+        raise Invalid("unknown kind")
     return override
 
 
@@ -91,18 +106,34 @@ def verify(packed, repository, signers=None, now=None):
     return _check(json.loads(document), repository, now or datetime.now(timezone.utc))
 
 
-def request(repository, commit, artifact, rules, uses, hours, reason, now=None):
+def request(repository, commit, artifact, rules, uses, hours, reason, now=None, kind="override"):
     now = now or datetime.now(timezone.utc)
-    override = {"id": str(uuid.uuid4()), "repository": repository, "commit": commit,
+    stamp = "%Y-%m-%dT%H:%M:%SZ"
+    override = {"kind": kind, "id": str(uuid.uuid4()), "repository": repository, "commit": commit,
                 "artifact_sha256": artifact, "rules": sorted(set(rules)), "uses": uses,
-                "not_after": (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "issued_at": now.strftime(stamp), "not_after": (now + timedelta(hours=hours)).strftime(stamp),
                 "reason": reason}
     _check(override, repository, now)
     return json.dumps(override, indent=2) + "\n"
 
 
+def approval_document(repository, commit, artifact, destructive, now=None):
+    rules = ["destructive-migrations"] if destructive else []
+    return request(repository, commit, artifact, rules, 1, 24, "Approve for Production", now, kind="approval")
+
+
+def submit(repository, value):
+    """Run the application's release workflow with the signed value."""
+    workflow = Path(json.loads(APPLICATIONS.read_text())[repository]["caller"]["path"]).name
+    subprocess.run(["gh", "workflow", "run", workflow, "-R", repository, "--ref", "main",
+                    "-f", f"authorization={value}"], check=True)
+
+
 def sign(path, key):
-    document = Path(path).read_text()
+    return sign_document(Path(path).read_text(), key)
+
+
+def sign_document(document, key):
     override = json.loads(document)
     _check(override, override.get("repository"), datetime.now(timezone.utc))
     if subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)], capture_output=True).returncode == 0:
@@ -123,8 +154,15 @@ def pack(document, signature):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Executive Override")
+    parser = argparse.ArgumentParser(description="Production authorization")
     commands = parser.add_subparsers(dest="command", required=True)
+    key = str(Path.home() / ".ssh" / "synergie_override")
+    approving = commands.add_parser("approve")
+    for name in ("repository", "commit", "artifact"):
+        approving.add_argument(f"--{name}", required=True)
+    approving.add_argument("--destructive", action="store_true")
+    approving.add_argument("--submit", action="store_true")
+    approving.add_argument("--key", default=key)
     new = commands.add_parser("request")
     for name in ("repository", "commit", "artifact", "reason"):
         new.add_argument(f"--{name}", required=True)
@@ -133,7 +171,7 @@ def main(argv=None):
     new.add_argument("--hours", type=float, default=24)
     signing = commands.add_parser("sign")
     signing.add_argument("file")
-    signing.add_argument("--key", default=str(Path.home() / ".ssh" / "synergie_override"))
+    signing.add_argument("--key", default=key)
     checking = commands.add_parser("verify")
     checking.add_argument("value")
     checking.add_argument("--repository", required=True)
@@ -144,6 +182,14 @@ def main(argv=None):
                           args.hours, args.reason), end="")
         elif args.command == "sign":
             print(sign(args.file, args.key))
+        elif args.command == "approve":
+            value = sign_document(
+                approval_document(args.repository, args.commit, args.artifact, args.destructive), args.key)
+            if args.submit:
+                submit(args.repository, value)
+                print("approved and submitted", file=sys.stderr)
+            else:
+                print(value)
         else:
             print(json.dumps(verify(args.value, args.repository), indent=2))
     except Invalid as exc:

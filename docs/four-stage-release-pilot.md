@@ -5,10 +5,14 @@ Inactive. Merging this change installs nothing in Saksham.
 ## How a release runs
 
 1. Open pull requests as now. Required checks run automatically and report on the pull request.
-2. Merge to `staging`. The workflow bundles that commit, stores it under its digest, installs it on staging, runs the migrations, checks health, and prints the application address, the migrations, any destructive or irreversible statements and `release = <commit>:<digest>` (ending `:destructive` when there are any).
+2. Merge to `staging`. The workflow bundles that commit, stores it under its digest, installs it on staging, runs the migrations, checks health, and prints the application address, the migrations, any destructive or irreversible statements and the approval command for that commit and artifact.
 3. Test the application. Open the `staging → main` pull request. To reject, do not approve; fix and merge to `staging` again.
-4. Approve for Production: run the deploy workflow from `main` with the printed value (own pull requests), or approve and merge the pull request (a developer's).
-5. The workflow verifies the approval, merges if needed, stores a database backup off the server, installs the same bundle, checks health and restores the previous commit on failure.
+4. Approve for Production: Saurabh runs the printed command, which signs the approval and starts the release.
+5. The workflow verifies the signature, merges if needed, stores a database backup off the server, installs the same bundle, checks health and restores the previous commit on failure.
+
+## What is specific to Saksham
+
+`tools/adapters/saksham.py` (migrations, their risk, dependency files) and `tools/adapters/saksham.sh` (PHP, MySQL, backup, install, health). The deployment target is a managed server through SSM. Application code on staging runs only through an unprivileged, sandboxed runner named in the SSM document (`--app-runner`); the staging site is served by its own sandboxed web instance.
 
 Health means: the home page answers without PHP or database error text, the application's database connection works, no new PHP fatal or parse errors are logged, and the live commit is the approved one.
 
@@ -19,7 +23,7 @@ A change to `composer.json` or `composer.lock` is refused because installed depe
 | Piece | Source |
 |---|---|
 | One role per environment, no stored keys | `iam/synergie-release-saksham-*.template.json` |
-| One fixed SSM document per environment | `python3 tools/release_aws.py --help` |
+| One fixed SSM document per environment | `python3 tools/release_aws.py --adapter saksham ...` (`--help` lists the settings) |
 | Artifact and backup prefix | an existing private, encrypted, versioned bucket |
 | `<prefix>/db/` expires after 15 days; `<prefix>/held/` keeps override-retained backups under the bucket's default | lifecycle rule |
 | Only the release roles and the Executive Release Authority may write or delete under `<prefix>/` | bucket policy statement |
@@ -34,7 +38,8 @@ The server receives no AWS credentials: it reads the bundle and writes the backu
 3. Central PR-QA accepts the replacement deploy workflow.
 4. A rehearsal on the real staging server passes through OIDC and SSM, including a forced health failure.
 5. The lifecycle rule and bucket policy statement above are in place and verified.
-6. The Executive Release Authority's override public key is registered, if overrides are to be available.
+6. The Executive Release Authority's public signing key is registered. Without it no production release is possible.
+7. The legacy deploy workflow, which reaches the server over SSH and runs staging code outside the sandbox, is replaced and its SSH secrets are removed.
 
 ## Limits
 

@@ -19,12 +19,45 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "adapters")]
 import release_aws  # noqa: E402
+import release_override as authority  # noqa: E402
 import release_run as run  # noqa: E402
-import release_sql  # noqa: E402
+import saksham  # noqa: E402
+import sql_risk  # noqa: E402
 
-OWNER = {"login": "SaurabhVermaIN", "id": 52234089}
+REPOSITORY = "Synergie-ITCI/saksham"
+
+
+def keypair(directory, name, passphrase=""):
+    key = Path(directory) / name
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-f", str(key)], check=True)
+    return key
+
+
+def signed(key, document):
+    """What the owner's signing command produces (test keys have no passphrase)."""
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "document.json"
+        path.write_text(document)
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", authority.NAMESPACE, str(path)],
+                       check=True, capture_output=True)
+        return authority.pack(document, Path(f"{path}.sig").read_text())
+
+
+def trust(test):
+    """A throwaway owner key registered for the duration of one test."""
+    temp = tempfile.TemporaryDirectory()
+    test.addCleanup(temp.cleanup)
+    test.keys = Path(temp.name)
+    test.owner = keypair(test.keys, "owner")
+    test.signers = test.keys / "signers"
+    public = Path(f"{test.owner}.pub").read_text()
+    test.signers.write_text(f'# test\nexecutive namespaces="{authority.NAMESPACE}" {public}')
+    patcher = mock.patch.object(authority, "SIGNERS", test.signers)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
 BOT = {"login": "github-actions[bot]"}
 STUB_PHP = """#!/bin/bash
 if [ "$1" = scripts/run_migrations.php ]; then
@@ -37,9 +70,9 @@ fi
 case "$2" in
   *"SELECT version"*) cat "$STATE/$DEPLOY_ENV.applied" 2>/dev/null ;;
   *information_schema.columns*) echo "column users.id"; [ -f "$STATE/$DEPLOY_ENV.dropped" ] || echo "column users.name" ;;
-  *"SUM(data_length"*) echo 1000 ;;
+  *"SUM(data_length"*) if [ -f "$STATE/hostile-size" ]; then cat "$STATE/hostile-size"; else echo 1000; fi ;;
   *"SHOW FULL TABLES"*) echo users ;;
-  *escapeshellarg*) printf "H=h\\nP=1\\nU=u\\nW=w\\nD=d\\n" ;;
+  *base64_encode*) [ -f "$STATE/hostile" ] && cat "$STATE/hostile"; printf "H aA==\\nP MQ==\\nU dQ==\\nW dw==\\nD ZA==\\n" ;;
 esac
 printf "\\n--db-ok--\\n"
 """
@@ -72,7 +105,7 @@ class FakeAws:
     def __init__(self, store, env, environment, settings):
         self.store, self.env = store, env
         self.document = release_aws.document(
-            environment, "ubuntu", settings["APP_DIR"], settings["LOG_DIR"],
+            "saksham", environment, "ubuntu", settings["APP_DIR"], settings["LOG_DIR"],
             settings["HEALTH_URL"], settings["WORK_DIR"])
         self.sent = []
 
@@ -119,9 +152,9 @@ def sh(cwd, *args):
 class Api:
     def __init__(self, work, origin):
         self.work, self.origin = work, origin
-        self.deployments, self.statuses, self.reviews, self.merged = [], {}, [], []
+        self.deployments, self.statuses, self.merged = [], {}, []
         self.clock = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
-        self.actor, self.attempt, self.run_id, self.check = dict(OWNER), 1, 500, "success"
+        self.run_id, self.check = 500, "success"
 
     def tick(self, minutes=1):
         self.clock += timedelta(minutes=minutes)
@@ -131,7 +164,7 @@ class Api:
         if path.startswith("deployments?environment="):
             name = path.split("=")[1]
             return [d for d in self.deployments if d["environment"] == name]
-        return self.reviews
+        raise AssertionError(path)
 
     def call(self, path, body=None, method=None):
         if path == "deployments":
@@ -147,9 +180,6 @@ class Api:
             return {}
         if path.startswith("branches/"):
             return {"commit": {"sha": sh(self.origin, "rev-parse", path.split("/")[1])}}
-        if path.startswith("actions/runs/"):
-            return {"id": self.run_id, "triggering_actor": self.actor, "run_attempt": self.attempt,
-                    "event": "workflow_dispatch", "head_branch": "main", "created_at": self.requested}
         if path == "rules/branches/main":
             return [{"type": "required_status_checks",
                      "parameters": {"required_status_checks": [{"context": "pr-qa"}]}}]
@@ -201,17 +231,20 @@ class ReleaseTests(unittest.TestCase):
             self.env[env] = dict(os.environ, STATE=str(self.state), DEPLOY_ENV=env,
                                  PATH=f"{bin_dir}:{os.environ['PATH']}")
             aws = FakeAws(self.store, self.env[env], env, self.settings[env])
-            self.hosts[env] = run.Host(aws, env)
+            self.hosts[env] = release_aws.Host(aws, env)
         self.runner = base / "runner"
         subprocess.run(["git", "clone", "-q", str(self.origin), str(self.runner)], check=True)
         self.api = Api(self.work, self.origin)
+        self.approvals = {}
+        trust(self)
         patcher = mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "Synergie-ITCI/saksham",
                                                "GITHUB_STEP_SUMMARY": str(base / "summary")})
         patcher.start()
         self.addCleanup(patcher.stop)
-        pause = mock.patch.object(run, "RETRY_SECONDS", 0)
-        pause.start()
-        self.addCleanup(pause.stop)
+        for module in (run, release_aws):
+            pause = mock.patch.object(module, "RETRY_SECONDS", 0)
+            pause.start()
+            self.addCleanup(pause.stop)
 
     def commit(self, files, branch):
         sh(self.work, "checkout", "-q", "-B", branch)
@@ -230,16 +263,28 @@ class ReleaseTests(unittest.TestCase):
     def stage(self, files):
         sha = self.commit(files, "staging")
         sh(self.runner, "fetch", "-q", "origin")
-        self.quiet(run.stage, self.api, self.runner, self.hosts["staging"], sha)
+        self.quiet(run.stage, self.api, self.runner, self.hosts["staging"], saksham, sha)
         candidate = [d for d in self.api.deployments if d["sha"] == sha][-1]["payload"]["candidate"]
         return sha, candidate["artifact_sha256"]
 
-    def approve(self, release, age=timedelta(0)):
-        self.api.requested = self.api.tick()
-        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ID": str(self.api.run_id),
-               "RELEASE_INPUT": release}
-        return self.quiet(run.produce, self.api, self.runner, self.hosts["production"], env,
+    def approval(self, release):
+        """The owner signs once for a release value; submitting it again is the same approval."""
+        if release not in self.approvals:
+            sha, digest, *flag = release.split(":")
+            self.api.tick()
+            self.approvals[release] = signed(self.owner, authority.approval_document(
+                REPOSITORY, sha, digest, flag == ["destructive"], self.api.clock))
+        return self.approvals[release]
+
+    def submit(self, value, age=timedelta(0), event="workflow_dispatch"):
+        self.api.run_id += 1
+        env = {"GITHUB_EVENT_NAME": event, "GITHUB_RUN_ID": str(self.api.run_id),
+               "AUTHORIZATION_INPUT": value, "GITHUB_REPOSITORY": REPOSITORY}
+        return self.quiet(run.produce, self.api, self.runner, self.hosts["production"], saksham, env,
                           now=self.api.clock + timedelta(minutes=1) + age)
+
+    def approve(self, release, age=timedelta(0)):
+        return self.submit(self.approval(release), age)
 
     def live(self, env="production"):
         return self.quiet(self.hosts[env].live)
@@ -259,7 +304,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.live(), sha)
         self.assertEqual(self.api.merged, [sha])
         self.assertEqual((self.state / "production.applied").read_text(), "023_note\n")
-        self.assertEqual(len(list((self.store / "db" / "production").glob("*.sql.gz"))), 1)
+        self.assertEqual(len(list((self.store / "db" / "production").glob("*.backup.gz"))), 1)
         self.assertEqual(list(Path(self.settings["production"]["WORK_DIR"]).glob("db.*")), [])
         installed = list((self.store / "releases" / sha).glob("*.bundle"))
         self.assertEqual([release_aws.sha256_file(installed[0])], [digest])
@@ -280,15 +325,36 @@ class ReleaseTests(unittest.TestCase):
         self.assert_refused(f"{first}:{first_digest}", "staging has moved")
         self.assert_refused(f"{second}:{first_digest}", "commit and artifact")
         self.assert_refused(f"{'0' * 40}:{second_digest}", "no healthy staging")
-        self.assert_refused("latest", "release must be")
 
-    def test_other_actor_rerun_and_failed_check(self):
+    def test_nothing_but_the_owners_signature_starts_production(self):
         sha, digest = self.stage({"index.php": "v2"})
-        self.api.actor = {"login": "dev", "id": 1}
-        self.assert_refused(f"{sha}:{digest}", "Executive Release Authority")
-        self.api.actor, self.api.attempt = dict(OWNER), 2
-        self.assert_refused(f"{sha}:{digest}", "first attempt")
-        self.api.attempt, self.api.check = 1, "failure"
+        document = authority.approval_document(REPOSITORY, sha, digest, False, self.api.clock)
+        for value, event in (("", "workflow_dispatch"),
+                             (f"{sha}:{digest}", "workflow_dispatch"),  # what an agent can type
+                             (signed(keypair(self.keys, "agent"), document), "workflow_dispatch"),
+                             (signed(self.owner, document), "push")):
+            with self.subTest(value=value[:30], event=event), self.assertRaises(run.Refused):
+                self.submit(value, event=event)
+        self.signers.write_text("# none registered\n")
+        with self.assertRaisesRegex(run.Refused, "no executive signing key"):
+            self.submit(signed(self.owner, document))
+        self.assertEqual(self.live(), self.old)
+        self.assertEqual(self.api.merged, [])
+        self.assertEqual([d for d in self.api.deployments if d["environment"] == "release-production"], [])
+
+    def test_an_approval_cannot_be_stretched_or_widened(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        long = authority.request(REPOSITORY, sha, digest, [], 1, 24, "Approve for Production",
+                                 self.api.clock, kind="approval")
+        for document in (long.replace('"uses": 1', '"uses": 3'),
+                         long.replace('"rules": []', '"rules": ["required-checks"]'),
+                         long.replace('"not_after": "2026-12', '"not_after": "2027-12')):
+            with self.assertRaisesRegex(run.Refused, "not authorized"):
+                self.submit(signed(self.owner, document))
+
+    def test_failed_check(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        self.api.check = "failure"
         self.assert_refused(f"{sha}:{digest}", "required check")
 
     def test_records_not_written_by_the_workflow_are_ignored(self):
@@ -309,7 +375,7 @@ class ReleaseTests(unittest.TestCase):
         text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Destructive or irreversible", text)
         self.assertIn("DELETE FROM users", text)
-        self.assertIn(f"release = {sha}:{digest}:destructive", text)
+        self.assertIn(f"--commit {sha} --artifact {digest} --destructive --submit", text)
         self.assert_refused(f"{sha}:{digest}", "does not accept")
         self.assertEqual(self.approve(f"{sha}:{digest}:destructive"), "deployed")
 
@@ -340,7 +406,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.live(), self.old)
         (self.state / "fail-migration").unlink()
         (self.state / "fail-backup").write_text("")
-        self.api.run_id += 1
+        with self.assertRaisesRegex(run.Refused, "already been used"):  # failure consumed it
+            self.approve(f"{sha}:{digest}")
+        self.approvals.clear()  # the owner signs again
         self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
         self.assertEqual(self.live(), self.old)
 
@@ -402,6 +470,31 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
         self.assertEqual(self.live(), self.old)
 
+    def test_what_application_code_prints_is_never_executed(self):
+        host, planted = self.hosts["production"], Path(self.settings["production"]["APP_DIR"]) / "planted"
+        (self.state / "hostile").write_text(f"$(touch {planted})\nH=$(touch {planted})\nX $(touch {planted})\n")
+        self.assertTrue(self.quiet(host.backup))
+        (self.state / "hostile-size").write_text(f"a[$(touch {planted})]\n")
+        with self.assertRaises(RuntimeError):
+            self.quiet(host.backup)
+        self.assertFalse(planted.exists())
+
+    def test_application_code_runs_only_through_the_unprivileged_runner(self):
+        base = Path(self.settings["production"]["APP_DIR"]).parent
+        seen, bin_dir = base / "ran-as", base / "bin"
+        (bin_dir / "sudo").write_text('#!/bin/bash\nshift\nwhile [[ "$1" == *=* ]]; do export "$1"; shift; done\nexec "$@"\n')
+        (bin_dir / "app-runner").write_text(f'#!/bin/bash\necho "$1" >> {seen}\nexec php "$@"\n')
+        for name in ("sudo", "app-runner"):
+            (bin_dir / name).chmod(0o755)
+        aws = self.hosts["production"].aws
+        aws.document = release_aws.document(
+            "saksham", "production", "ubuntu", self.settings["production"]["APP_DIR"], str(base / "logs"),
+            "http://x/", self.settings["production"]["WORK_DIR"], str(bin_dir / "app-runner"))
+        self.quiet(self.hosts["production"].run, "install", Sha=self.old, Attempt="a",
+                   Migrations="023_note")
+        self.assertIn("scripts/run_migrations.php", seen.read_text())
+        self.assertIn("-r", seen.read_text())
+
     def test_no_release_path_restores_a_database(self):
         actions = release_aws.PARAMETERS["Action"]
         self.assertEqual(actions, r"^(live|preflight|fetch|applied|backup|install|healthy|restore)$")
@@ -416,7 +509,7 @@ class ReleaseTests(unittest.TestCase):
         def corrupt(parameters):
             output = real(parameters)
             if parameters["Action"] == "backup":
-                (stored,) = (aws.store / "db" / "production").glob("*.sql.gz")
+                (stored,) = (aws.store / "db" / "production").glob("*.backup.gz")
                 data = bytearray(stored.read_bytes())
                 data[-1] ^= 1  # same size, different content
                 stored.write_bytes(bytes(data))
@@ -481,11 +574,12 @@ class ReleaseTests(unittest.TestCase):
         aws = self.hosts["production"].aws
         for parameters in ({"Action": "live; id"}, {"Action": "restore", "Sha": "$(id)"},
                            {"Action": "fetch", "Url": "https://x/\"; id; \""},
-                           {"Action": "install", "Migrations": "001_a; id"}):
+                           {"Action": "install", "Migrations": "001_a; id"},
+                           {"Action": "install", "Migrations": "-rf"}):
             with self.assertRaisesRegex(RuntimeError, "parameter rejected"):
                 aws.run(parameters)
         with self.assertRaises(ValueError):
-            release_aws.document("production", "ubuntu", "/a; id", "/l", "https://x/", "/w")
+            release_aws.document("saksham", "production", "ubuntu", "/a; id", "/l", "https://x/", "/w")
 
     def test_preflight_needs_writable_git_directories_not_writable_objects(self):
         app = Path(self.settings["production"]["APP_DIR"])
@@ -507,33 +601,11 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.quiet(self.hosts["production"].preflight)
 
-    def test_developer_promotion_needs_the_owner_review_after_staging(self):
-        sha, _ = self.stage({"index.php": "v2"})
-        self.api.call("pulls/9/merge", {"sha": sha, "merge_method": "merge"}, "PUT")
-        merge = sh(self.origin, "rev-parse", "main")
-        pull = {"number": 9, "base": {"ref": "main"}, "merged_at": "x", "merge_commit_sha": merge,
-                "user": {"login": "dev", "id": 1}, "head": {"sha": sha}}
-        original = self.api.call
-        self.api.call = lambda path, *a: [pull] if path == f"commits/{merge}/pulls" else original(path, *a)
-        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_SHA": merge}
-        produce = lambda: self.quiet(run.produce, self.api, self.runner, self.hosts["production"], env,
-                                     now=self.api.clock + timedelta(minutes=1))
-        self.assertEqual(produce(), "none")  # no review
-        review = {"id": 77, "user": dict(OWNER), "state": "APPROVED", "commit_id": self.old,
-                  "submitted_at": self.api.tick()}
-        self.api.reviews = [review]
-        self.assertEqual(produce(), "none")  # review of another commit
-        review["commit_id"] = sha
-        self.assertEqual(produce(), "deployed")
-        self.assertEqual(self.live(), sha)
-
-
-class SqlTests(unittest.TestCase):
     def test_only_additive_statements_pass(self):
         for sql in ("ALTER TABLE `a` ADD COLUMN `x` VARCHAR(20) NULL, ADD INDEX i (x);",
                     "ALTER TABLE a ADD x INT NOT NULL DEFAULT 0;", "CREATE INDEX i ON a (x);",
                     "-- note; DROP TABLE a\\nCREATE TABLE IF NOT EXISTS t (x INT COMMENT 'drop; delete');"):
-            self.assertEqual(release_sql.unsafe_statements(sql.replace("\\n", "\n")), [], sql)
+            self.assertEqual(sql_risk.unsafe_statements(sql.replace("\\n", "\n")), [], sql)
 
     def test_everything_else_needs_separate_authorization(self):
         for sql in ("DROP TABLE a;", "DELETE FROM a;", "UPDATE a SET x=1;", "TRUNCATE a;",
@@ -545,7 +617,7 @@ class SqlTests(unittest.TestCase):
                     "CREATE TABLE IF NOT EXISTS t AS SELECT * FROM a;", "/*!50000 DROP TABLE a */;",
                     "SET @s = 'DROP TABLE a'; PREPARE p FROM @s; EXECUTE p;", "", "-- only a comment",
                     "CREATE INDEX i ON a (x); DROP TABLE a", "ALTER TABLE a ADD x INT; 'unterminated"):
-            self.assertTrue(release_sql.unsafe_statements(sql), sql)
+            self.assertTrue(sql_risk.unsafe_statements(sql), sql)
 
 
 if __name__ == "__main__":

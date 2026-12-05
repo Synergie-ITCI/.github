@@ -1,33 +1,27 @@
 name: Synergie Release
 
-# One release process for every application, whichever person or agent wrote the
-# change. Stage 1 (automatic CI) is the existing required checks. Applications
-# are enabled one at a time; Saksham is the pilot. Inactive until an application
-# adds a caller (see examples/) and the one-approval amendment is approved.
+# One release process for every application, language and agent. Stage 1
+# (automatic CI) is the existing required checks. An application is enabled by
+# its entry in policy/release-applications.json and a caller (see examples/);
+# its adapter and deployment target hold everything specific to it. Inactive
+# until an application adds a caller and the one-approval amendment is approved.
 #
-# GitHub OIDC -> scoped IAM role -> fixed SSM document. No stored credentials; the server is reached only through SSM.
+# Cloud access is temporary credentials through OIDC for a scoped role. No stored keys.
 on:
   workflow_call:
     inputs:
-      release:
-        description: 'Value printed in the staging summary'
+      application: {required: true, type: string}
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
         required: false
         type: string
         default: ''
-      override:
-        description: 'Signed Executive Override, if one applies'
-        required: false
-        type: string
-        default: ''
-      aws_region: {required: true, type: string}
-      artifact_bucket: {required: true, type: string}
-      artifact_prefix: {required: true, type: string}
-      managed_node: {required: true, type: string}
-      staging_role_arn: {required: true, type: string}
-      staging_document: {required: true, type: string}
+      aws_region: {required: false, type: string, default: ''}
+      staging_role_arn: {required: false, type: string, default: ''}
+      staging_target: {required: true, type: string}
       staging_url: {required: true, type: string}
-      production_role_arn: {required: true, type: string}
-      production_document: {required: true, type: string}
+      production_role_arn: {required: false, type: string, default: ''}
+      production_target: {required: true, type: string}
 
 permissions:
   contents: read
@@ -35,16 +29,16 @@ permissions:
 jobs:
   staging:
     name: Staging and acceptance
-    if: github.repository == 'Synergie-ITCI/saksham' && github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    environment: saksham-staging
+    environment: ${{ inputs.application }}-staging
     permissions:
       contents: read
       deployments: write
       id-token: write
     concurrency:
-      group: synergie-release-staging
+      group: synergie-release-${{ inputs.application }}-staging
       cancel-in-progress: false
     steps:
       - name: Checkout application
@@ -59,6 +53,7 @@ jobs:
           path: .release-tooling
           persist-credentials: false
       - name: Temporary AWS credentials
+        if: inputs.staging_role_arn != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.staging_role_arn }}
@@ -66,39 +61,32 @@ jobs:
       - name: Deploy to staging and verify
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          AWS_REGION: ${{ inputs.aws_region }}
-          ARTIFACT_BUCKET: ${{ inputs.artifact_bucket }}
-          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
-          MANAGED_NODE: ${{ inputs.managed_node }}
-          SSM_DOCUMENT: ${{ inputs.staging_document }}
+          APPLICATION: ${{ inputs.application }}
+          TARGET_SETTINGS: ${{ inputs.staging_target }}
           STAGING_URL: ${{ inputs.staging_url }}
           TOOLING_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
           test -n "$TOOLING_SHA"
-          python3 -m pip install --quiet boto3==1.40.61
+          (cd "$RUNNER_TEMP" && python3 -m pip install --quiet boto3==1.40.61)  # never from the application directory
           python3 -B .release-tooling/tools/release_run.py staging
 
   production:
     name: Approve for Production and deploy
     if: >-
-      github.repository == 'Synergie-ITCI/saksham' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' &&
-        (inputs.override != '' ||
-         (github.actor == 'SaurabhVermaIN' && github.triggering_actor == 'SaurabhVermaIN'))))
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.authorization != ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: saksham-production
+    environment: ${{ inputs.application }}-production
     permissions:
-      actions: read
       checks: read
       contents: write
       deployments: write
       id-token: write
       pull-requests: write
     concurrency:
-      group: synergie-release-production
+      group: synergie-release-${{ inputs.application }}-production
       cancel-in-progress: false
     steps:
       - name: Checkout application
@@ -113,24 +101,21 @@ jobs:
           path: .release-tooling
           persist-credentials: false
       - name: Temporary AWS credentials
+        if: inputs.production_role_arn != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ inputs.production_role_arn }}
           aws-region: ${{ inputs.aws_region }}
           role-duration-seconds: 3600
-      - name: Verify the approval, deploy, verify and roll back if needed
+      - name: Verify the authorization, deploy, verify and roll back if needed
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_INPUT: ${{ inputs.release }}
-          OVERRIDE_INPUT: ${{ inputs.override }}
-          AWS_REGION: ${{ inputs.aws_region }}
-          ARTIFACT_BUCKET: ${{ inputs.artifact_bucket }}
-          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
-          MANAGED_NODE: ${{ inputs.managed_node }}
-          SSM_DOCUMENT: ${{ inputs.production_document }}
+          AUTHORIZATION_INPUT: ${{ inputs.authorization }}
+          APPLICATION: ${{ inputs.application }}
+          TARGET_SETTINGS: ${{ inputs.production_target }}
           TOOLING_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
           test -n "$TOOLING_SHA"
-          python3 -m pip install --quiet boto3==1.40.61
+          (cd "$RUNNER_TEMP" && python3 -m pip install --quiet boto3==1.40.61)  # never from the application directory
           python3 -B .release-tooling/tools/release_run.py production

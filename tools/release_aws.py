@@ -13,25 +13,30 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 URL_SECONDS = 1800
+RETRY_SECONDS = 5
+# Repeating these cannot change the outcome. Install is never re-sent from here.
+REPEATABLE = {"live", "preflight", "fetch", "applied", "backup", "restore"}
 PARAMETERS = {
     "Action": r"^(live|preflight|fetch|applied|backup|install|healthy|restore)$",
     "Sha": r"^([0-9a-f]{40})?$",
     "Url": r"^((https|file)://[A-Za-z0-9._~:/?&=%+-]+)?$",
     "Digest": r"^([0-9a-f]{64})?$",
-    "Migrations": r"^([0-9]{3}_[A-Za-z0-9_-]+( [0-9]{3}_[A-Za-z0-9_-]+)*)?$",
+    "Migrations": r"^([A-Za-z0-9][A-Za-z0-9._-]*( [A-Za-z0-9][A-Za-z0-9._-]*)*)?$",
     "Attempt": r"^([A-Za-z0-9-]{1,100})?$",
     "Loss": r"^(allowed)?$",
 }
 
 
-def document(environment, owner, app_dir, log_dir, health_url, work_dir, adapter="saksham"):
+def document(adapter, environment, owner, app_dir, log_dir, health_url, work_dir, app_runner=""):
     """Build the fixed Command document for one application environment.
 
     Paths are baked in, so a caller can choose only the validated parameters.
     """
     values = {"APP_DIR": app_dir, "LOG_DIR": log_dir, "HEALTH_URL": health_url,
               "WORK_DIR": work_dir, "DEPLOY_ENV": environment}
-    for value in [owner, *values.values()]:
+    if app_runner:  # runs the application's own code as an unprivileged user
+        values["APP_RUNNER"] = app_runner
+    for value in [adapter, owner, *values.values()]:
         if not re.fullmatch(r"[A-Za-z0-9._:/-]+", value):
             raise ValueError(f"unsafe document setting: {value!r}")
     if environment not in ("staging", "production"):
@@ -127,11 +132,85 @@ class Aws:
         return result["StandardOutputContent"].strip()
 
 
+class Host:
+    """Deployment target "ssm-host": a managed server driven only through its fixed SSM document."""
+
+    def __init__(self, aws, environment):
+        self.aws, self.environment = aws, environment
+        self.migrations, self.artifact, self.label = [], None, "release"
+        self.destructive, self.hold = False, False
+        self.report, self.backup_object = "", "not taken"
+
+    def run(self, action, **parameters):
+        attempts = 3 if action in REPEATABLE else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self.aws.run({"Action": action, **parameters})
+            except Exception as exc:
+                print(f"host {action} failed (attempt {attempt} of {attempts}): {str(exc)[-400:]}")
+                if attempt < attempts:
+                    time.sleep(RETRY_SECONDS)
+        raise RuntimeError(f"host {action} failed") from None
+
+    def live(self):
+        return self.run("live")
+
+    def preflight(self):
+        self.run("preflight")
+
+    def store(self, sha, digest, path):
+        """Keep the artifact built at staging; it is never overwritten."""
+        self.aws.put_artifact(f"releases/{sha}/{digest}.bundle", path)
+
+    def fetch(self, sha, digest):
+        """Give the host the stored artifact; it checks the digest before using it."""
+        self.artifact = (sha, digest)
+        self.run("fetch", Sha=sha, Digest=digest,
+                 Url=self.aws.get_url(f"releases/{sha}/{digest}.bundle"))
+
+    def applied(self):
+        return set(self.run("applied").split())
+
+    def backup(self):
+        """Off-host state backup; true only if the stored bytes are the bytes taken."""
+        # db/ expires after the standard release retention; held/ is kept for longer by override.
+        name = f"{'held' if self.hold else 'db'}/{self.environment}/{self.label}.backup.gz"
+        digest, size = self.run("backup", Url=self.aws.put_url(name)).split()[-2:]
+        self.backup_object, self.backup_digest = name, digest
+        return int(size) > 0 and self.aws.digest(name) == (digest, int(size))
+
+    def install(self, sha, digest):
+        if self.artifact != (sha, digest):
+            raise RuntimeError("the approved artifact is not on the host")
+        report = self.run("install", Sha=sha, Migrations=" ".join(self.migrations),
+                          Attempt=self.label, Loss="allowed" if self.destructive else "")
+        self.report = report
+        if report:
+            print(report)
+
+    def healthy(self):
+        try:
+            self.run("healthy")
+        except RuntimeError:
+            return False
+        return True
+
+    def restore(self, sha):
+        self.run("restore", Sha=sha)
+
+
+def from_settings(environment, settings):
+    """Build the target from the workflow's settings for one environment."""
+    aws = Aws(settings["region"], settings["bucket"], settings["prefix"], settings["node"], settings["document"])
+    return Host(aws, environment)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Print a fixed SSM document for review.")
-    for name in ("environment", "owner", "app-dir", "log-dir", "health-url", "work-dir"):
+    for name in ("adapter", "environment", "owner", "app-dir", "log-dir", "health-url", "work-dir"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--app-runner", default="")
     args = parser.parse_args()
-    print(json.dumps(document(args.environment, args.owner, args.app_dir, args.log_dir,
-                              args.health_url, args.work_dir), indent=2))
+    print(json.dumps(document(args.adapter, args.environment, args.owner, args.app_dir, args.log_dir,
+                              args.health_url, args.work_dir, args.app_runner), indent=2))

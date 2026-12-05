@@ -5,18 +5,14 @@ name: Deploy Saksham
 
 on:
   push:
-    branches: [staging, main]
+    branches: [staging]
   workflow_dispatch:
     inputs:
-      release:
-        description: 'Approve for Production: paste the value from the staging summary'
-        required: false
-      override:
-        description: 'Signed Executive Override (leave empty for a normal release)'
-        required: false
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: true
 
 permissions:
-  actions: read
   checks: read
   contents: write
   deployments: write
@@ -27,14 +23,11 @@ jobs:
   release:
     uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
     with:
-      release: ${{ inputs.release }}
-      override: ${{ inputs.override }}
+      application: saksham
+      authorization: ${{ inputs.authorization }}
       aws_region: ap-south-1
-      artifact_bucket: ${{ vars.RELEASE_BUCKET }}
-      artifact_prefix: ${{ vars.RELEASE_PREFIX }}
-      managed_node: ${{ vars.RELEASE_MANAGED_NODE }}
       staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
-      staging_document: ${{ vars.RELEASE_STAGING_DOCUMENT }}
+      staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
       staging_url: ${{ vars.RELEASE_STAGING_URL }}
       production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
-      production_document: ${{ vars.RELEASE_PRODUCTION_DOCUMENT }}
+      production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}

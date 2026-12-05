@@ -1,16 +1,15 @@
 """Four-stage release: the one production approval, and deploy with rollback.
 
-Pure logic with no network access. A release workflow supplies facts it read
-from GitHub and a host adapter; nothing here approves, merges or dispatches.
+Pure logic with no network access, knowing nothing about any application. The
+runner supplies facts; nothing here approves, merges or dispatches.
 Every check fails closed: a missing or unexpected fact is a refusal.
 """
 
 import re
 from datetime import datetime, timedelta, timezone
 
-OWNER_LOGIN = "SaurabhVermaIN"
-OWNER_ID = 52234089
 APPROVAL_LIFETIME = timedelta(hours=24)
+CLOCK_SKEW = timedelta(minutes=5)
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -20,11 +19,6 @@ def _time(value):
     if parsed.utcoffset() is None:
         raise ValueError("time without zone")
     return parsed
-
-
-def _owner(actor):
-    return (isinstance(actor, dict) and actor.get("login") == OWNER_LOGIN
-            and actor.get("id") == OWNER_ID)
 
 
 def _candidate_errors(c):
@@ -81,7 +75,7 @@ def _authorize(facts, now):
     if not DIGEST.fullmatch(str(production["rollback_artifact_sha256"])):
         errors.append("rollback artifact is not retained")
     accepted = "destructive-migrations" in waived if override else approval.get("accepts_destructive") is True
-    return errors + _database_errors(facts["database"], c, accepted, waived)
+    return errors + _data_errors(facts["data"], c, accepted, waived)
 
 
 def _override_errors(facts, c):
@@ -96,48 +90,41 @@ def _override_errors(facts, c):
 
 
 def _approval_errors(facts, c, now):
-    """One approval by the owner, whoever wrote the pull request: a review of this
-    head, or a dispatch naming this commit. GitHub does not let an author submit
-    an approving review, so for the owner's own pull requests it is the dispatch."""
+    """The owner's signed approval of this commit and artifact, given after healthy staging.
+
+    The signature was verified already. Which GitHub account or agent submitted it
+    does not matter, and no GitHub review or workflow run counts without it.
+    """
     approval, errors = facts["approval"], []
-    if not _owner(approval["actor"]):
-        errors.append("approval is not from the Executive Release Authority")
-    if approval["kind"] == "review":
-        if approval["state"] != "APPROVED" or approval["commit_id"] != c["sha"]:
-            errors.append("review does not approve this exact commit")
-    elif approval["kind"] == "dispatch":
-        if (approval["candidate_sha"] != c["sha"]
-                or approval["candidate_artifact_sha256"] != c["artifact_sha256"]
-                or approval["run_attempt"] != 1):
-            errors.append("dispatch does not name this commit and artifact on its first attempt")
-        if approval["ref"] != "refs/heads/main" or approval["event"] != "workflow_dispatch":
-            errors.append("dispatch did not come from the protected branch")
-    else:
-        errors.append("unknown approval kind")
+    if approval["kind"] != "signed":
+        return ["unknown authorization kind"]
+    if (approval["candidate_sha"] != c["sha"]
+            or approval["candidate_artifact_sha256"] != c["artifact_sha256"]):
+        errors.append("approval does not name this commit and artifact")
     given = _time(approval["at"])
     if given <= _time(facts["staging"]["verified_at"]):
         errors.append("approval predates the verified staging deployment")
-    if not timedelta(0) <= now - given < APPROVAL_LIFETIME:
+    if not -CLOCK_SKEW <= now - given < APPROVAL_LIFETIME:
         errors.append("approval is expired or in the future")
     if approval["id"] in facts["consumed_approvals"]:
         errors.append("approval has already been used")
     return errors
 
 
-def _database_errors(database, candidate, accepts_destructive, waived):
+def _data_errors(data, candidate, accepts_destructive, waived):
     """Every migration travels with the one approval if it can be run and recovered from.
 
     It must be disclosed, runnable and rehearsed on staging. A destructive or
     irreversible one must also be accepted in the approval that discloses it.
     """
     errors = []
-    if database["dependency_changes"] is not False:
+    if data["dependency_changes"] is not False:
         errors.append("dependencies changed; they are not part of the tested artifact")
-    if database["edited_applied"]:
+    if data["edited_applied"]:
         errors.append("an already applied migration was edited")
     disclosed = {(m["name"], m["sha256"]) for m in candidate["migrations"]}
-    rehearsed = {(m["name"], m["sha256"]) for m in database["rehearsed"]}
-    for migration in database["pending"]:
+    rehearsed = {(m["name"], m["sha256"]) for m in data["rehearsed"]}
+    for migration in data["pending"]:
         key = (migration["name"], migration["sha256"])
         if migration["runnable"] is not True:
             errors.append(f"migration cannot be run safely on its own: {key[0]}")
