@@ -1,4 +1,4 @@
-"""Saksham resolves to the exact protected reconciliation QA release."""
+"""Saksham resolves to the governed four-stage release."""
 
 import json
 import sys
@@ -16,8 +16,8 @@ class SakshamQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/saksham")
-        self.assertEqual(release, "pr-qa-v1-rc416")
-        self.assertEqual(entry, {"commit": "d872fe26555201ca54696a8946f2b077ffe46b43"})
+        self.assertEqual(release, "pr-qa-v1-rc545")
+        self.assertEqual(entry, {"commit": "d713d24fc79526bf3b450efccc707a255524138e"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
