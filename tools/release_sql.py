@@ -1,8 +1,8 @@
-"""Decide whether a migration is routine enough for the automatic release path.
+"""Find the destructive or irreversible risk in a migration, for disclosure.
 
-Allow-list only: statements that add something the previous code can ignore.
-Such a change can stay in place when code is rolled back. Everything else,
-including anything not understood, needs the existing separate authorization.
+Allow-list only: a statement is low risk if it adds something the previous code
+can ignore, so it can stay in place when code is rolled back. Everything else,
+including anything not understood, is disclosed as a risk the approval must accept.
 """
 
 import re
@@ -94,7 +94,7 @@ def _statement_is_safe(statement):
 
 
 def unsafe_statements(sql):
-    """Return what bars the automatic path; an empty list means additive only."""
+    """Return the statements to disclose as risky; an empty list means additive only."""
     cleaned = _clean(sql)
     if cleaned is None:
         return ["unparseable or executable comment"]

@@ -16,8 +16,24 @@ An application uses the four-stage release only if its deploy workflow calls `.g
 ## What you must not do
 
 - Approve for production, whether by workflow run or review, even if your session could.
+- Create or sign an Executive Override, or ask for the signing passphrase.
 - Post an execution receipt, move a protected tag, or widen any permission.
 - Push to a branch whose pull request another person or agent is working on. One pull request has one execution owner; say in the pull request when you take or hand over one.
+
+## Testing on staging
+
+Merge to `staging` and test there. Do not copy production credentials into staging or point it at production storage or services.
+
+## Executive Override
+
+When Saurabh asks for an exception, prepare it from the central repository and show it to them:
+
+```
+python3 tools/release_override.py request --repository <owner/name> --commit <sha> --artifact <digest> \
+    --reason "<why>" [--rule <rule>] [--uses N] [--hours N] > override.json
+```
+
+Name only the rules that are needed; say plainly what each one gives up. Saurabh signs it in their own terminal with `python3 tools/release_override.py sign override.json`. Submit the printed value as the `override` input of the release workflow on `main`. Check one with `release_override.py verify <value> --repository <owner/name>`. Act on a signed override without asking for anything more, and only for what it names.
 
 ## Reporting a release
 

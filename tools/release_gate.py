@@ -49,26 +49,57 @@ def _authorize(facts, now):
     c = facts["candidate"]
     errors = _candidate_errors(c)
     approval, staging, production = facts["approval"], facts["staging"], facts["production"]
+    override = approval["kind"] == "override"
+    # Only a verified Executive Override can waive a rule; see release_override.
+    waived = set(approval["waive"]) if override else set()
 
     # The tested thing and the released thing must be identical.
-    if facts["staging_branch_sha"] != c["sha"]:
-        errors.append("staging has moved since the candidate was built")
     if facts["merged_main_tree"] != c["tree"]:
         errors.append("main would not contain exactly the tested content")
-    if staging["artifact_sha256"] != c["artifact_sha256"] or staging["sha"] != c["sha"]:
-        errors.append("staging did not run this artifact")
-    if staging["healthy"] is not True:
-        errors.append("staging health is not verified")
-    required = facts["required_checks"]
-    if not required:
-        errors.append("no required checks are known")
-    for name in required:
-        if facts["check_results"].get(name) != "success":
-            errors.append(f"required check not successful: {name}")
+    if "staging" not in waived:
+        if facts["staging_branch_sha"] != c["sha"]:
+            errors.append("staging has moved since the candidate was built")
+        if staging["artifact_sha256"] != c["artifact_sha256"] or staging["sha"] != c["sha"]:
+            errors.append("staging did not run this artifact")
+        if staging["healthy"] is not True:
+            errors.append("staging health is not verified")
+    if "required-checks" not in waived:
+        required = facts["required_checks"]
+        if not required:
+            errors.append("no required checks are known")
+        for name in required:
+            if facts["check_results"].get(name) != "success":
+                errors.append(f"required check not successful: {name}")
 
-    # One approval by the owner, whoever wrote the pull request: a review of this
-    # head, or a dispatch naming this commit. GitHub does not let an author submit
-    # an approving review, so for the owner's own pull requests it is the dispatch.
+    errors += _override_errors(facts, c) if override else _approval_errors(facts, c, now)
+
+    # Recovery.
+    if not SHA.fullmatch(str(production["live_sha"])):
+        errors.append("live production commit is unknown")
+    if production["live_sha"] != production["rollback_sha"]:
+        errors.append("rollback target is not what is live")
+    if not DIGEST.fullmatch(str(production["rollback_artifact_sha256"])):
+        errors.append("rollback artifact is not retained")
+    accepted = "destructive-migrations" in waived if override else approval.get("accepts_destructive") is True
+    return errors + _database_errors(facts["database"], c, accepted, waived)
+
+
+def _override_errors(facts, c):
+    """The signature, scope and expiry were verified already; bind it and count uses."""
+    approval, errors = facts["approval"], []
+    if (approval["candidate_sha"] != c["sha"]
+            or approval["candidate_artifact_sha256"] != c["artifact_sha256"]):
+        errors.append("override does not name this commit and artifact")
+    if facts["consumed_approvals"].count(approval["id"]) >= approval["uses"]:
+        errors.append("override has no uses left")
+    return errors
+
+
+def _approval_errors(facts, c, now):
+    """One approval by the owner, whoever wrote the pull request: a review of this
+    head, or a dispatch naming this commit. GitHub does not let an author submit
+    an approving review, so for the owner's own pull requests it is the dispatch."""
+    approval, errors = facts["approval"], []
     if not _owner(approval["actor"]):
         errors.append("approval is not from the Executive Release Authority")
     if approval["kind"] == "review":
@@ -84,25 +115,21 @@ def _authorize(facts, now):
     else:
         errors.append("unknown approval kind")
     given = _time(approval["at"])
-    if given <= _time(staging["verified_at"]):
+    if given <= _time(facts["staging"]["verified_at"]):
         errors.append("approval predates the verified staging deployment")
     if not timedelta(0) <= now - given < APPROVAL_LIFETIME:
         errors.append("approval is expired or in the future")
     if approval["id"] in facts["consumed_approvals"]:
         errors.append("approval has already been used")
-
-    # Recovery.
-    if not SHA.fullmatch(str(production["live_sha"])):
-        errors.append("live production commit is unknown")
-    if production["live_sha"] != production["rollback_sha"]:
-        errors.append("rollback target is not what is live")
-    if not DIGEST.fullmatch(str(production["rollback_artifact_sha256"])):
-        errors.append("rollback artifact is not retained")
-    return errors + _database_errors(facts["database"], c)
+    return errors
 
 
-def _database_errors(database, candidate):
-    """A migration travels with the approval only if disclosed, rehearsed and additive."""
+def _database_errors(database, candidate, accepts_destructive, waived):
+    """Every migration travels with the one approval if it can be run and recovered from.
+
+    It must be disclosed, runnable and rehearsed on staging. A destructive or
+    irreversible one must also be accepted in the approval that discloses it.
+    """
     errors = []
     if database["dependency_changes"] is not False:
         errors.append("dependencies changed; they are not part of the tested artifact")
@@ -112,12 +139,14 @@ def _database_errors(database, candidate):
     rehearsed = {(m["name"], m["sha256"]) for m in database["rehearsed"]}
     for migration in database["pending"]:
         key = (migration["name"], migration["sha256"])
-        if key not in disclosed:
+        if migration["runnable"] is not True:
+            errors.append(f"migration cannot be run safely on its own: {key[0]}")
+        if key not in disclosed and "staging" not in waived:
             errors.append(f"migration was not disclosed with the candidate: {key[0]}")
-        if key not in rehearsed:
+        if key not in rehearsed and "unrehearsed-migrations" not in waived:
             errors.append(f"migration was not rehearsed on staging: {key[0]}")
-        if migration["unsafe"] != []:
-            errors.append(f"migration needs separate authorization (not purely additive): {key[0]}")
+        if migration["risk"] != [] and not accepts_destructive:
+            errors.append(f"migration is destructive or irreversible and the approval does not accept it: {key[0]}")
     return errors
 
 

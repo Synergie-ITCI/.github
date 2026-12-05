@@ -25,6 +25,8 @@ Pull requests authored by the verified GitHub identity `SaurabhVermaIN` are exem
 - GitHub Branch Protection and repository rulesets remain authoritative.
 - Administrator bypass must never be automatic or used as the normal implementation of this policy.
 
+The Executive Release Authority may grant scoped exceptions to standard rules. See "Executive Override" in `company-branch-release-governance.md`. It is distinct from the PR QA engine's record-only emergency override.
+
 ## Standard Developer PR
 
 For pull requests opened by any developer other than the Executive Release Authority:

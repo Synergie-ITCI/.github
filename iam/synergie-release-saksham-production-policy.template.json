@@ -31,7 +31,10 @@
         "s3:GetObject",
         "s3:PutObject"
       ],
-      "Resource": "arn:aws:s3:::<BUCKET>/<PREFIX>/db/production/*"
+      "Resource": [
+        "arn:aws:s3:::<BUCKET>/<PREFIX>/db/production/*",
+        "arn:aws:s3:::<BUCKET>/<PREFIX>/held/production/*"
+      ]
     }
   ]
 }

@@ -28,12 +28,17 @@ OWNER = {"login": "SaurabhVermaIN", "id": 52234089}
 BOT = {"login": "github-actions[bot]"}
 STUB_PHP = """#!/bin/bash
 if [ "$1" = scripts/run_migrations.php ]; then
+  echo "$2" >> "$STATE/$DEPLOY_ENV.runs"
   [ -f "$STATE/fail-migration" ] && exit 1
+  [ -f "$STATE/drops-column" ] && : > "$STATE/$DEPLOY_ENV.dropped"
   echo "$2" >> "$STATE/$DEPLOY_ENV.applied"; exit 0
 fi
 [ -f "$STATE/silent-php" ] && exit 0
 case "$2" in
   *"SELECT version"*) cat "$STATE/$DEPLOY_ENV.applied" 2>/dev/null ;;
+  *information_schema.columns*) echo "column users.id"; [ -f "$STATE/$DEPLOY_ENV.dropped" ] || echo "column users.name" ;;
+  *"SUM(data_length"*) echo 1000 ;;
+  *"SHOW FULL TABLES"*) echo users ;;
   *escapeshellarg*) printf "H=h\\nP=1\\nU=u\\nW=w\\nD=d\\n" ;;
 esac
 printf "\\n--db-ok--\\n"
@@ -44,10 +49,14 @@ if [ -f broken ]; then echo 'Fatal error'; else echo '<html>Saksham</html>'; fi
 """
 STUB_DUMP = """#!/bin/bash
 [ -f "$STATE/fail-backup" ] && exit 2
+[ -f "$STATE/partial-dump" ] || echo 'CREATE TABLE `users` ('
 echo '-- Dump completed'
 """
 
 
+STUB_FLOCK = """#!/bin/bash
+exit 0
+"""
 STUB_RUNUSER = """#!/bin/bash
 shift 3
 exec "$@"
@@ -168,6 +177,8 @@ class ReleaseTests(unittest.TestCase):
         bin_dir.mkdir()
         stubs = [("php", STUB_PHP), ("curl", STUB_CURL), ("mysqldump", STUB_DUMP),
                  ("runuser", STUB_RUNUSER)]
+        if not shutil.which("flock"):
+            stubs.append(("flock", STUB_FLOCK))
         if not shutil.which("sha256sum"):
             stubs.append(("sha256sum", STUB_SHA))
         for name, text in stubs:
@@ -198,6 +209,9 @@ class ReleaseTests(unittest.TestCase):
                                                "GITHUB_STEP_SUMMARY": str(base / "summary")})
         patcher.start()
         self.addCleanup(patcher.stop)
+        pause = mock.patch.object(run, "RETRY_SECONDS", 0)
+        pause.start()
+        self.addCleanup(pause.stop)
 
     def commit(self, files, branch):
         sh(self.work, "checkout", "-q", "-B", branch)
@@ -290,9 +304,17 @@ class ReleaseTests(unittest.TestCase):
         sha = sh(self.work, "rev-parse", "staging")
         self.assert_refused(f"{sha}:{'a' * 64}", "no healthy staging")
 
-    def test_destructive_migration_and_dependency_change_are_refused(self):
+    def test_destructive_migration_is_disclosed_and_covered_by_the_same_approval(self):
         sha, digest = self.stage({self.MIGRATION: "DELETE FROM users;"})
-        self.assert_refused(f"{sha}:{digest}", "separate authorization")
+        text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("Destructive or irreversible", text)
+        self.assertIn("DELETE FROM users", text)
+        self.assertIn(f"release = {sha}:{digest}:destructive", text)
+        self.assert_refused(f"{sha}:{digest}", "does not accept")
+        self.assertEqual(self.approve(f"{sha}:{digest}:destructive"), "deployed")
+
+    def test_edited_migration_and_dependency_change_are_refused(self):
+        sha, digest = self.stage({self.MIGRATION: "DELETE FROM users;"})
         with self.assertRaisesRegex(run.Refused, "023_note"):  # applied files must not change
             self.stage({self.MIGRATION: "CREATE TABLE IF NOT EXISTS t (i INT);"})
         sh(self.work, "reset", "-q", "--hard", sha)
@@ -321,6 +343,70 @@ class ReleaseTests(unittest.TestCase):
         self.api.run_id += 1
         self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
         self.assertEqual(self.live(), self.old)
+
+    def test_schema_removed_by_an_undisclosed_migration_rolls_back(self):
+        sha, digest = self.stage({"index.php": "v2", self.MIGRATION: "CREATE TABLE IF NOT EXISTS t (i INT);"})
+        (self.state / "drops-column").write_text("")
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "rolled_back")
+        self.assertEqual(self.live(), self.old)
+
+    def test_repeating_an_install_never_repeats_a_migration(self):
+        host = self.hosts["production"]
+        send = {"Sha": self.old, "Attempt": "a-1", "Migrations": "023_note"}
+        self.quiet(host.run, "install", **send)
+        self.quiet(host.run, "install", **send)
+        self.assertEqual((self.state / "production.runs").read_text(), "023_note\n")
+        (self.state / "fail-migration").write_text("")
+        send = {"Sha": self.old, "Attempt": "a-2", "Migrations": "024_other"}
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                self.quiet(host.run, "install", **send)
+        self.assertEqual((self.state / "production.runs").read_text(), "023_note\n024_other\n")
+
+    def flaky(self, action, failures):
+        aws = self.hosts["production"].aws
+        real, seen = aws.run, []
+
+        def run_once_connected(parameters):
+            if parameters["Action"] == action:
+                seen.append(action)
+                if len(seen) <= failures:
+                    raise OSError("connection reset")
+            return real(parameters)
+
+        aws.run = run_once_connected
+        return seen
+
+    def test_temporary_failures_are_retried_within_the_same_approval(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        seen = self.flaky("backup", 2)
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "deployed")
+        self.assertEqual(len(seen), 3)
+
+    def test_retries_are_bounded_and_install_is_never_re_sent(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        seen = self.flaky("backup", 99)
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
+        self.assertEqual(len(seen), 3)
+        self.api.run_id += 1
+        sent = self.flaky("install", 99)
+        seen.clear()
+        self.hosts["production"].aws.sent.clear()
+        with self.assertRaises(RuntimeError):
+            self.quiet(self.hosts["production"].run, "install", Sha=self.old)
+        self.assertEqual(len(sent), 1)
+
+    def test_a_dump_missing_a_table_is_not_a_backup(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        (self.state / "partial-dump").write_text("")
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "refused")
+        self.assertEqual(self.live(), self.old)
+
+    def test_no_release_path_restores_a_database(self):
+        actions = release_aws.PARAMETERS["Action"]
+        self.assertEqual(actions, r"^(live|preflight|fetch|applied|backup|install|healthy|restore)$")
+        restore = (ROOT / "tools" / "adapters" / "saksham.sh").read_text().split("  restore)")[1]
+        self.assertNotRegex(restore, r"\bmysql\b|db_php")
 
     def test_backup_whose_stored_bytes_differ_changes_nothing(self):
         sha, digest = self.stage({"index.php": "v2"})

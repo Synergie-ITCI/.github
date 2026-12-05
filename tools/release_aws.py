@@ -19,6 +19,8 @@ PARAMETERS = {
     "Url": r"^((https|file)://[A-Za-z0-9._~:/?&=%+-]+)?$",
     "Digest": r"^([0-9a-f]{64})?$",
     "Migrations": r"^([0-9]{3}_[A-Za-z0-9_-]+( [0-9]{3}_[A-Za-z0-9_-]+)*)?$",
+    "Attempt": r"^([A-Za-z0-9-]{1,100})?$",
+    "Loss": r"^(allowed)?$",
 }
 
 
@@ -41,11 +43,11 @@ def document(environment, owner, app_dir, log_dir, health_url, work_dir, adapter
         'f="$(mktemp)"; trap \'rm -f "$f"\' EXIT',
         f"echo {base64.b64encode(script).decode()} | base64 -d > \"$f\"",
         'chmod 0644 "$f"',
-        'a="{{ Action }}"; s="{{ Sha }}"; u="{{ Url }}"; d="{{ Digest }}"; m="{{ Migrations }}"',
+        'a="{{ Action }}"; s="{{ Sha }}"; u="{{ Url }}"; d="{{ Digest }}"; m="{{ Migrations }}"; t="{{ Attempt }}"; l="{{ Loss }}"',
         'case "$a" in',
         '  fetch) set -- fetch "$s" "$u" "$d" ;;',
         '  backup) set -- backup "$u" ;;',
-        '  install) set -- install "$s" $m ;;',
+        '  install) set -- install "$s" "$t" "${l:--}" $m ;;',
         '  restore) set -- restore "$s" ;;',
         '  *) set -- "$a" ;;',
         "esac",
@@ -73,10 +75,11 @@ class Aws:
     def __init__(self, region, bucket, prefix, node, document_name):
         import boto3
         from botocore.config import Config
-        config = Config(signature_version="s3v4", s3={"addressing_style": "virtual"})
+        retries = {"mode": "standard", "max_attempts": 5}  # transient network failures only
+        config = Config(signature_version="s3v4", s3={"addressing_style": "virtual"}, retries=retries)
         self.s3 = boto3.client("s3", region_name=region, config=config,
                                endpoint_url=f"https://s3.{region}.amazonaws.com")
-        self.ssm = boto3.client("ssm", region_name=region)
+        self.ssm = boto3.client("ssm", region_name=region, config=Config(retries=retries))
         self.bucket, self.prefix = bucket, prefix.strip("/")
         self.node, self.document_name = node, document_name
 

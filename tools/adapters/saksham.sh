@@ -18,6 +18,15 @@ db_php() {  # run PHP with the application's own database settings
   [ "${out##*$'\n'}" = "--db-ok--" ] || { echo "database check did not run to completion" >&2; return 1; }
   printf '%s\n' "$out" | sed '$d' | sed '/^$/d'
 }
+applied_versions() {
+  db_php '$r = $db->query("SELECT version FROM schema_migrations"); if (!$r) exit(1);
+    while ($row = $r->fetch_row()) echo $row[0], "\n";'
+}
+columns() {
+  db_php '$r = $db->query("SELECT CONCAT(table_name, \".\", column_name) FROM information_schema.columns WHERE table_schema = DATABASE()");
+    if (!$r) exit(1); while ($row = $r->fetch_row()) echo "column ", $row[0], "\n";' | LC_ALL=C sort
+}
+fetch_url() { curl -fsS --retry 3 --retry-delay 3 --retry-connrefused "$@"; }
 log_state() { for f in "$LOG_DIR"/*error*.log; do [ -f "$f" ] && printf '%s %s\n' "$f" "$(wc -c < "$f" | tr -d ' ')"; done; return 0; }
 
 case "$cmd" in
@@ -36,15 +45,13 @@ $logs"
   fetch)  # <sha> <bundle url> <bundle sha256>: the one artifact built at staging
     mkdir -p "$WORK_DIR"
     bundle="$WORK_DIR/$3.bundle"
-    curl -fsS --max-time 600 -o "$bundle" "$2"
+    fetch_url --max-time 600 -o "$bundle" "$2"
     [ "$(sha256sum "$bundle" | cut -d' ' -f1)" = "$3" ] || { rm -f "$bundle"; echo "artifact digest mismatch" >&2; exit 1; }
     git bundle verify -q "$bundle" >/dev/null
     git fetch -q --no-tags "$bundle" refs/release/candidate
     rm -f "$bundle"
     git cat-file -e "$1^{commit}" ;;
-  applied)
-    db_php '$r = $db->query("SELECT version FROM schema_migrations"); if (!$r) exit(1);
-      while ($row = $r->fetch_row()) echo $row[0], "\n";' ;;
+  applied) applied_versions ;;
   backup)  # <upload url>: dump, check, copy off the host, keep nothing here
     mkdir -p "$WORK_DIR"
     out="$(mktemp "$WORK_DIR/db.XXXXXX")"
@@ -52,22 +59,51 @@ $logs"
     settings="$(db_php 'foreach (["DB_HOST"=>"H","DB_PORT"=>"P","DB_USERNAME"=>"U","DB_PASSWORD"=>"W","DB_DATABASE"=>"D"] as $k=>$v)
       echo $v, "=", escapeshellarg((string)getenv($k)), "\n";')"
     eval "$settings"
+    # Fail closed unless there is room for the dump and every table is in it.
+    bytes="$(db_php '$r = $db->query("SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = DATABASE()");
+      if (!$r) exit(1); echo $r->fetch_row()[0], "\n";')"
+    free_kb="$(df -Pk "$WORK_DIR" | awk 'NR==2 {print $4}')"
+    [ "$((free_kb * 1024))" -gt "$((bytes / 2))" ] || { echo "not enough free disk for a backup" >&2; exit 1; }
+    tables="$(db_php '$r = $db->query("SHOW FULL TABLES WHERE Table_type = \"BASE TABLE\""); if (!$r) exit(1);
+      while ($row = $r->fetch_row()) echo $row[0], "\n";')"
     MYSQL_PWD="$W" mysqldump --host="${H:-localhost}" --port="${P:-3306}" --user="$U" \
       --single-transaction --quick --routines --triggers --no-tablespaces "$D" | gzip -c > "$out"
     gzip -t "$out"
     gzip -dc "$out" | tail -n 1 | grep -q 'Dump completed' || { echo "backup is incomplete" >&2; exit 1; }
-    curl -fsS --max-time 900 -o /dev/null -T "$out" "$1"
+    dumped="$(gzip -dc "$out" | sed -n 's/^CREATE TABLE `\([^`]*\)`.*/\1/p')"
+    while IFS= read -r table; do
+      [ -z "$table" ] || grep -qxF "$table" <<< "$dumped" || { echo "backup is missing table $table" >&2; exit 1; }
+    done <<< "$tables"
+    fetch_url --max-time 900 -o /dev/null -T "$out" "$1"
     echo "$(sha256sum "$out" | cut -d' ' -f1) $(wc -c < "$out" | tr -d ' ')" ;;
-  install)
-    sha="$1"; shift
-    mkdir -p "$WORK_DIR"
-    log_state > "$WORK_DIR/$DEPLOY_ENV.logstate"
+  install)  # <sha> <attempt> <allowed|-> [migrations]: safe to send twice
+    sha="$1"; attempt="$2"; loss="$3"; shift 3
+    mkdir -p "$WORK_DIR/attempted"
+    exec 9> "$WORK_DIR/$DEPLOY_ENV.lock"
+    flock -w 900 9 || { echo "another install is still running" >&2; exit 1; }
+    if [ ! -e "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt" ]; then
+      log_state > "$WORK_DIR/$DEPLOY_ENV.logstate"
+      : > "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt"
+    fi
     git reset -q --hard "$sha"
+    [ "$#" -gt 0 ] || exit 0
+    done_already="$(applied_versions)"
+    before="$(columns)"
     for version in "$@"; do
-      DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="$sha" php scripts/run_migrations.php "$version"
-    done ;;
+      if grep -qxF "$version" <<< "$done_already"; then continue; fi
+      # A migration that started and did not finish is never run again by this release.
+      marker="$WORK_DIR/attempted/$DEPLOY_ENV.$attempt.$version"
+      [ ! -e "$marker" ] || { echo "migration $version already ran partway in this release" >&2; exit 1; }
+      : > "$marker"
+      DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="$sha" php scripts/run_migrations.php "$version" >&2
+    done
+    lost="$(LC_ALL=C comm -23 <(printf '%s\n' "$before") <(columns))"
+    if [ -n "$lost" ]; then
+      printf 'removed by migration:\n%s\n' "$(head -n 40 <<< "$lost")"
+      [ "$loss" = allowed ] || { echo "a migration not disclosed as destructive removed schema" >&2; exit 1; }
+    fi ;;
   healthy)
-    body="$(curl -fsS --max-time 20 "$HEALTH_URL")"
+    body="$(fetch_url --max-time 20 "$HEALTH_URL")"
     [ -n "$body" ] || { echo "empty home page" >&2; exit 1; }
     if printf '%s' "$body" | grep -qE 'Fatal error|A PHP Error was encountered|A Database Error Occurred|Parse error'; then
       echo "error text on home page" >&2; exit 1

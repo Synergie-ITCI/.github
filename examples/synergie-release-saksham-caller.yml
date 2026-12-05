@@ -9,8 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Approve for Production: paste <commit>:<artifact digest> from the staging summary'
-        required: true
+        description: 'Approve for Production: paste the value from the staging summary'
+        required: false
+      override:
+        description: 'Signed Executive Override (leave empty for a normal release)'
+        required: false
 
 permissions:
   actions: read
@@ -25,6 +28,7 @@ jobs:
     uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
     with:
       release: ${{ inputs.release }}
+      override: ${{ inputs.override }}
       aws_region: ap-south-1
       artifact_bucket: ${{ vars.RELEASE_BUCKET }}
       artifact_prefix: ${{ vars.RELEASE_PREFIX }}

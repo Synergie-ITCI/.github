@@ -31,7 +31,7 @@ def facts():
                      "at": "2026-12-05T11:00:00Z"},
         "promotion_author": dict(OWNER), "consumed_approvals": [],
         "production": {"live_sha": OLD, "rollback_sha": OLD, "rollback_artifact_sha256": PREV},
-        "database": {"pending": [dict(MIGRATION, unsafe=[])], "rehearsed": [dict(MIGRATION)],
+        "database": {"pending": [dict(MIGRATION, risk=[], runnable=True)], "rehearsed": [dict(MIGRATION)],
                      "dependency_changes": False, "edited_applied": []},
     }
 
@@ -73,8 +73,9 @@ class AuthorizeTests(unittest.TestCase):
             "wrong rollback": ("production.rollback_sha", NEW),
             "no rollback artifact": ("production.rollback_artifact_sha256", ""),
             "other artifact approved": ("approval.candidate_artifact_sha256", PREV),
-            "destructive migration": ("database.pending", [dict(MIGRATION, unsafe=["DROP"])]),
-            "unclassified migration": ("database.pending", [dict(MIGRATION, unsafe=None)]),
+            "destructive, not accepted": ("database.pending", [dict(MIGRATION, risk=["DROP"], runnable=True)]),
+            "unclassified migration": ("database.pending", [dict(MIGRATION, risk=None, runnable=True)]),
+            "unrunnable migration": ("database.pending", [dict(MIGRATION, risk=[], runnable=False)]),
             "unrehearsed migration": ("database.rehearsed", []),
             "undisclosed migration": ("candidate.migrations", []),
             "migration changed after rehearsal": ("database.rehearsed",
@@ -95,6 +96,41 @@ class AuthorizeTests(unittest.TestCase):
                     target = target[key]
                 target[leaf] = value
                 self.assertTrue(gate.authorize(f, NOW))
+
+    def test_one_approval_covers_a_destructive_migration_it_accepts(self):
+        f = facts()
+        f["database"]["pending"][0]["risk"] = ["DROP TABLE t"]
+        f["approval"]["accepts_destructive"] = True
+        self.assertEqual(gate.authorize(f, NOW), [])
+        review(f)
+        self.assertIn("does not accept", gate.authorize(f, NOW)[0])
+
+    def test_override_replaces_the_approval_within_its_scope_only(self):
+        def override(**changes):
+            f = facts()
+            f["approval"] = dict({"kind": "override", "id": "override:abc", "candidate_sha": NEW,
+                                  "candidate_artifact_sha256": ART, "uses": 1, "waive": []}, **changes)
+            return f
+
+        self.assertEqual(gate.authorize(override(), NOW), [])
+        self.assertTrue(gate.authorize(override(candidate_sha=OLD), NOW))
+        self.assertTrue(gate.authorize(override(candidate_artifact_sha256=PREV), NOW))
+        spent = override()
+        spent["consumed_approvals"] = ["override:abc"]
+        self.assertIn("no uses left", gate.authorize(spent, NOW)[0])
+        spent["approval"]["uses"] = 2
+        self.assertEqual(gate.authorize(spent, NOW), [])
+        for rule, change in (("required-checks", ("check_results", {"pr-qa": "failure"})),
+                             ("staging", ("staging_branch_sha", OLD))):
+            f = override()
+            f[change[0]] = change[1]
+            self.assertTrue(gate.authorize(f, NOW), rule)
+            f["approval"]["waive"] = [rule]
+            self.assertEqual(gate.authorize(f, NOW), [], rule)
+        f = override(waive=["staging", "required-checks", "unrehearsed-migrations",
+                            "destructive-migrations", "unrecorded-live", "retain-backup"])
+        for key, value in (("merged_main_tree", "f" * 40), ("database", dict(f["database"], edited_applied=["x"]))):
+            self.assertTrue(gate.authorize(dict(f, **{key: value}), NOW), key)
 
     def test_review_rules(self):
         for key, value in (("state", "COMMENTED"), ("commit_id", OLD)):

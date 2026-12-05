@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -21,13 +22,18 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import release_aws  # noqa: E402
 import release_gate  # noqa: E402
+import release_override  # noqa: E402
 import release_sql  # noqa: E402
 
 STAGING_ENV = "release-staging"
 PRODUCTION_ENV = "release-production"
 MIGRATIONS = "database/migrations/"
 DEPENDENCY_FILES = ("composer.json", "composer.lock")
-RELEASE_INPUT = re.compile(r"([0-9a-f]{40}):([0-9a-f]{64})")
+OVERRIDE_ENV = "release-overrides"
+RELEASE_INPUT = re.compile(r"([0-9a-f]{40}):([0-9a-f]{64})(:destructive)?")
+RETRY_SECONDS = 5
+# Repeating these cannot change the outcome. Install is never re-sent from here.
+REPEATABLE = {"live", "preflight", "fetch", "applied", "backup", "restore"}
 SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"[0-9]{3}_[A-Za-z0-9_-]+")
 # The Saksham runner expands this one name into a fixed list; it must not be passed.
@@ -50,8 +56,18 @@ class GitHub:
             headers={"Accept": "application/vnd.github+json",
                      "Authorization": f"Bearer {self.token}",
                      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "synergie-release"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read() or b"null")
+        attempts = 3 if request.get_method() == "GET" else 1  # never repeat a write blindly
+        for attempt in range(1, attempts + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return json.loads(response.read() or b"null")
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 or attempt == attempts:
+                    raise
+            except urllib.error.URLError:
+                if attempt == attempts:
+                    raise
+            time.sleep(RETRY_SECONDS)
 
     def pages(self, path):
         items, page = [], 1
@@ -69,13 +85,18 @@ class Host:
     def __init__(self, aws, environment):
         self.aws, self.environment = aws, environment
         self.migrations, self.artifact, self.label = [], None, "release"
+        self.destructive, self.hold = False, False
 
     def run(self, action, **parameters):
-        try:
-            return self.aws.run({"Action": action, **parameters})
-        except Exception as exc:
-            print(f"host {action} failed: {str(exc)[-400:]}")
-            raise RuntimeError(f"host {action} failed") from None
+        attempts = 3 if action in REPEATABLE else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self.aws.run({"Action": action, **parameters})
+            except Exception as exc:
+                print(f"host {action} failed (attempt {attempt} of {attempts}): {str(exc)[-400:]}")
+                if attempt < attempts:
+                    time.sleep(RETRY_SECONDS)
+        raise RuntimeError(f"host {action} failed") from None
 
     def live(self):
         return self.run("live")
@@ -94,7 +115,8 @@ class Host:
 
     def backup(self):
         """Off-host database backup; true only if the stored bytes are the bytes dumped."""
-        name = f"db/{self.environment}/{self.label}.sql.gz"
+        # db/ expires after the standard release retention; held/ is kept for longer by override.
+        name = f"{'held' if self.hold else 'db'}/{self.environment}/{self.label}.sql.gz"
         digest, size = self.run("backup", Url=self.aws.put_url(name)).split()[-2:]
         self.backup_object, self.backup_digest = name, digest
         return int(size) > 0 and self.aws.digest(name) == (digest, int(size))
@@ -102,7 +124,10 @@ class Host:
     def install(self, sha, digest):
         if self.artifact != (sha, digest):
             raise RuntimeError("the approved artifact is not on the host")
-        self.run("install", Sha=sha, Migrations=" ".join(self.migrations))
+        report = self.run("install", Sha=sha, Migrations=" ".join(self.migrations),
+                          Attempt=self.label, Loss="allowed" if self.destructive else "")
+        if report:
+            summary(report)
 
     def healthy(self):
         try:
@@ -149,10 +174,9 @@ def migrations_between(repo, old, new):
             edited.append(name)
             continue
         raw = git(repo, "show", f"{new}:{path}")
-        unsafe = release_sql.unsafe_statements(raw.decode("utf-8", "replace"))
-        if not VERSION.fullmatch(name) or name in UNRUNNABLE:
-            unsafe = unsafe + ["migration name cannot be run on its own"]
-        added.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "unsafe": unsafe})
+        added.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest(),
+                      "risk": release_sql.unsafe_statements(raw.decode("utf-8", "replace")),
+                      "runnable": bool(VERSION.fullmatch(name)) and name not in UNRUNNABLE})
     return added, edited
 
 
@@ -187,6 +211,18 @@ def set_state(api, deployment, state):
     api.call(f"deployments/{deployment}/statuses", {"state": state, "auto_inactive": False})
 
 
+def disclose(migrations):
+    """The risk the approval accepts, in words the approver reads."""
+    risky = [m for m in migrations if m["risk"]]
+    if not risky:
+        return []
+    lines = ["**Destructive or irreversible database changes.** Rolling the code back will not undo them, "
+             "and the database is never restored automatically."]
+    for migration in risky:
+        lines += [f"- `{migration['name']}`: " + "; ".join(f"`{s}`" for s in migration["risk"][:8])]
+    return lines
+
+
 def summary(text):
     print(text)
     path = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -210,29 +246,31 @@ def stage(api, repo, host, sha, url=""):
     added, edited = migrations_between(repo, previous, sha)
     done = host.applied()
     pending = [m for m in added if m["name"] not in done]
-    if edited or any(m["unsafe"] and "name cannot" in m["unsafe"][-1] for m in pending):
-        raise Refused("staging cannot run these migrations: " + ", ".join(edited))
+    blocked = edited + [m["name"] for m in pending if not m["runnable"]]
+    if blocked:
+        raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
     git(repo, "fetch", "-q", "origin", "main")
-    disclosed = [{"name": m["name"], "sha256": m["sha256"]}
+    disclosed = [{k: m[k] for k in ("name", "sha256", "risk")}
                  for m in migrations_between(repo, "origin/main", sha)[0]]
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
                  "tree": tree_of(repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
     host.migrations = [m["name"] for m in pending]
+    host.destructive = any(m["risk"] for m in pending)
     deployment = record(api, STAGING_ENV, sha, {"candidate": candidate, "applied": [
         {"name": m["name"], "sha256": m["sha256"]} for m in pending]})
     outcome, log = release_gate.deploy(candidate, previous, host)
     set_state(api, deployment, "success" if outcome == "deployed" else "failure")
     if outcome != "deployed":
         raise Refused(f"staging {outcome}: {'; '.join(log)}")
-    unsafe = [m["name"] for m in pending if m["unsafe"]]
+    suffix = ":destructive" if any(m["risk"] for m in disclosed) else ""
     summary("\n".join([
         "## Staging is healthy: ready for your acceptance",
         f"Test the application: {url}",
         f"Migrations: {', '.join(m['name'] for m in disclosed) or 'none'}",
-        *([f"**Needs separate authorization (not additive):** {', '.join(unsafe)}"] if unsafe else []),
+        *disclose(disclosed),
         "To approve for production, run this workflow from `main` with:",
-        f"`release = {sha}:{candidate['artifact_sha256']}`"]))
+        f"`release = {sha}:{candidate['artifact_sha256']}{suffix}`"]))
 
 
 # ---------- stages 3 and 4: approval and production ----------
@@ -240,12 +278,13 @@ def stage(api, repo, host, sha, url=""):
 def dispatch_approval(api, env):
     match = RELEASE_INPUT.fullmatch(env.get("RELEASE_INPUT", "").strip())
     if not match:
-        raise Refused("release must be <commit>:<artifact digest> from the staging summary")
+        raise Refused("release must be the value printed in the staging summary")
     run = api.call(f"actions/runs/{env['GITHUB_RUN_ID']}")
     return match.group(1), {
         "kind": "dispatch", "id": run["id"], "actor": run["triggering_actor"],
         "candidate_sha": match.group(1), "candidate_artifact_sha256": match.group(2),
         "run_attempt": run["run_attempt"], "event": run["event"],
+        "accepts_destructive": bool(match.group(3)),
         "ref": "refs/heads/" + run["head_branch"], "at": run["created_at"]}, None
 
 
@@ -268,18 +307,47 @@ def review_approval(api, env):
     return None, None, None
 
 
+def override_approval(api, env):
+    """A signed Executive Override is the authorization; nothing else is asked for."""
+    try:
+        override = release_override.verify(env["OVERRIDE_INPUT"], env.get("GITHUB_REPOSITORY", ""))
+    except release_override.Invalid as exc:
+        raise Refused(f"Executive Override rejected: {exc}") from None
+    if env["GITHUB_EVENT_NAME"] != "workflow_dispatch":
+        raise Refused("an Executive Override is submitted by running the workflow from main")
+    record(api, OVERRIDE_ENV, override["commit"], {"override": override, "run_id": env["GITHUB_RUN_ID"]})
+    summary("\n".join([
+        f"## Executive Override {override['id']}",
+        f"commit `{override['commit']}`; waived: {', '.join(override['rules']) or 'approval limits only'}",
+        f"uses: {override['uses']}; valid until {override['not_after']}",
+        f"reason: {override['reason']}"]))
+    return override["commit"], {
+        "kind": "override", "id": f"override:{override['id']}", "candidate_sha": override["commit"],
+        "candidate_artifact_sha256": override["artifact_sha256"], "uses": override["uses"],
+        "waive": override["rules"]}, None
+
+
 def gather(api, repo, host, sha, approval, pull, env):
     staged = [r for r in records(api, STAGING_ENV)
               if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha]
-    if not staged:
+    waived = set(approval.get("waive", ()))
+    if staged:
+        candidate = staged[0]["payload"]["candidate"]
+    elif "staging" in waived:
+        git(repo, "fetch", "-q", "origin", "main")
+        candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": tree_of(repo, sha),
+                     "artifact_sha256": approval["candidate_artifact_sha256"],
+                     "migrations": [{k: m[k] for k in ("name", "sha256", "risk")}
+                                    for m in migrations_between(repo, "origin/main", sha)[0]]}
+    else:
         raise Refused("this commit has no healthy staging deployment")
-    candidate = staged[0]["payload"]["candidate"]
     if candidate["tree"] != tree_of(repo, sha):
         raise Refused("recorded candidate does not match the commit")
     production = records(api, PRODUCTION_ENV)
     live = host.live()
     last_good = next((r for r in production if r["state"] == "success"), None)
-    expected = last_good["payload"]["candidate"]["sha"] if last_good else live
+    recorded = last_good and "unrecorded-live" not in waived
+    expected = last_good["payload"]["candidate"]["sha"] if recorded else live
     if not SHA.fullmatch(live):
         raise Refused("live production commit is unknown")
     host.fetch(sha, candidate["artifact_sha256"])
@@ -301,8 +369,8 @@ def gather(api, repo, host, sha, approval, pull, env):
         "candidate": candidate,
         "staging_branch_sha": api.call("branches/staging")["commit"]["sha"],
         "merged_main_tree": merged_tree,
-        "staging": {"sha": sha, "artifact_sha256": candidate["artifact_sha256"], "healthy": True,
-                    "verified_at": staged[0]["at"]},
+        "staging": {"sha": sha, "artifact_sha256": candidate["artifact_sha256"], "healthy": bool(staged),
+                    "verified_at": staged[0]["at"] if staged else None},
         "required_checks": required, "check_results": results, "approval": approval,
         "promotion_author": (pull or {}).get("user"),
         "consumed_approvals": [r["payload"].get("approval_id") for r in production],
@@ -334,7 +402,9 @@ def promote(api, repo, sha, candidate):
 
 
 def produce(api, repo, host, env, now=None):
-    if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+    if env.get("OVERRIDE_INPUT", "").strip():
+        sha, approval, pull = override_approval(api, env)
+    elif env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
         sha, approval, pull = dispatch_approval(api, env)
     else:
         sha, approval, pull = review_approval(api, env)
@@ -355,8 +425,13 @@ def produce(api, repo, host, env, now=None):
     try:
         if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
             promote(api, repo, sha, candidate)
-        host.migrations = [m["name"] for m in facts["database"]["pending"]]
-        host.label = f"{sha}-{approval['id']}"
+        pending = facts["database"]["pending"]
+        host.migrations = [m["name"] for m in pending]
+        host.destructive = any(m["risk"] for m in pending)
+        host.hold = "retain-backup" in approval.get("waive", ())
+        host.label = f"{sha}-{env.get('GITHUB_RUN_ID', 'local')}"
+        for line in disclose(pending):
+            summary(line)
         outcome, log = release_gate.deploy(candidate, rollback, host)
         for line in log:
             summary(line)

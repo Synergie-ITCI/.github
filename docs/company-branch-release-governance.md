@@ -76,22 +76,30 @@ Saurabh is the sole Executive Release Authority. One explicit "Approve for Produ
 - For Saurabh's own pull requests it is Saurabh's run of the release workflow naming the exact commit and artifact. Authorship never disqualifies it, and no independent human approval is required.
 - For a developer's pull request it is Saurabh's approving review of the exact `staging → main` head, after which merging it starts the deployment. Saurabh may use the release workflow instead once the required checks pass.
 
-It is bound to one tested commit and artifact, is valid only if given after healthy staging, works once, and expires after 24 hours. A failed or rolled-back deployment consumes it.
+It is bound to one tested commit and artifact, is valid only if given after healthy staging, works once, and expires after 24 hours. A release that fails or is rolled back after its automatic retries consumes it.
 
-It authorizes the merge to `main`, the deployment of the same artifact that ran on staging, the database migrations described below, and restoration of the previous release if verification fails. It authorizes nothing else. Agents must never give it.
+It covers Gate C, Gate D and every database migration disclosed with the candidate: the merge to `main`, the deployment of the same artifact that ran on staging, those migrations, and restoration of the previous code if verification fails. There is no separate migration approval. It authorizes nothing else. Agents must never give it.
 
 ### Database migrations
 
-A migration travels with the approval, with no separate migration authorization, only if all of these hold:
+The release stops, with nothing changed, unless safe execution and recovery are established:
 
-- it was listed with the candidate before approval;
-- the same file content ran on staging;
-- it only adds things the previous code can ignore (new table, new index, or new optional column), so it can stay in place if code is rolled back;
-- a verified database backup is stored off the server before it runs.
+- every pending migration was listed with the candidate, and the same file content ran on staging;
+- the migration runner can run it on its own, no applied migration was edited, and installed dependencies are unchanged;
+- a backup of the database, containing every table, is stored off the server, then read back and its SHA-256 compared with the dump, before anything changes;
+- the previous code is known and restorable.
 
-Anything else, including any drop, delete, update, rename, type change, data load or statement the check cannot classify, is treated as destructive or irreversible and needs separate authorization under `audited-migration-authorization.md`. The automatic path refuses it.
+A statement that only adds something the previous code can ignore (new table, index or optional column) is low risk. Anything else, including anything the check cannot classify, is disclosed as destructive or irreversible, statement by statement, in the staging summary. The same single approval accepts it, by naming it (`<commit>:<digest>:destructive`). Code rollback does not undo such a change. A migration not disclosed as destructive that removes a table or column fails the release.
 
-Rollback restores code only. It does not restore the database automatically.
+A database is never restored automatically, so a restore can never overwrite newer transactions. Restoring one is a deliberate decision by the Executive Release Authority.
+
+### Retries
+
+Temporary network failures and technical retries are handled automatically, a bounded number of times, within the same approved execution. A migration that has already run is skipped, and one that started but did not finish is never run again by that release.
+
+### Backup retention
+
+Release backups are kept 15 days, off the application server, versioned and encrypted. Only the release roles and the Executive Release Authority may write or delete them. This applies to CI/CD release backups only; business data backup policies are unchanged.
 
 ### Unchanged
 
@@ -101,7 +109,23 @@ Required checks, recovery requirements, execution receipts where they apply, and
 
 GitHub Actions obtains temporary AWS credentials through OIDC, for a role bound to the repository, branch, environment and exact central workflow commit. It runs only a fixed SSM document on the intended server. No stored AWS keys and no SSH. Another approved mechanism may be used only where SSM is genuinely unavailable.
 
-The artifact is built once, when the commit is deployed to staging, and stored under its digest. Production installs those same bytes. The database backup is stored off the server, then read back and its SHA-256 compared with the dump, before anything changes.
+The artifact is built once, when the commit is deployed to staging, and stored under its digest. Production installs those same bytes.
+
+### Staging isolation
+
+Staging has its own database, database account, upload location and storage credentials, none of which can write production resources. Staging code must not run as a user that can read production settings or write production files. An application is not switched until this is verified.
+
+## Executive Override
+
+A permanent provision. The Executive Release Authority may grant a specific exception to any standard governance or release rule, including: reusing an approval after a failed or rolled-back deployment, extending its validity, allowing further deployment attempts, expedited or emergency release, and longer backup retention for one release. Standard governance applies by default. A valid override takes precedence within its stated scope and nowhere else.
+
+**Authorization.** An override is a short document naming the repository, exact commit, artifact digest, waived rules, number of uses, expiry and reason, signed with the Executive Release Authority's passphrase-protected key. The public key is registered in `policy/executive-override-signers`. Agents may prepare the document and submit a signed one; they cannot create a signature and must never ask for, store or type the passphrase. With no key registered, every override is refused. A chat message, comment or agent statement is not an override.
+
+**Use.** Run the release workflow from `main` with the signed value. No further approval, pull request, release candidate or selector change is needed. The workflow records the override, its scope and its result in the application's `release-overrides` deployment environment and run summary.
+
+**Never waived:** the signature and its scope; the exact commit and artifact; `main` containing exactly that content; a verified off-server backup before any change; no migration run twice; verification and code rollback afterwards.
+
+**Limits that are technical, not policy.** An override cannot release a commit whose artifact was never stored by staging, merge past a GitHub ruleset (the Executive Release Authority merges with their own access first), keep a backup beyond the storage bucket's overall expiry, or undo a destructive migration. The release workflow reads overrides; other existing automated checks cannot, and where one blocks, the agent reports it rather than working around it.
 
 ## Permanent Principles
 

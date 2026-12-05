@@ -1,0 +1,4 @@
+# Public keys that may sign an Executive Override (ssh-keygen allowed signers format).
+# Only the Executive Release Authority holds the private key, protected by a passphrase.
+# No key registered: every override is refused. One line per key:
+# executive namespaces="synergie-release-override" ssh-ed25519 AAAA...
