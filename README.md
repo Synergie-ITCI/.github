@@ -4,6 +4,10 @@ This bundle implements a reusable Pull Request Quality Assurance framework for S
 
 It validates and reports. It does not approve, merge, deploy, bypass repository rules, modify CODEOWNERS, or change Branch Protection.
 
+## Releases and deployment
+
+Claude, Codex and developers: start at [`docs/release-instructions.md`](docs/release-instructions.md). It says which release process applies to an application and what agents may and must not do.
+
 ## Architecture
 
 - Central reusable workflow: `.github/workflows/pr-qa.yml` in `Synergie-ITCI/.github`
