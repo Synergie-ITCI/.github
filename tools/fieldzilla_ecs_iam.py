@@ -51,7 +51,7 @@ def documents(application, environment, central_sha):
     statements = [
         {"Sid": "ReadExactEcrComponent", "Effect": "Allow",
          "Action": ["ecr:DescribeRepositories", "ecr:DescribeImages"],
-         "Resource": sorted({source_repo, live_repo})},
+         "Resource": [source_repo] if environment == "staging" else sorted({source_repo, live_repo})},
         {"Sid": "ReadExactEcsCluster", "Effect": "Allow",
          "Action": ["ecs:DescribeServices", "ecs:ListTasks", "ecs:DescribeTasks"],
          "Resource": "*", "Condition": {"ArnEquals": {"ecs:cluster": cluster_arn}}},
