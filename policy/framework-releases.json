@@ -12,7 +12,7 @@
       "Synergie-ITCI/synergielms.com": {"release": "pr-qa-v1-rc439", "commit": "9c86aa7c055f788a561d5514245a6c53dcb55002"},
       "Synergie-ITCI/mobilekids.synergieinsights.in": {"release": "pr-qa-v1-rc405", "commit": "066b67650e6852ab67d645f9c91d593e96ad817d"},
       "Synergie-ITCI/scholarships": {"release": "pr-qa-v1-rc543", "commit": "8d8e807690088736add8f75ec9c7951cd57d8e6c"},
-      "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc416", "commit": "d872fe26555201ca54696a8946f2b077ffe46b43"}
+      "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc544", "commit": "d713d24fc79526bf3b450efccc707a255524138e"}
     }
   },
   "gate_d_workflow_releases": {
@@ -111,7 +111,6 @@
     }
   },
   "releases": {
-    "pr-qa-v1-rc544": {"commit": "d713d24fc79526bf3b450efccc707a255524138e", "ruleset_id": 25061784, "ruleset_updated_at": "2026-10-14T13:19:05.354+05:30", "bypass_actors": [], "protection_mode": "wildcard_namespace"},
     "pr-qa-v1-rc103": {
       "commit": "82268704a1b007d890ab94b9544bea892efd4c82",
       "ruleset_id": 22630429,
