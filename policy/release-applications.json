@@ -46,5 +46,14 @@
       "path": ".github/workflows/deploy.yml",
       "template": "examples/synergie-release-muskaan-caller.yml"
     }
+  },
+  "Synergie-ITCI/Castrol": {
+    "application": "castrol",
+    "adapter": "castrol",
+    "target": "ssm-host",
+    "caller": {
+      "path": ".github/workflows/deploy.yml",
+      "template": "examples/synergie-release-castrol-caller.yml"
+    }
   }
 }
