@@ -32,7 +32,7 @@ import release_gate  # noqa: E402
 import release_override  # noqa: E402
 
 APPLICATIONS = HERE.parent / "policy" / "release-applications.json"
-TARGETS = {"ssm-host": "release_aws"}  # target name -> module with from_settings()
+TARGETS = {"ssm-host": "release_aws", "ecs": "release_ecs"}  # target name -> module with from_settings()
 STAGING_ENV = "release-staging"
 PRODUCTION_ENV = "release-production"
 OVERRIDE_ENV = "release-overrides"
@@ -136,6 +136,30 @@ def tree_of(repo, ref):
     return git(repo, "rev-parse", f"{ref}^{{tree}}").decode().strip()
 
 
+def release_tree(adapter, repo, ref):
+    """The exact tree shipped by this application, or the full repository by default."""
+    component = getattr(adapter, "COMPONENT", None)
+    return git(repo, "rev-parse", f"{ref}:{component}").decode().strip() if component else tree_of(repo, ref)
+
+
+def source_branch(adapter):
+    """A component may stage a reviewed main commit without merging divergent trees."""
+    return "main" if getattr(adapter, "COMPONENT", None) else "staging"
+
+
+def reviewed_head(adapter, repo, sha):
+    """Bind a component merge to its exact checked PR head, never stale checks."""
+    if source_branch(adapter) != "main":
+        return sha
+    parents = git(repo, "rev-list", "--parents", "-n", "1", sha).decode().split()
+    if len(parents) != 3:
+        raise Refused("component source must be a reviewed two-parent merge commit")
+    head = parents[2]
+    if release_tree(adapter, repo, head) != release_tree(adapter, repo, sha):
+        raise Refused("merged component differs from the checked PR head")
+    return head
+
+
 def disclosed_changes(adapter, repo, new):
     """Data changes main does not yet have, as the approver sees them."""
     git(repo, "fetch", "-q", "origin", "main")
@@ -193,8 +217,10 @@ def summary(text):
 # ---------- stage 2: staging ----------
 
 def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
-    if api.call("branches/staging")["commit"]["sha"] != sha:
-        raise Refused("staging has already moved past this commit")
+    branch = source_branch(adapter)
+    if api.call(f"branches/{branch}")["commit"]["sha"] != sha:
+        raise Refused(f"{branch} has already moved past this commit")
+    reviewed_head(adapter, repo, sha)
     host.preflight()
     previous = host.live()
     with tempfile.TemporaryDirectory() as temp:
@@ -210,7 +236,7 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
         raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
     disclosed = disclosed_changes(adapter, repo, sha)
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
-                 "tree": tree_of(repo, sha), "artifact_sha256": digest,
+                 "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
     host.migrations = [m["name"] for m in pending]
     host.destructive = any(m["risk"] for m in pending)
@@ -243,6 +269,11 @@ def authorization(api, env, now=None, override_environment=OVERRIDE_ENV):
                                          env.get("GITHUB_REPOSITORY", ""), now=now)
     except release_override.Invalid as exc:
         raise Refused(f"not authorized: {exc}") from None
+    if isinstance(json.loads(APPLICATIONS.read_text()).get(env.get("GITHUB_REPOSITORY", "")), list):
+        if signed.get("application") != env.get("APPLICATION"):
+            raise Refused("signed authorization does not name this component")
+    elif "application" in signed and signed["application"] != env.get("APPLICATION"):
+        raise Refused("signed authorization names another application")
     approval = {"kind": "signed", "candidate_sha": signed["commit"], "at": signed["issued_at"],
                 "candidate_artifact_sha256": signed["artifact_sha256"],
                 "accepts_destructive": "destructive-migrations" in signed["rules"],
@@ -267,12 +298,12 @@ def gather(api, repo, host, adapter, sha, approval, env,
     if staged:
         candidate = staged[0]["payload"]["candidate"]
     elif "staging" in waived:
-        candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": tree_of(repo, sha),
+        candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": release_tree(adapter, repo, sha),
                      "artifact_sha256": approval["candidate_artifact_sha256"],
                      "migrations": disclosed_changes(adapter, repo, sha)}
     else:
         raise Refused("this commit has no healthy staging deployment")
-    if candidate["tree"] != tree_of(repo, sha):
+    if candidate["tree"] != release_tree(adapter, repo, sha):
         raise Refused("recorded candidate does not match the commit")
     production = records(api, production_environment)
     live = host.live()
@@ -289,20 +320,32 @@ def gather(api, repo, host, adapter, sha, approval, env,
     required = sorted({c["context"] for r in rules if r["type"] == "required_status_checks"
                        for c in r["parameters"]["required_status_checks"]})
     results = {}
-    for run in sorted(api.call(f"commits/{sha}/check-runs?per_page=100")["check_runs"],
+    checks_sha = reviewed_head(adapter, repo, sha)
+    for run in sorted(api.call(f"commits/{checks_sha}/check-runs?per_page=100")["check_runs"],
                       key=lambda r: r.get("started_at") or ""):
         results[run["name"]] = run.get("conclusion")
-    merged_tree = git(repo, "merge-tree", "--write-tree", "origin/main", sha).decode().split()[0]
+    if source_branch(adapter) == "main":
+        # The candidate is already merged. Only its component tree is eligible;
+        # unrelated repository changes cannot be smuggled through this release.
+        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha,
+                           "origin/main"], capture_output=True).returncode != 0:
+            raise Refused("candidate is no longer an ancestor of main")
+        merged_tree = release_tree(adapter, repo, "origin/main")
+    else:
+        merged_tree = git(repo, "merge-tree", "--write-tree", "origin/main", sha).decode().split()[0]
     return {
         "candidate": candidate,
-        "staging_branch_sha": api.call("branches/staging")["commit"]["sha"],
+        "staging_branch_sha": (sha if source_branch(adapter) == "main" else
+                               api.call("branches/staging")["commit"]["sha"]),
         "merged_main_tree": merged_tree,
         "staging": {"sha": sha, "artifact_sha256": candidate["artifact_sha256"], "healthy": bool(staged),
                     "verified_at": staged[0]["at"] if staged else None},
         "required_checks": required, "check_results": results, "approval": approval,
         "consumed_approvals": [r["payload"].get("approval_id") for r in production],
         "production": {"live_sha": live, "rollback_sha": expected,
-                       "rollback_artifact_sha256": content_digest(repo, live)},
+                       "rollback_artifact_sha256": (host.rollback_artifact_digest()
+                                                    if hasattr(host, "rollback_artifact_digest")
+                                                    else content_digest(repo, live))},
         "data": {
             "pending": [m for m in added if m["name"] not in done],
             # Every attempt counts: this candidate is healthy on staging, so what it
@@ -314,9 +357,16 @@ def gather(api, repo, host, adapter, sha, approval, env,
     }
 
 
-def promote(api, repo, sha, candidate):
+def promote(api, repo, sha, candidate, adapter=None):
     """Merge the open staging -> main pull request at the approved head."""
     git(repo, "fetch", "-q", "origin", "main")
+    if adapter is not None and source_branch(adapter) == "main":
+        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha,
+                           "origin/main"], capture_output=True).returncode != 0:
+            raise Refused("candidate is no longer an ancestor of main")
+        if release_tree(adapter, repo, "origin/main") != candidate["tree"]:
+            raise Refused("main component differs from the staged artifact")
+        return
     if tree_of(repo, "origin/main") != candidate["tree"]:
         owner = candidate["repository"].split("/")[0]
         pulls = api.call(f"pulls?state=open&base=main&head={owner}:staging")
@@ -340,7 +390,7 @@ def produce(api, repo, host, adapter, env, now=None,
         raise Refused("not authorized:\n- " + "\n- ".join(errors))
     candidate, rollback = facts["candidate"], facts["production"]["live_sha"]
     try:
-        promote(api, repo, sha, candidate)
+        promote(api, repo, sha, candidate, adapter)
     except urllib.error.HTTPError as exc:
         # Nothing was deployed, so the authorization is not consumed.
         raise Refused(f"main could not be updated automatically (HTTP {exc.code}). Nothing was deployed and the "

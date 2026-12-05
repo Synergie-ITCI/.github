@@ -141,23 +141,53 @@ class GitHub(run.GitHub):
 
 def waiting(api, repository, name):
     """The release at the head of staging that is not yet in production, or None."""
-    head = api.call("branches/staging")["commit"]["sha"]
-    staged = [r for r in run.records(api, run.STAGING_ENV) if r["sha"] == head]
+    entry = run.application(repository, name)
+    staging_environment, production_environment, _ = run.deployment_environments(entry)
+    component = entry["target"] == "ecs"
+    current = api.call("branches/main" if component else "branches/staging")["commit"]["sha"]
+    staged = run.records(api, staging_environment)
+    if component:
+        tree = component_tree_api(api, current, entry["adapter"].removeprefix("fieldzilla_"))
+        staged = [r for r in staged if r["state"] == "success"
+                  and r["payload"].get("candidate", {}).get("tree") == tree
+                  and api.call(f"compare/{r['sha']}...{current}").get("status") in ("ahead", "identical")]
+        head = staged[0]["sha"] if staged else current
+    else:
+        head = current
+        staged = [r for r in staged if r["sha"] == head]
     if not staged or any(r["sha"] == head and r["state"] == "success"
-                         for r in run.records(api, run.PRODUCTION_ENV)):
+                         for r in run.records(api, production_environment)):
         return None
     candidate = staged[0]["payload"]["candidate"]
-    compare = api.call(f"compare/main...{head}")
-    changes = [c["commit"]["message"].split("\n")[0] for c in compare["commits"]
-               if len(c.get("parents", [])) < 2]
+    compare = None if component else api.call(f"compare/main...{head}")
+    changes = ([f"Reviewed {name} component at merged main {head[:12]}"] if component else
+               [c["commit"]["message"].split("\n")[0] for c in compare["commits"]
+                if len(c.get("parents", [])) < 2])
     release = {"application": name, "repository": repository, "sha": head,
                "artifact": candidate["artifact_sha256"], "migrations": candidate["migrations"],
                "healthy": staged[0]["state"] == "success", "changes": changes, "problems": []}
     if not release["healthy"]:
         release["problems"].append("staging did not pass its health check")
-    if compare["ahead_by"]:
+    if compare and compare["ahead_by"]:
         release["problems"] += readiness(api, repository, head)
     return release
+
+
+def component_tree_api(api, sha, component):
+    """Read the current component Git tree without requiring a local app checkout."""
+    if component not in ("admin", "api"):
+        raise run.Refused("unregistered component tree")
+    name = "admin-web" if component == "admin" else "api"
+    root = api.call(f"git/commits/{sha}")["tree"]["sha"]
+    apps = next((item for item in api.call(f"git/trees/{root}")["tree"]
+                 if item["path"] == "apps" and item["type"] == "tree"), None)
+    if apps is None:
+        raise run.Refused("merged source has no apps tree")
+    target = next((item for item in api.call(f"git/trees/{apps['sha']}")["tree"]
+                   if item["path"] == name and item["type"] == "tree"), None)
+    if target is None:
+        raise run.Refused("merged source has no registered component tree")
+    return target["sha"]
 
 
 def readiness(api, repository, head):
@@ -203,7 +233,8 @@ def exception_request(ui, release):
     if not reason or not reason.strip():
         return None
     return authority.request(release["repository"], release["sha"], release["artifact"],
-                             [labels[p] for p in picked], 1, 24, reason.strip())
+                             [labels[p] for p in picked], 1, 24, reason.strip(),
+                             application=release["application"])
 
 
 def decide(ui, release, sign):
@@ -213,7 +244,8 @@ def decide(ui, release, sign):
     if choice == APPROVE:
         destructive = any(m["risk"] for m in release["migrations"])
         document = authority.approval_document(
-            release["repository"], release["sha"], release["artifact"], destructive)
+            release["repository"], release["sha"], release["artifact"], destructive,
+            application=release["application"])
     elif choice == EXCEPTION:
         document = exception_request(ui, release)
     else:
@@ -283,10 +315,11 @@ def main(argv=None):
             return set_up(ui)
         registry = json.loads(authority.APPLICATIONS.read_text())
         found = []
-        for repository, entry in registry.items():
-            release = waiting(GitHub(repository), repository, entry["application"])
-            if release:
-                found.append(release)
+        for repository, entries in registry.items():
+            for entry in entries if isinstance(entries, list) else [entries]:
+                release = waiting(GitHub(repository), repository, entry["application"])
+                if release:
+                    found.append(release)
         if not found:
             ui.tell("Nothing is waiting for approval.")
             return 0
@@ -303,7 +336,10 @@ def main(argv=None):
         since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         authority.submit(release["repository"], value)
         ui.notify("Authorized. The release is running.")
-        workflow = Path(registry[release["repository"]]["caller"]["path"]).name
+        entries = registry[release["repository"]]
+        entry = next(item for item in entries if item["application"] == release["application"]) \
+            if isinstance(entries, list) else entries
+        workflow = Path(entry["caller"]["path"]).name
         follow(ui, release["repository"], workflow, since)
         return 0
     except (authority.Invalid, run.Refused, subprocess.SubprocessError, KeyError, ValueError) as exc:

@@ -1,0 +1,35 @@
+name: Release FieldZilla API
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage_component:
+        description: Stage the exact current main API source for acceptance
+        required: false
+        type: boolean
+        default: false
+      authorization:
+        description: Signed Approve for Production value
+        required: false
+        type: string
+
+permissions:
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  release:
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      application: fieldzilla-api
+      stage_component: ${{ inputs.stage_component }}
+      authorization: ${{ inputs.authorization }}
+      aws_region: ap-south-1
+      staging_role_arn: ${{ vars.FIELDZILLA_API_STAGING_ROLE_ARN }}
+      staging_target: '{}'
+      staging_url: https://fieldzilla-staging.synergieinsights.in/api/v1/health
+      production_role_arn: ${{ vars.FIELDZILLA_API_PRODUCTION_ROLE_ARN }}
+      production_target: '{}'

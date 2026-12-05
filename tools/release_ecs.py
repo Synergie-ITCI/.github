@@ -1,0 +1,263 @@
+"""Bounded FieldZilla ECS release target for the shared Synergie release gate.
+
+Only Admin or API is selected by the registered application name. AWS IAM must
+independently restrict the same service, task family and ECR repositories.
+"""
+
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.request
+
+
+ACCOUNT = "918870682888"
+REGION = "ap-south-1"
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+COMPONENTS = {
+    "fieldzilla-admin": {"service": "admin-web", "container": "admin-web"},
+    "fieldzilla-api": {"service": "api", "container": "api"},
+}
+
+
+class EcsReleaseError(RuntimeError):
+    pass
+
+
+class Target:
+    def __init__(self, environment, application, clients):
+        if environment not in ("staging", "production") or application not in COMPONENTS:
+            raise EcsReleaseError("unregistered ECS release target")
+        self.environment, self.application = environment, application
+        self.ecs, self.ecr, self.elb, self.sts = clients
+        self.component = COMPONENTS[application]
+        self.cluster = "fieldzilla" if environment == "staging" else "fieldzilla-production"
+        self.service = self.component["service"] if environment == "staging" else f"fieldzilla-production-{self.component['service']}"
+        self.family = f"fieldzilla-{environment}-{self.component['service']}"
+        self.repository = f"synergie/fieldzilla/{environment}/{self.component['service']}"
+        self.source_repository = f"synergie/fieldzilla/staging/{self.component['service']}"
+        self.report, self.backup_object = "", "not taken"
+        self.snapshot = None
+        self.expected = None
+        self.artifact = None
+        self.migrations = []
+
+    def _service(self):
+        response = self.ecs.describe_services(cluster=self.cluster, services=[self.service])
+        services = response.get("services", [])
+        if response.get("failures") or len(services) != 1:
+            raise EcsReleaseError("expected ECS service is unavailable")
+        service = services[0]
+        if (service.get("status") != "ACTIVE" or service.get("serviceName") != self.service
+                or service.get("clusterArn", "").split("/")[-1] != self.cluster
+                or len(service.get("loadBalancers", [])) != 1):
+            raise EcsReleaseError("ECS service or load balancer differs from registered target")
+        return service
+
+    def _task(self, arn):
+        if not arn.startswith(f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{self.family}:"):
+            raise EcsReleaseError("task definition is outside registered family")
+        response = self.ecs.describe_task_definition(taskDefinition=arn, include=["TAGS"])
+        task = response["taskDefinition"]
+        containers = task.get("containerDefinitions", [])
+        if len(containers) != 1 or containers[0].get("name") != self.component["container"]:
+            raise EcsReleaseError("unexpected task container layout")
+        return task
+
+    def _image(self, repository, digest):
+        if not DIGEST.fullmatch(digest):
+            raise EcsReleaseError("invalid ECR digest")
+        details = self.ecr.describe_images(repositoryName=repository, imageIds=[{"imageDigest": digest}])
+        images = details.get("imageDetails", [])
+        if len(images) != 1 or images[0].get("imageDigest") != digest:
+            raise EcsReleaseError("immutable ECR image is unavailable")
+        if images[0].get("imageManifestMediaType") != "application/vnd.oci.image.manifest.v1+json":
+            raise EcsReleaseError("ECR image is not the expected single-platform manifest")
+        return images[0]
+
+    def _identity(self):
+        service = self._service()
+        task = self._task(service["taskDefinition"])
+        image = task["containerDefinitions"][0]["image"]
+        registry = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/"
+        repositories = (self.repository, self.source_repository)
+        matched = [name for name in repositories if image.startswith(f"{registry}{name}@")]
+        if not matched:
+            raise EcsReleaseError("live task image is outside registered ECR repositories")
+        repository = matched[0]
+        digest = image[len(f"{registry}{repository}@"):]
+        details = self._image(repository, digest)
+        tags = [tag for tag in details.get("imageTags", []) if SHA.fullmatch(tag)]
+        if len(tags) != 1:
+            raise EcsReleaseError("live image has no unique source SHA tag")
+        return tags[0], digest, repository, service, task
+
+    def preflight(self):
+        if self.sts.get_caller_identity()["Account"] != ACCOUNT:
+            raise EcsReleaseError("wrong AWS account")
+        for name in {self.repository, self.source_repository}:
+            repository = self.ecr.describe_repositories(repositoryNames=[name])["repositories"][0]
+            if repository.get("imageTagMutability") != "IMMUTABLE":
+                raise EcsReleaseError("ECR repository permits tag overwrite")
+        _, _, _, service, _ = self._identity()
+        config = service.get("deploymentConfiguration", {})
+        if (service.get("desiredCount") != 1 or service.get("runningCount") != 1
+                or service.get("pendingCount") != 0 or len(service.get("deployments", [])) != 1
+                or config.get("minimumHealthyPercent") != 100
+                or config.get("maximumPercent") != 200):
+            raise EcsReleaseError("ECS overlap or stable baseline is not established")
+
+    def live(self):
+        return self._identity()[0]
+
+    def rollback_artifact_digest(self):
+        """The immutable ECR digest of the task currently serving traffic."""
+        return self._identity()[1].removeprefix("sha256:")
+
+    def store(self, sha, digest, path):
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise EcsReleaseError("candidate manifest digest changed")
+        manifest = json.loads(raw)
+        if (manifest.get("source_sha") != sha or manifest.get("application") != self.application
+                or manifest.get("repository") != self.source_repository):
+            raise EcsReleaseError("candidate manifest scope mismatch")
+        image = self._image(self.source_repository, manifest["image_digest"])
+        if sha not in image.get("imageTags", []):
+            raise EcsReleaseError("image tag does not bind exact source SHA")
+        self.artifact = manifest
+
+    def fetch(self, sha, digest):
+        response = self.ecr.describe_images(repositoryName=self.source_repository,
+                                            imageIds=[{"imageTag": sha}])
+        details = response.get("imageDetails", [])
+        if len(details) != 1:
+            raise EcsReleaseError("staged candidate image missing")
+        manifest = {"application": self.application, "source_sha": sha,
+                    "repository": self.source_repository,
+                    "image_digest": details[0]["imageDigest"]}
+        raw = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise EcsReleaseError("ECR image differs from signed staging artifact")
+        self.artifact = manifest
+
+    def applied(self):
+        return set()  # ECS image releases never execute database migrations.
+
+    def backup(self):
+        sha, digest, repository, service, _ = self._identity()
+        self._image(repository, digest)
+        self.snapshot = {"sha": sha, "digest": digest, "repository": repository,
+                         "task": service["taskDefinition"]}
+        self.backup_object = self.snapshot["task"]
+        return self.healthy() is True
+
+    def install(self, sha, digest):
+        if not self.artifact or self.artifact["source_sha"] != sha or self.migrations:
+            raise EcsReleaseError("candidate not verified or migrations requested")
+        if not self.snapshot or self.live() != self.snapshot["sha"]:
+            raise EcsReleaseError("live ECS task drifted before update")
+        image_digest = self.artifact["image_digest"]
+        self._image(self.source_repository, image_digest)
+        old_task = self._task(self.snapshot["task"])
+        old_image = old_task["containerDefinitions"][0]["image"]
+        registry = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/"
+        if old_image != f"{registry}{self.snapshot['repository']}@{self.snapshot['digest']}":
+            raise EcsReleaseError("rollback image differs from observed task")
+        allowed = {"family", "taskRoleArn", "executionRoleArn", "networkMode",
+                   "containerDefinitions", "volumes", "placementConstraints",
+                   "requiresCompatibilities", "cpu", "memory", "pidMode", "ipcMode",
+                   "proxyConfiguration", "ephemeralStorage", "runtimePlatform",
+                   "inferenceAccelerators", "enableFaultInjection"}
+        metadata = {"taskDefinitionArn", "revision", "status", "requiresAttributes",
+                    "compatibilities", "registeredAt", "registeredBy", "deregisteredAt"}
+        if set(old_task) - allowed - metadata:
+            raise EcsReleaseError("task definition has unreviewed fields")
+        candidate = {key: old_task[key] for key in allowed if key in old_task}
+        candidate["containerDefinitions"] = [dict(old_task["containerDefinitions"][0],
+                                                   image=f"{registry}{self.source_repository}@{image_digest}")]
+        if self._service()["taskDefinition"] != self.snapshot["task"]:
+            raise EcsReleaseError("service changed before task registration")
+        provenance_tags = [
+            {"key": "environment", "value": self.environment},
+            {"key": "source-sha", "value": sha},
+            {"key": "application", "value": self.application},
+        ]
+        registered = self.ecs.register_task_definition(**candidate, tags=provenance_tags)["taskDefinition"]
+        new_task = registered["taskDefinitionArn"]
+        verified = self._task(new_task)
+        if any(verified.get(key) != value for key, value in candidate.items()):
+            raise EcsReleaseError("registered task differs from image-only candidate")
+        observed_tags = self.ecs.describe_task_definition(taskDefinition=new_task, include=["TAGS"]).get("tags", [])
+        if sorted(observed_tags, key=lambda item: item["key"]) != sorted(provenance_tags, key=lambda item: item["key"]):
+            raise EcsReleaseError("registered task provenance tags differ")
+        if self._service()["taskDefinition"] != self.snapshot["task"]:
+            raise EcsReleaseError("service changed before update")
+        self.ecs.update_service(cluster=self.cluster, service=self.service, taskDefinition=new_task)
+        self.expected = {"sha": sha, "digest": image_digest, "task": new_task}
+        self._wait_for_healthy()
+
+    def _wait_for_healthy(self):
+        for _ in range(120):
+            if self.healthy():
+                return
+            time.sleep(5)
+        raise EcsReleaseError("ECS service and ALB target did not become healthy")
+
+    def healthy(self):
+        try:
+            sha, digest, _, service, _ = self._identity()
+            expected = self.expected or self.snapshot
+            if expected and (sha != expected["sha"] or digest != expected["digest"]
+                             or service["taskDefinition"] != expected["task"]):
+                return False
+            if service.get("runningCount") != service.get("desiredCount") or service.get("pendingCount") != 0:
+                return False
+            tasks = self.ecs.list_tasks(cluster=self.cluster, serviceName=self.service,
+                                        desiredStatus="RUNNING").get("taskArns", [])
+            if len(tasks) != 1:
+                return False
+            observed = self.ecs.describe_tasks(cluster=self.cluster, tasks=tasks)
+            if observed.get("failures") or len(observed.get("tasks", [])) != 1:
+                return False
+            running = observed["tasks"][0]
+            containers = running.get("containers", [])
+            if (running.get("taskDefinitionArn") != service["taskDefinition"]
+                    or len(containers) != 1 or containers[0].get("imageDigest") != digest):
+                return False
+            targets = self.elb.describe_target_health(
+                TargetGroupArn=service["loadBalancers"][0]["targetGroupArn"]
+            )["TargetHealthDescriptions"]
+            if not targets or not all(t["TargetHealth"]["State"] == "healthy" for t in targets):
+                return False
+            domain = ("fieldzilla-staging.synergieinsights.in" if self.environment == "staging"
+                      else "fieldzilla.synergieinsights.in")
+            route = "/" if self.application == "fieldzilla-admin" else "/api/v1/health"
+            with urllib.request.urlopen(f"https://{domain}{route}", timeout=15) as response:
+                if response.status != 200:
+                    return False
+                if route != "/" and json.load(response) != {"status": "ok"}:
+                    return False
+            return True
+        except (EcsReleaseError, KeyError, OSError, ValueError):
+            return False
+
+    def restore(self, sha):
+        if not self.snapshot or self.snapshot["sha"] != sha:
+            raise EcsReleaseError("rollback snapshot is unavailable or mismatched")
+        self._image(self.snapshot["repository"], self.snapshot["digest"])
+        self.ecs.update_service(cluster=self.cluster, service=self.service,
+                                taskDefinition=self.snapshot["task"])
+        self.expected = self.snapshot
+        self._wait_for_healthy()
+
+
+def from_settings(environment, settings):
+    if settings not in ({}, None):
+        raise EcsReleaseError("ECS target does not accept caller-controlled AWS resources")
+    import boto3
+    clients = tuple(boto3.client(name, region_name=REGION)
+                    for name in ("ecs", "ecr", "elbv2", "sts"))
+    return Target(environment, os.environ["APPLICATION"], clients)
