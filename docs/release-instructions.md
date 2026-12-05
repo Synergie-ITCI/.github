@@ -39,8 +39,8 @@ workflows stage an exact reviewed merge already on `main`, since FieldZilla's
 repository-wide `staging` branch has a divergent application tree. The central
 runner binds the release to that merge's checked PR head and the selected
 component's Git tree. Each component has separate staging, production and
-override deployment records. An API image-only release refuses migration
-changes. The Worker has no registration or release target.
+override deployment records. The API may carry database migrations (below);
+the Admin has no database. The Worker has no registration or release target.
 
 The candidate image is built once for linux/arm64 and stored by immutable
 source-SHA tag and digest in that component's existing staging ECR repository.
@@ -48,8 +48,7 @@ Production uses the same digest; no rebuild or ECR copy is permitted. The
 release target verifies the existing task definition, source image, running
 task digest, ECS service and ALB target, and retains the old task definition
 and ECR digest for rollback. FieldZilla application data remains in its
-existing database and storage; the image-only target never executes a
-migration or mutates clinical records.
+existing database and storage.
 
 Before activating a FieldZilla caller, render its four bounded OIDC IAM
 documents with `python3 tools/fieldzilla_ecs_iam.py <fieldzilla-admin|fieldzilla-api>
@@ -64,6 +63,31 @@ The four fixed caller role names are `SynergieFieldzillaCentralAdminStaging`,
 and `SynergieFieldzillaCentralApiProduction`. Each role's trust is pinned to the
 protected central workflow SHA and the matching component environment; the
 staging roles have no production ECS or ECR writes, and no role can update Worker.
+
+### FieldZilla API migrations
+
+Nothing here runs unless the API source adds a revision. There is no separate
+migration approval: the one signed approval names the artifact and discloses
+each revision, and because Python migrations are not classified automatically
+it also accepts them as possibly irreversible.
+
+- Pending revisions are measured from the source production is running.
+- Staging rehearses them with the candidate image on a database created for the
+  release on the staging instance, taken first to the revision production is on,
+  and dropped afterwards. The shared staging database is not migrated. The
+  rehearsal has no production rows.
+- Production reads the live revision, takes a new manual RDS snapshot and
+  verifies it is available and encrypted with point-in-time recovery on, then
+  runs exactly the disclosed revisions once, before the new API starts. The
+  database role must be neither superuser nor RLS-bypassing.
+- The API stays live while a migration runs, so a migration must work with the
+  previous code.
+- A failed migration is one transaction and leaves the service on the previous
+  image. A failed rollout restores the previous image only: the database is
+  never downgraded or restored automatically. The snapshot is for a human
+  decision, and restoring it would lose later transactions.
+- Edited revisions, changes to `alembic/env.py` or `alembic.ini`, branches and
+  non-transactional operations are refused.
 
 ## Adding an application
 

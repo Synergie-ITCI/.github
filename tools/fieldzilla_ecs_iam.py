@@ -8,6 +8,7 @@ import argparse
 import json
 import re
 
+from fieldzilla_migration import ENVIRONMENTS, PRODUCTION_DATABASE, SNAPSHOT_PREFIX
 from release_ecs import ACCOUNT, COMPONENTS, REGION
 
 
@@ -88,7 +89,59 @@ def documents(application, environment, central_sha):
                         "ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload",
                         "ecr:PutImage", "ecr:UploadLayerPart"], "Resource": source_repo},
         ]
+    if application == "fieldzilla-api":
+        statements += _migration_statements(environment)
     return trust, {"Version": "2012-10-17", "Statement": statements}
+
+
+def _migration_statements(environment):
+    """Only the API owns a database: its one-off migration task, and production's snapshot."""
+    settings = ENVIRONMENTS[environment]
+    cluster_arn = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{settings['cluster']}"
+    family = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{settings['family']}:*"
+    roles = [settings["execution_role"]] + ([settings["task_role"]] if settings["task_role"] else [])
+    statements = [
+        {"Sid": "RegisterTaggedMigrationTask", "Effect": "Allow",
+         "Action": "ecs:RegisterTaskDefinition", "Resource": family,
+         "Condition": {"StringEquals": {"aws:RequestTag/environment": environment,
+                                         "aws:RequestTag/application": "fieldzilla-api"},
+                       "StringEqualsIfExists": {"ecs:privileged": "false"}}},
+        {"Sid": "TagMigrationTaskOnRegistration", "Effect": "Allow",
+         "Action": "ecs:TagResource", "Resource": family,
+         "Condition": {"StringEquals": {"ecs:CreateAction": "RegisterTaskDefinition"}}},
+        {"Sid": "RunOnlyTheMigrationTask", "Effect": "Allow",
+         "Action": "ecs:RunTask", "Resource": family,
+         "Condition": {"ArnEquals": {"ecs:cluster": cluster_arn}}},
+        {"Sid": "PassOnlyMigrationRoles", "Effect": "Allow", "Action": "iam:PassRole",
+         "Resource": [f"arn:aws:iam::{ACCOUNT}:role/{role}" for role in roles],
+         "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}},
+        {"Sid": "ReadMigrationResultLines", "Effect": "Allow", "Action": "logs:GetLogEvents",
+         "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{settings['log_group']}:log-stream:release-*"},
+    ]
+    if environment == "staging":
+        # Read only: the rehearsal starts from what production runs.
+        production = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/fieldzilla-production"
+        statements += [
+            {"Sid": "ReadProductionApiSourceService", "Effect": "Allow",
+             "Action": "ecs:DescribeServices", "Resource": "*",
+             "Condition": {"ArnEquals": {"ecs:cluster": production}}},
+            {"Sid": "ReadProductionApiSourceImage", "Effect": "Allow", "Action": "ecr:DescribeImages",
+             "Resource": f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/synergie/fieldzilla/production/api"},
+        ]
+    else:
+        database = f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{PRODUCTION_DATABASE}"
+        snapshot = f"arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{SNAPSHOT_PREFIX}*"
+        statements += [
+            {"Sid": "SnapshotProductionBeforeMigration", "Effect": "Allow",
+             "Action": "rds:CreateDBSnapshot", "Resource": [database, snapshot]},
+            # The instance copies its tags to snapshots, which needs this on the new snapshot only.
+            {"Sid": "CopyInstanceTagsToReleaseSnapshot", "Effect": "Allow",
+             "Action": "rds:AddTagsToResource", "Resource": snapshot},
+            {"Sid": "VerifyProductionRecoveryPoint", "Effect": "Allow",
+             "Action": ["rds:DescribeDBInstances", "rds:DescribeDBSnapshots"],
+             "Resource": [database, snapshot]},
+        ]
+    return statements
 
 
 def main():
