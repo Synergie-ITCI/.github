@@ -17,8 +17,12 @@ class Components(unittest.TestCase):
         registry = {
             "Synergie-ITCI/saksham": {"application": "saksham", "adapter": "saksham"},
             "Synergie-ITCI/programme-management-platform": [
-                {"application": "fieldzilla-admin", "adapter": "fieldzilla_admin"},
-                {"application": "fieldzilla-api", "adapter": "fieldzilla_api"},
+                {"application": "fieldzilla-admin", "adapter": "fieldzilla_admin", "environments":
+                 {"staging": "release-staging-fieldzilla-admin", "production": "release-production-fieldzilla-admin",
+                  "overrides": "release-overrides-fieldzilla-admin"}},
+                {"application": "fieldzilla-api", "adapter": "fieldzilla_api", "environments":
+                 {"staging": "release-staging-fieldzilla-api", "production": "release-production-fieldzilla-api",
+                  "overrides": "release-overrides-fieldzilla-api"}},
             ],
         }
         with tempfile.TemporaryDirectory() as directory:

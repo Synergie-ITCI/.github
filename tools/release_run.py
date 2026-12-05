@@ -48,6 +48,13 @@ def application(repository, name=None):
     """The registration of an application enabled for this release process; fail closed."""
     entry = json.loads(APPLICATIONS.read_text()).get(repository)
     if isinstance(entry, list):
+        if any(not isinstance(item, dict) or not item.get("environments") for item in entry):
+            raise Refused("component registrations require explicit deployment environments")
+        if len({item.get("application") for item in entry if isinstance(item, dict)}) != len(entry):
+            raise Refused("component registrations must have unique application names")
+        environments = [deployment_environments(item) for item in entry]
+        if len(set(name for group in environments for name in group)) != 3 * len(entry):
+            raise Refused("component deployment environments must be distinct")
         matches = [item for item in entry if isinstance(item, dict) and item.get("application") == name]
         entry = matches[0] if len(matches) == 1 else None
     if not isinstance(entry, dict) or (name is not None and entry.get("application") != name):
@@ -62,8 +69,8 @@ def deployment_environments(entry):
         return STAGING_ENV, PRODUCTION_ENV, OVERRIDE_ENV
     required = {"staging", "production", "overrides"}
     if set(environments) != required or any(
-        not re.fullmatch(r"release-(staging|production|overrides)-[a-z0-9-]+", str(value))
-        for value in environments.values()
+        not re.fullmatch(rf"release-{key}-[a-z0-9-]+", str(environments[key]))
+        for key in required
     ) or len(set(environments.values())) != len(required):
         raise Refused("component deployment environments are missing or invalid")
     return (environments["staging"], environments["production"], environments["overrides"])
