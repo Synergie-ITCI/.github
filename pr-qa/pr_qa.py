@@ -4858,7 +4858,16 @@ def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> boo
     """
     try:
         registry = json.loads((FRAMEWORK_ROOT / "policy" / "release-applications.json").read_text(encoding="utf-8"))
-        caller = (registry.get(resolve_repository_name(ctx)) or {}).get("caller") or {}
+        registrations = registry.get(resolve_repository_name(ctx)) or {}
+        if isinstance(registrations, list):
+            matches = [item for item in registrations if isinstance(item, dict)
+                       and isinstance(item.get("caller"), dict)
+                       and item["caller"].get("path") == path]
+            if len(matches) != 1:
+                return False
+            caller = matches[0].get("caller") or {}
+        else:
+            caller = registrations.get("caller") or {}
         if path != caller.get("path"):
             return False
         template = caller["template"]
