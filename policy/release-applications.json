@@ -37,5 +37,14 @@
         "template": "examples/synergie-release-fieldzilla-api-caller.yml"
       }
     }
-  ]
+  ],
+  "Synergie-ITCI/muskaan": {
+    "application": "muskaan",
+    "adapter": "muskaan",
+    "target": "ssm-host",
+    "caller": {
+      "path": ".github/workflows/deploy.yml",
+      "template": "examples/synergie-release-muskaan-caller.yml"
+    }
+  }
 }
