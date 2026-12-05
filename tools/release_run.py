@@ -311,14 +311,20 @@ def produce(api, repo, host, adapter, env, now=None):
     if errors:
         raise Refused("not authorized:\n- " + "\n- ".join(errors))
     candidate, rollback = facts["candidate"], facts["production"]["live_sha"]
-    # Recording first consumes the approval, whatever happens next.
+    try:
+        promote(api, repo, sha, candidate)
+    except urllib.error.HTTPError as exc:
+        # Nothing was deployed, so the authorization is not consumed.
+        raise Refused(f"main could not be updated automatically (HTTP {exc.code}). Nothing was deployed and the "
+                      f"authorization stays valid until it expires: merge the staging -> main pull request at "
+                      f"{sha} with the usual merge access, then re-run this workflow run. No new approval.") from None
+    # Recording consumes the approval before anything on the target changes.
     deployment = record(api, PRODUCTION_ENV, sha, {
         "candidate": candidate, "approval_id": approval["id"], "approval_kind": approval["kind"],
         "authorization": approval["document"],
         "rollback_sha": rollback})
     outcome = "refused"
     try:
-        promote(api, repo, sha, candidate)
         pending = facts["data"]["pending"]
         host.migrations = [m["name"] for m in pending]
         host.destructive = any(m["risk"] for m in pending)

@@ -40,6 +40,10 @@ Add an adapter in `tools/adapters/`, register it in `policy/release-applications
 
 When Saurabh asks for an exception, tell them which rules it needs and what each one gives up. They choose them under **Exception…** in the approval app. For a case the app cannot express (several uses, a longer validity, no healthy staging), prepare it with `python3 tools/release_override.py request ...`; Saurabh signs it with the same key and it is submitted as the `authorization` input of the release workflow on `main`. Act on a signed override without asking for anything more, and only for what it names.
 
+## If the automatic merge to main is refused
+
+The run says so, deploys nothing and leaves the authorization valid. Merge the `staging -> main` pull request at exactly the commit the run names, without bypassing any rule, then re-run that same workflow run (`gh run rerun <id>`). Do not ask for a new approval. If staging has moved or the approval has expired, it needs a new one.
+
 ## Reporting a release
 
 Report the workflow's own result: `deployed`, `refused`, `rolled_back` or `rollback_failed`, with the live commit. `rollback_failed` needs a person immediately. Do not report success from a green check alone.

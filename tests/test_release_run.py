@@ -309,6 +309,26 @@ class ReleaseTests(unittest.TestCase):
         installed = list((self.store / "releases" / sha).glob("*.bundle"))
         self.assertEqual([release_aws.sha256_file(installed[0])], [digest])
 
+    def test_refused_merge_keeps_the_same_approval_for_the_same_artifact(self):
+        sha, digest = self.stage({"index.php": "v2"})
+        real = self.api.call
+
+        def refusing(path, body=None, method=None):
+            if method == "PUT":
+                raise run.urllib.error.HTTPError(path, 405, "merge refused", None, None)
+            return real(path, body, method)
+
+        with mock.patch.object(self.api, "call", refusing):
+            with self.assertRaisesRegex(run.Refused, "stays valid"):
+                self.approve(f"{sha}:{digest}")
+        self.assertEqual(self.live(), self.old)
+        self.assertEqual([d for d in self.api.deployments if d["environment"] == "release-production"], [])
+        real("pulls/9/merge", {"sha": sha}, "PUT")  # an agent merges with the usual access
+        self.assertEqual(self.approve(f"{sha}:{digest}"), "deployed")
+        self.assertEqual(self.live(), sha)
+        with self.assertRaisesRegex(run.Refused, "already been used"):
+            self.approve(f"{sha}:{digest}")
+
     def test_approval_cannot_be_used_twice(self):
         sha, digest = self.stage({"index.php": "v2"})
         self.approve(f"{sha}:{digest}")

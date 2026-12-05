@@ -96,6 +96,8 @@ A database is never restored automatically, so a restore can never overwrite new
 
 ### Retries
 
+If the automatic merge is refused, nothing is deployed and the same approval remains valid for the unchanged artifact; the merge may then be made with the usual merge access, without bypassing rules, and the run repeated.
+
 Temporary network failures and technical retries are handled automatically, a bounded number of times, within the same approved execution. A migration that has already run is skipped, and one that started but did not finish is never run again by that release.
 
 ### Backup retention
