@@ -7,7 +7,7 @@ Inactive. Merging this change installs nothing in Saksham.
 1. Open pull requests as now. Required checks run automatically and report on the pull request.
 2. Merge to `staging`. The workflow bundles that commit, stores it under its digest, installs it on staging, runs the migrations, checks health, and prints the application address, the migrations, any destructive or irreversible statements and the approval command for that commit and artifact.
 3. Test the application. Open the `staging → main` pull request. To reject, do not approve; fix and merge to `staging` again.
-4. Approve for Production: Saurabh runs the printed command, which signs the approval and starts the release.
+4. Approve for Production: Saurabh opens the approval app, presses the button and touches the fingerprint sensor.
 5. The workflow verifies the signature, merges if needed, stores a database backup off the server, installs the same bundle, checks health and restores the previous commit on failure.
 
 ## What is specific to Saksham

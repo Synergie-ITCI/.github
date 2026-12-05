@@ -136,7 +136,9 @@ def sign(path, key):
 def sign_document(document, key):
     override = json.loads(document)
     _check(override, override.get("repository"), datetime.now(timezone.utc))
-    if subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)], capture_output=True).returncode == 0:
+    opened = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)], capture_output=True, text=True)
+    # A hardware-bound key ("sk-") is only a pointer; the hardware asks for the owner each time.
+    if opened.returncode == 0 and not opened.stdout.startswith("sk-"):
         raise Invalid("the signing key has no passphrase, so anything on this machine could use it")
     print(document, file=sys.stderr)
     for rule in override["rules"]:

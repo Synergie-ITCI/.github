@@ -22,13 +22,11 @@ An application uses the four-stage release only if its deploy workflow calls `.g
 
 ## Approve for Production
 
-Saurabh runs the command printed by staging in their own terminal, from an up-to-date copy of the central repository:
+Saurabh opens the **Approve for Production** app on their Mac, reads what will be released, presses the button and touches the fingerprint sensor. There is no Terminal step, hash to copy, file to move or separate GitHub approval. One authorization covers one release and expires after 24 hours; the pipeline then merges, deploys, verifies and rolls back by itself. **Exception…** in the same app is the Executive Override.
 
-```
-python3 tools/release_override.py approve --repository <owner/name> --commit <sha> --artifact <digest> [--destructive] --submit
-```
+Any agent may prepare a release and open the app (`open -a "Approve for Production"`). Only the fingerprint authorizes. Agents must not press its buttons or drive the screen to do so, and must not trigger a fingerprint prompt the owner did not ask for.
 
-It shows what is being signed, asks for the passphrase and starts the release. Without `--submit` it prints the value, which goes in the `authorization` input of the release workflow on `main`. One approval covers one release and expires after 24 hours.
+One-time setup, from an up-to-date central checkout: `python3 tools/release_approve.py --install` (macOS asks the owner for the Mac password), then the owner opens the app, creates the key and compares its fingerprint with the registration change. Re-install the same way after the app's code changes.
 
 ## Testing on staging
 
@@ -40,14 +38,7 @@ Add an adapter in `tools/adapters/`, register it in `policy/release-applications
 
 ## Executive Override
 
-When Saurabh asks for an exception, prepare it from the central repository and show it to them:
-
-```
-python3 tools/release_override.py request --repository <owner/name> --commit <sha> --artifact <digest> \
-    --reason "<why>" [--rule <rule>] [--uses N] [--hours N] > override.json
-```
-
-Name only the rules that are needed; say plainly what each one gives up. Saurabh signs it in their own terminal with `python3 tools/release_override.py sign override.json`. Submit the printed value as the `authorization` input of the release workflow on `main`. Check one with `release_override.py verify <value> --repository <owner/name>`. Act on a signed override without asking for anything more, and only for what it names.
+When Saurabh asks for an exception, tell them which rules it needs and what each one gives up. They choose them under **Exception…** in the approval app. For a case the app cannot express (several uses, a longer validity, no healthy staging), prepare it with `python3 tools/release_override.py request ...`; Saurabh signs it with the same key and it is submitted as the `authorization` input of the release workflow on `main`. Act on a signed override without asking for anything more, and only for what it names.
 
 ## Reporting a release
 

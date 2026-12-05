@@ -198,16 +198,14 @@ def stage(api, repo, host, adapter, sha, url=""):
     set_state(api, deployment, "success" if outcome == "deployed" else "failure")
     if outcome != "deployed":
         raise Refused(f"staging {outcome}: {'; '.join(log)}")
-    flag = " --destructive" if any(m["risk"] for m in disclosed) else ""
     summary("\n".join([
         "## Staging is healthy: ready for your acceptance",
         f"Test the application: {url}",
         f"Migrations: {', '.join(m['name'] for m in disclosed) or 'none'}",
         *disclose(disclosed),
-        "**Approve for Production** (one step, the Executive Release Authority only, in their own terminal "
-        "from the central repository; it asks for the signing passphrase):",
-        f"`python3 tools/release_override.py approve --repository {candidate['repository']} --commit {sha} "
-        f"--artifact {candidate['artifact_sha256']}{flag} --submit`"]))
+        "**To release:** the Executive Release Authority opens the Approve for Production app "
+        "(one button and a fingerprint). Open the staging -> main pull request now so its checks finish.",
+        f"commit `{sha}`; artifact `{candidate['artifact_sha256']}`"]))
 
 
 # ---------- stages 3 and 4: approval and production ----------

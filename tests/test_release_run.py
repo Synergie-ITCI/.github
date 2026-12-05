@@ -375,7 +375,8 @@ class ReleaseTests(unittest.TestCase):
         text = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Destructive or irreversible", text)
         self.assertIn("DELETE FROM users", text)
-        self.assertIn(f"--commit {sha} --artifact {digest} --destructive --submit", text)
+        self.assertIn(f"commit `{sha}`; artifact `{digest}`", text)
+        self.assertIn("Approve for Production app", text)
         self.assert_refused(f"{sha}:{digest}", "does not accept")
         self.assertEqual(self.approve(f"{sha}:{digest}:destructive"), "deployed")
 
