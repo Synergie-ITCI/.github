@@ -12,6 +12,8 @@ import time
 import urllib.request
 
 
+from fieldzilla_migration import SNAPSHOT_PREFIX, MigrationError, Migrator
+
 ACCOUNT = "918870682888"
 REGION = "ap-south-1"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -27,6 +29,8 @@ class EcsReleaseError(RuntimeError):
 
 
 class Target:
+    asks_only_about_changes = True  # asking runs a task; skip it when no revision was added
+
     def __init__(self, environment, application, clients):
         if environment not in ("staging", "production") or application not in COMPONENTS:
             raise EcsReleaseError("unregistered ECS release target")
@@ -43,6 +47,7 @@ class Target:
         self.expected = None
         self.artifact = None
         self.migrations = []
+        self.migrator = None  # set only for the one component that owns a database
 
     def _service(self):
         response = self.ecs.describe_services(cluster=self.cluster, services=[self.service])
@@ -143,8 +148,29 @@ class Target:
             raise EcsReleaseError("ECR image differs from signed staging artifact")
         self.artifact = manifest
 
+    def data_base(self, previous):
+        """The commit pending migrations are measured from: what production runs.
+
+        Staging keeps no faithful copy of the production schema, so its rehearsal
+        starts from the production revision in a database of its own.
+        """
+        if self.environment != "staging" or not self.migrator:
+            return previous
+        return Target("production", self.application,
+                      (self.ecs, self.ecr, self.elb, self.sts)).live()
+
+    def _candidate_image(self):
+        if not self.artifact:
+            raise EcsReleaseError("candidate not verified")
+        return (f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/"
+                f"{self.source_repository}@{self.artifact['image_digest']}")
+
     def applied(self):
-        return set()  # ECS image releases never execute database migrations.
+        """Revisions the database already has. A staging rehearsal database starts without them."""
+        if self.environment != "production" or not self.migrator:
+            return set()
+        facts = self.migrator.run("attest", self._candidate_image(), self.artifact["source_sha"], [])
+        return set(facts["applied"])
 
     def backup(self):
         sha, digest, repository, service, _ = self._identity()
@@ -152,11 +178,41 @@ class Target:
         self.snapshot = {"sha": sha, "digest": digest, "repository": repository,
                          "task": service["taskDefinition"]}
         self.backup_object = self.snapshot["task"]
-        return self.healthy() is True
+        if self.healthy() is not True:
+            return False
+        if self.migrations and self.environment == "production":
+            if not self.migrator:
+                return False
+            name = re.sub(r"[^a-z0-9]+", "-", f"{self.artifact['source_sha'][:12]}-"
+                          f"{os.environ.get('GITHUB_RUN_ID', 'local')}-"
+                          f"{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}".lower())
+            self.backup_object = (f"{self.migrator.snapshot(SNAPSHOT_PREFIX + name)}; "
+                                  f"rollback task {self.snapshot['task']}")
+        return True
+
+    def _migrate(self, sha):
+        """Run once, before the new code. The database is never downgraded or restored here."""
+        if not self.migrator:
+            raise EcsReleaseError("this component has no database")
+        try:
+            if self.environment == "production":
+                facts = self.migrator.run("upgrade", self._candidate_image(), sha, self.migrations)
+            else:
+                facts = self.migrator.run("rehearse", self._candidate_image(), sha, self.migrations,
+                                          [("FZ_REHEARSAL_DATABASE", f"fieldzilla_release_{sha[:12]}_test")])
+        except MigrationError as error:
+            print(f"migration: {error}")  # the gate records only the error type
+            raise
+        self.report = (f"Migrations {', '.join(sorted(self.migrations))}: revision "
+                       f"{', '.join(facts['before'])} -> {', '.join(facts['revisions'])}"
+                       + (" in production; kept if the release rolls back." if self.environment == "production"
+                          else " in a throwaway rehearsal database."))
 
     def install(self, sha, digest):
-        if not self.artifact or self.artifact["source_sha"] != sha or self.migrations:
-            raise EcsReleaseError("candidate not verified or migrations requested")
+        if not self.artifact or self.artifact["source_sha"] != sha:
+            raise EcsReleaseError("candidate not verified")
+        if self.migrations and not self.migrator:
+            raise EcsReleaseError("migrations requested for a component without a database")
         if not self.snapshot or self.live() != self.snapshot["sha"]:
             raise EcsReleaseError("live ECS task drifted before update")
         image_digest = self.artifact["image_digest"]
@@ -178,6 +234,8 @@ class Target:
         candidate = {key: old_task[key] for key in allowed if key in old_task}
         candidate["containerDefinitions"] = [dict(old_task["containerDefinitions"][0],
                                                    image=f"{registry}{self.source_repository}@{image_digest}")]
+        if self.migrations:
+            self._migrate(sha)
         if self._service()["taskDefinition"] != self.snapshot["task"]:
             raise EcsReleaseError("service changed before task registration")
         provenance_tags = [
@@ -264,4 +322,8 @@ def from_settings(environment, settings):
     import boto3
     clients = tuple(boto3.client(name, region_name=REGION)
                     for name in ("ecs", "ecr", "elbv2", "sts"))
-    return Target(environment, os.environ["APPLICATION"], clients)
+    target = Target(environment, os.environ["APPLICATION"], clients)
+    if target.application == "fieldzilla-api":
+        target.migrator = Migrator(environment, clients[0],
+                                   *(boto3.client(name, region_name=REGION) for name in ("logs", "rds")))
+    return target

@@ -214,6 +214,13 @@ def summary(text):
             out.write(text + "\n")
 
 
+def applied_to(host, added):
+    """What the target already has. A target may opt out of asking when nothing was added."""
+    if not added and getattr(host, "asks_only_about_changes", False):
+        return set()
+    return host.applied()
+
+
 # ---------- stage 2: staging ----------
 
 def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
@@ -228,13 +235,17 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
         host.store(sha, digest, artifact)
     host.fetch(sha, digest)
     host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
-    added, edited = adapter.data_changes(repo, previous, sha)
-    done = host.applied()
+    # A target may measure data changes from what production runs, not what staging ran.
+    base = host.data_base(previous) if hasattr(host, "data_base") else previous
+    added, edited = adapter.data_changes(repo, base, sha)
+    done = applied_to(host, added)
     pending = [m for m in added if m["name"] not in done]
     blocked = edited + [m["name"] for m in pending if not m["runnable"]]
     if blocked:
         raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
-    disclosed = disclosed_changes(adapter, repo, sha)
+    # A component candidate is already on main, so comparing with main would disclose nothing.
+    disclosed = ([{k: m[k] for k in ("name", "sha256", "risk")} for m in added]
+                 if source_branch(adapter) == "main" else disclosed_changes(adapter, repo, sha))
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
                  "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
@@ -315,7 +326,7 @@ def gather(api, repo, host, adapter, sha, approval, env,
     host.fetch(sha, candidate["artifact_sha256"])
     git(repo, "fetch", "-q", "origin", "main")
     added, edited = adapter.data_changes(repo, live, sha)
-    done = host.applied()
+    done = applied_to(host, added)
     rules = api.call("rules/branches/main")
     required = sorted({c["context"] for r in rules if r["type"] == "required_status_checks"
                        for c in r["parameters"]["required_status_checks"]})

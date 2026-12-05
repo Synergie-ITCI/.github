@@ -22,6 +22,9 @@ class ComponentIamTests(unittest.TestCase):
                     self.assertNotIn("ssm:", serialized)
                     writes = [s for s in policy["Statement"] if s["Action"] in
                               ("ecs:UpdateService", "ecs:RegisterTaskDefinition")]
+                    migration = [s for s in writes if s["Sid"] == "RegisterTaggedMigrationTask"]
+                    self.assertEqual(len(migration), 1 if component == "fieldzilla-api" else 0)
+                    writes = [s for s in writes if s not in migration]
                     self.assertEqual(len(writes), 2)
                     for statement in writes:
                         self.assertIn("admin-web" if component == "fieldzilla-admin" else "api",
@@ -30,6 +33,23 @@ class ComponentIamTests(unittest.TestCase):
                         self.assertNotIn("ecr:putimage", serialized)
                     else:
                         self.assertIn("ecr:putimage", serialized)
+
+    def test_only_the_api_may_migrate_and_only_production_may_snapshot(self):
+        for component in ("fieldzilla-admin", "fieldzilla-api"):
+            for environment in ("staging", "production"):
+                _, policy = iam.documents(component, environment, "a" * 40)
+                actions = [a for s in policy["Statement"] for a in
+                           (s["Action"] if isinstance(s["Action"], list) else [s["Action"]])]
+                api = component == "fieldzilla-api"
+                self.assertEqual("ecs:RunTask" in actions, api)
+                self.assertEqual("rds:CreateDBSnapshot" in actions, api and environment == "production")
+                for forbidden in ("rds:RestoreDBInstanceFromDBSnapshot", "rds:DeleteDBSnapshot",
+                                  "rds:ModifyDBInstance", "rds:DeleteDBInstance",
+                                  "secretsmanager:GetSecretValue", "ecs:StopTask", "iam:*"):
+                    self.assertNotIn(forbidden, actions)
+                for statement in policy["Statement"]:
+                    if statement["Sid"] == "RunOnlyTheMigrationTask":
+                        self.assertIn(f"fieldzilla-{environment}-release-migration:*", statement["Resource"])
 
     def test_unregistered_component_and_nonimmutable_workflow_ref_denied(self):
         with self.assertRaises(ValueError):
