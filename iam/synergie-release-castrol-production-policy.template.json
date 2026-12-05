@@ -1,0 +1,40 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunOnlyThisDocumentOnThisHost",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Synergie-Release-Castrol-Production",
+        "arn:aws:ssm:ap-south-1:<ACCOUNT>:managed-instance/<MANAGED_NODE>"
+      ]
+    },
+    {
+      "Sid": "ReadCommandResult",
+      "Effect": "Allow",
+      "Action": "ssm:GetCommandInvocation",
+      "Resource": "*"
+    },
+    {
+      "Sid": "Artifacts",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::<BUCKET>/<PREFIX>/releases/*"
+    },
+    {
+      "Sid": "DatabaseBackups",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::<BUCKET>/<PREFIX>/db/production/*",
+        "arn:aws:s3:::<BUCKET>/<PREFIX>/held/production/*"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+# Castrol release caller, installed as .github/workflows/deploy.yml only at
+# activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
+# central QA release that checks it. The AWS role trust names the same commit.
+# The application's own tests must pass before anything is deployed.
+name: Deploy Castrol
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: true
+
+permissions:
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  tests:
+    name: Application tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - run: |
+          set -e
+          php tests/api_auth_static.php
+          php tests/api_contract_static.php
+          php tests/api_logging_static.php
+          php tests/auto_login_static.php
+          php tests/csrf_config_static.php
+          php tests/driver_consent_static.php
+          php tests/gate_d_context_separation_static.php
+          php tests/goodie_report_download_static.php
+          php tests/history_outcome_selftest.php
+          php tests/input_validation_static.php
+          php tests/kiosk_location_static.php
+          php tests/kiosk_otp_selftest.php
+          php tests/loginmodel_sql_injection_static.php
+          php tests/manual_uat_sha_check_static.php
+          php tests/mobile_login_tokens_static.php
+          php tests/operational_logger_selftest.php
+          php tests/operational_logger_webpath_selftest.php
+          php tests/password_hashing_static.php
+          php tests/password_reset_static.php
+          php tests/rate_limiting_static.php
+          php tests/reports_certificates_static.php
+          php tests/session_config_static.php
+          php tests/session_lifecycle_static.php
+          php tests/social_media_access_static.php
+          php tests/sso_mobile_static.php
+          php tests/telemetry_heartbeat_selftest.php
+          php tests/training_attendance_scope_static.php
+          php tests/training_driver_static.php
+          php tests/training_management_location_filters_static.php
+          php tests/update_offline_outcome_selftest.php
+
+  release:
+    needs: tests
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      application: castrol
+      authorization: ${{ inputs.authorization }}
+      aws_region: ap-south-1
+      staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
+      staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
+      staging_url: ${{ vars.RELEASE_STAGING_URL }}
+      production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
+      production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}
