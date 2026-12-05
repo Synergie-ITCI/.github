@@ -47,9 +47,26 @@ class Refused(Exception):
 def application(repository, name=None):
     """The registration of an application enabled for this release process; fail closed."""
     entry = json.loads(APPLICATIONS.read_text()).get(repository)
-    if not entry or (name is not None and entry["application"] != name):
+    if isinstance(entry, list):
+        matches = [item for item in entry if isinstance(item, dict) and item.get("application") == name]
+        entry = matches[0] if len(matches) == 1 else None
+    if not isinstance(entry, dict) or (name is not None and entry.get("application") != name):
         raise Refused(f"{repository} is not registered for this release process")
     return entry
+
+
+def deployment_environments(entry):
+    """Keep independent components in one repository from sharing deployment records."""
+    environments = entry.get("environments", {})
+    if not environments:
+        return STAGING_ENV, PRODUCTION_ENV, OVERRIDE_ENV
+    required = {"staging", "production", "overrides"}
+    if set(environments) != required or any(
+        not re.fullmatch(r"release-(staging|production|overrides)-[a-z0-9-]+", str(value))
+        for value in environments.values()
+    ) or len(set(environments.values())) != len(required):
+        raise Refused("component deployment environments are missing or invalid")
+    return (environments["staging"], environments["production"], environments["overrides"])
 
 
 def load_adapter(entry):
@@ -139,7 +156,7 @@ def record(api, environment, sha, payload):
     return api.call("deployments", {
         "ref": sha, "environment": environment, "payload": payload, "auto_merge": False,
         "required_contexts": [], "transient_environment": False,
-        "production_environment": environment == PRODUCTION_ENV})["id"]
+        "production_environment": environment == PRODUCTION_ENV or environment.startswith("release-production-")})["id"]
 
 
 def set_state(api, deployment, state):
@@ -168,7 +185,7 @@ def summary(text):
 
 # ---------- stage 2: staging ----------
 
-def stage(api, repo, host, adapter, sha, url=""):
+def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
     if api.call("branches/staging")["commit"]["sha"] != sha:
         raise Refused("staging has already moved past this commit")
     host.preflight()
@@ -190,7 +207,7 @@ def stage(api, repo, host, adapter, sha, url=""):
                  "migrations": disclosed}
     host.migrations = [m["name"] for m in pending]
     host.destructive = any(m["risk"] for m in pending)
-    deployment = record(api, STAGING_ENV, sha, {"candidate": candidate, "applied": [
+    deployment = record(api, staging_environment, sha, {"candidate": candidate, "applied": [
         {"name": m["name"], "sha256": m["sha256"]} for m in pending]})
     outcome, log = release_gate.deploy(candidate, previous, host)
     if getattr(host, "report", ""):
@@ -210,7 +227,7 @@ def stage(api, repo, host, adapter, sha, url=""):
 
 # ---------- stages 3 and 4: approval and production ----------
 
-def authorization(api, env, now=None):
+def authorization(api, env, now=None, override_environment=OVERRIDE_ENV):
     """The signed value submitted to the workflow is the authorization, whoever submits it."""
     if env["GITHUB_EVENT_NAME"] != "workflow_dispatch":
         raise Refused("production starts only by running the workflow from main with an authorization")
@@ -226,7 +243,7 @@ def authorization(api, env, now=None):
     if signed["kind"] == "override":
         approval.update(kind="override", id=f"override:{signed['id']}", uses=signed["uses"],
                         waive=signed["rules"])
-        record(api, OVERRIDE_ENV, signed["commit"], {"override": signed, "run_id": env["GITHUB_RUN_ID"]})
+        record(api, override_environment, signed["commit"], {"override": signed, "run_id": env["GITHUB_RUN_ID"]})
         summary("\n".join([
             f"## Executive Override {signed['id']}",
             f"commit `{signed['commit']}`; waived: {', '.join(signed['rules']) or 'approval limits only'}",
@@ -235,8 +252,9 @@ def authorization(api, env, now=None):
     return signed["commit"], approval
 
 
-def gather(api, repo, host, adapter, sha, approval, env):
-    staged = [r for r in records(api, STAGING_ENV)
+def gather(api, repo, host, adapter, sha, approval, env,
+           staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV):
+    staged = [r for r in records(api, staging_environment)
               if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha]
     waived = set(approval.get("waive", ()))
     if staged:
@@ -249,7 +267,7 @@ def gather(api, repo, host, adapter, sha, approval, env):
         raise Refused("this commit has no healthy staging deployment")
     if candidate["tree"] != tree_of(repo, sha):
         raise Refused("recorded candidate does not match the commit")
-    production = records(api, PRODUCTION_ENV)
+    production = records(api, production_environment)
     live = host.live()
     last_good = next((r for r in production if r["state"] == "success"), None)
     recorded = last_good and "unrecorded-live" not in waived
@@ -282,7 +300,7 @@ def gather(api, repo, host, adapter, sha, approval, env):
             "pending": [m for m in added if m["name"] not in done],
             # Every attempt counts: this candidate is healthy on staging, so what it
             # needed has run there, possibly during an attempt that failed later.
-            "rehearsed": [m for r in records(api, STAGING_ENV)
+            "rehearsed": [m for r in records(api, staging_environment)
                           for m in r["payload"].get("applied", [])],
             "dependency_changes": adapter.dependencies_changed(repo, live, sha),
             "edited_applied": edited},
@@ -303,10 +321,13 @@ def promote(api, repo, sha, candidate):
         raise Refused("main does not contain exactly the tested content after the merge")
 
 
-def produce(api, repo, host, adapter, env, now=None):
-    sha, approval = authorization(api, env, now)
+def produce(api, repo, host, adapter, env, now=None,
+            staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV,
+            override_environment=OVERRIDE_ENV):
+    sha, approval = authorization(api, env, now, override_environment)
     host.preflight()
-    facts = gather(api, repo, host, adapter, sha, approval, env)
+    facts = gather(api, repo, host, adapter, sha, approval, env,
+                   staging_environment, production_environment)
     errors = release_gate.authorize(facts, now or datetime.now(timezone.utc))
     if errors:
         raise Refused("not authorized:\n- " + "\n- ".join(errors))
@@ -319,7 +340,7 @@ def produce(api, repo, host, adapter, env, now=None):
                       f"authorization stays valid until it expires: merge the staging -> main pull request at "
                       f"{sha} with the usual merge access, then re-run this workflow run. No new approval.") from None
     # Recording consumes the approval before anything on the target changes.
-    deployment = record(api, PRODUCTION_ENV, sha, {
+    deployment = record(api, production_environment, sha, {
         "candidate": candidate, "approval_id": approval["id"], "approval_kind": approval["kind"],
         "authorization": approval["document"],
         "rollback_sha": rollback})
@@ -352,14 +373,19 @@ def main():
     repo = Path(env.get("APP_CHECKOUT", "."))
     try:
         entry = application(env["GITHUB_REPOSITORY"], env["APPLICATION"])
+        staging_environment, production_environment, override_environment = deployment_environments(entry)
         adapter = load_adapter(entry)
         target = importlib.import_module(TARGETS[entry["target"]])
         environment = "staging" if stage_name == "staging" else "production"
         host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
         if stage_name == "staging":
-            stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""))
+            stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""),
+                  staging_environment)
             return 0
-        outcome = produce(api, repo, host, adapter, env)
+        outcome = produce(api, repo, host, adapter, env,
+                          staging_environment=staging_environment,
+                          production_environment=production_environment,
+                          override_environment=override_environment)
         return {"deployed": 0, "refused": 1, "rolled_back": 1}.get(outcome, 2)
     except (Refused, RuntimeError, KeyError, ValueError, urllib.error.URLError, subprocess.SubprocessError) as exc:
         summary(f"## Stopped\n{exc}")
