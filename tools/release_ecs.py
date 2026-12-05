@@ -230,7 +230,11 @@ class Target:
             targets = self.elb.describe_target_health(
                 TargetGroupArn=service["loadBalancers"][0]["targetGroupArn"]
             )["TargetHealthDescriptions"]
-            if not targets or not all(t["TargetHealth"]["State"] == "healthy" for t in targets):
+            # ECS may retain a deregistering target while the replacement is
+            # already serving. Draining targets cannot receive new traffic;
+            # every remaining target must be healthy.
+            serving = [t for t in targets if t["TargetHealth"]["State"] != "draining"]
+            if not serving or not all(t["TargetHealth"]["State"] == "healthy" for t in serving):
                 return False
             domain = ("fieldzilla-staging.synergieinsights.in" if self.environment == "staging"
                       else "fieldzilla.synergieinsights.in")

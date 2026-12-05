@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import release_ecs  # noqa: E402
@@ -71,6 +71,29 @@ class EcsTargetTests(unittest.TestCase):
             with self.assertRaises(release_ecs.EcsReleaseError):
                 self.target.store(self.sha, hashlib.sha256(path.read_bytes()).hexdigest(), path)
         self.ecs.update_service.assert_not_called()
+
+    def test_health_allows_only_draining_old_target_beside_healthy_replacement(self):
+        self.target.expected = {"sha": self.sha, "digest": self.digest, "task": self.task}
+        self.target._identity = MagicMock(return_value=(self.sha, self.digest,
+                                                        self.target.repository, self.service, self.task_data))
+        self.ecs.list_tasks.return_value = {"taskArns": ["exact-running-task"]}
+        self.ecs.describe_tasks.return_value = {"tasks": [{
+            "taskDefinitionArn": self.task, "containers": [{"imageDigest": self.digest}],
+        }]}
+        healthy = {"TargetHealth": {"State": "healthy"}}
+        draining = {"TargetHealth": {"State": "draining"}}
+        unhealthy = {"TargetHealth": {"State": "unhealthy"}}
+        with patch.object(release_ecs.urllib.request, "urlopen") as open_url:
+            open_url.return_value.__enter__.return_value.status = 200
+            self.elb.describe_target_health.return_value = {
+                "TargetHealthDescriptions": [healthy, draining]}
+            self.assertTrue(self.target.healthy())
+            self.elb.describe_target_health.return_value = {
+                "TargetHealthDescriptions": [draining]}
+            self.assertFalse(self.target.healthy())
+            self.elb.describe_target_health.return_value = {
+                "TargetHealthDescriptions": [healthy, unhealthy]}
+            self.assertFalse(self.target.healthy())
 
     def test_rollback_uses_only_snapshotted_admin_task(self):
         self.target.snapshot = {"sha": self.sha, "digest": self.digest,
