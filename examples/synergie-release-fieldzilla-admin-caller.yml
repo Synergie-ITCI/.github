@@ -15,10 +15,9 @@ on:
 
 permissions:
   checks: read
-  contents: write
+  contents: read
   deployments: write
   id-token: write
-  pull-requests: write
 
 jobs:
   release:
@@ -28,8 +27,8 @@ jobs:
       stage_component: ${{ inputs.stage_component }}
       authorization: ${{ inputs.authorization }}
       aws_region: ap-south-1
-      staging_role_arn: ${{ vars.FIELDZILLA_ADMIN_STAGING_ROLE_ARN }}
+      staging_role_arn: arn:aws:iam::918870682888:role/SynergieFieldzillaCentralAdminStaging
       staging_target: '{}'
       staging_url: https://fieldzilla-staging.synergieinsights.in
-      production_role_arn: ${{ vars.FIELDZILLA_ADMIN_PRODUCTION_ROLE_ARN }}
+      production_role_arn: arn:aws:iam::918870682888:role/SynergieFieldzillaCentralAdminProduction
       production_target: '{}'

@@ -59,6 +59,12 @@ source documentation and staging registration grant no AWS authority by
 themselves. Production remains gated by the owner's signed, one-use component
 and artifact-bound approval in Approve for Production.
 
+The four fixed caller role names are `SynergieFieldzillaCentralAdminStaging`,
+`SynergieFieldzillaCentralAdminProduction`, `SynergieFieldzillaCentralApiStaging`
+and `SynergieFieldzillaCentralApiProduction`. Each role's trust is pinned to the
+protected central workflow SHA and the matching component environment; the
+staging roles have no production ECS or ECR writes, and no role can update Worker.
+
 ## Adding an application
 
 Add an adapter in `tools/adapters/`, register it in `policy/release-applications.json` and add its caller template. Do not put application or technology detail in the shared engine, gate, authorization tool or workflow.
