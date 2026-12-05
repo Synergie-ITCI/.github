@@ -103,8 +103,12 @@ class IndependenceTests(unittest.TestCase):
 
     def test_only_registered_applications_run(self):
         registry = json.loads((ROOT / "policy" / "release-applications.json").read_text())
-        self.assertEqual(list(registry), [REPOSITORY])
+        self.assertIn(REPOSITORY, registry)
         self.assertEqual(run.application(REPOSITORY, "saksham")["target"], "ssm-host")
+        self.assertEqual(run.application("Synergie-ITCI/programme-management-platform",
+                                         "fieldzilla-admin")["target"], "ecs")
+        self.assertEqual(run.application("Synergie-ITCI/programme-management-platform",
+                                         "fieldzilla-api")["target"], "ecs")
         for repository, name in (("Synergie-ITCI/other", None), (REPOSITORY, "other")):
             with self.assertRaises(run.Refused):
                 run.application(repository, name)

@@ -34,6 +34,37 @@ One-time setup, from an up-to-date central checkout: `python3 tools/release_appr
 
 Merge to `staging` and test there. Do not copy production credentials into staging or point it at production storage or services.
 
+FieldZilla's Admin and API are separately deployed ECS components. Their caller
+workflows stage an exact reviewed merge already on `main`, since FieldZilla's
+repository-wide `staging` branch has a divergent application tree. The central
+runner binds the release to that merge's checked PR head and the selected
+component's Git tree. Each component has separate staging, production and
+override deployment records. An API image-only release refuses migration
+changes. The Worker has no registration or release target.
+
+The candidate image is built once for linux/arm64 and stored by immutable
+source-SHA tag and digest in that component's existing staging ECR repository.
+Production uses the same digest; no rebuild or ECR copy is permitted. The
+release target verifies the existing task definition, source image, running
+task digest, ECS service and ALB target, and retains the old task definition
+and ECR digest for rollback. FieldZilla application data remains in its
+existing database and storage; the image-only target never executes a
+migration or mutates clinical records.
+
+Before activating a FieldZilla caller, render its four bounded OIDC IAM
+documents with `python3 tools/fieldzilla_ecs_iam.py <fieldzilla-admin|fieldzilla-api>
+<staging|production> <protected-central-workflow-sha>`. Review and approve the
+exact trust and policy, then activate through the governed IAM process. This
+source documentation and staging registration grant no AWS authority by
+themselves. Production remains gated by the owner's signed, one-use component
+and artifact-bound approval in Approve for Production.
+
+The four fixed caller role names are `SynergieFieldzillaCentralAdminStaging`,
+`SynergieFieldzillaCentralAdminProduction`, `SynergieFieldzillaCentralApiStaging`
+and `SynergieFieldzillaCentralApiProduction`. Each role's trust is pinned to the
+protected central workflow SHA and the matching component environment; the
+staging roles have no production ECS or ECR writes, and no role can update Worker.
+
 ## Adding an application
 
 Add an adapter in `tools/adapters/`, register it in `policy/release-applications.json` and add its caller template. Do not put application or technology detail in the shared engine, gate, authorization tool or workflow.

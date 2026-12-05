@@ -50,8 +50,10 @@ class Invalid(Exception):
 
 
 def _check(override, repository, now):
-    if not isinstance(override, dict) or set(override) != FIELDS:
+    if not isinstance(override, dict) or set(override) not in (FIELDS, FIELDS | {"application"}):
         raise Invalid("fields are missing or unexpected")
+    if "application" in override and not re.fullmatch(r"[a-z0-9-]{1,64}", str(override["application"])):
+        raise Invalid("application is malformed")
     patterns = {"id": r"[A-Za-z0-9-]{8,64}", "commit": r"[0-9a-f]{40}", "artifact_sha256": r"[0-9a-f]{64}"}
     for name, pattern in patterns.items():
         if not isinstance(override[name], str) or not re.fullmatch(pattern, override[name]):
@@ -106,25 +108,38 @@ def verify(packed, repository, signers=None, now=None):
     return _check(json.loads(document), repository, now or datetime.now(timezone.utc))
 
 
-def request(repository, commit, artifact, rules, uses, hours, reason, now=None, kind="override"):
+def request(repository, commit, artifact, rules, uses, hours, reason, now=None, kind="override",
+            application=None):
     now = now or datetime.now(timezone.utc)
     stamp = "%Y-%m-%dT%H:%M:%SZ"
     override = {"kind": kind, "id": str(uuid.uuid4()), "repository": repository, "commit": commit,
                 "artifact_sha256": artifact, "rules": sorted(set(rules)), "uses": uses,
                 "issued_at": now.strftime(stamp), "not_after": (now + timedelta(hours=hours)).strftime(stamp),
                 "reason": reason}
+    if application is not None:
+        override["application"] = application
     _check(override, repository, now)
     return json.dumps(override, indent=2) + "\n"
 
 
-def approval_document(repository, commit, artifact, destructive, now=None):
+def approval_document(repository, commit, artifact, destructive, now=None, application=None):
     rules = ["destructive-migrations"] if destructive else []
-    return request(repository, commit, artifact, rules, 1, 24, "Approve for Production", now, kind="approval")
+    return request(repository, commit, artifact, rules, 1, 24, "Approve for Production", now,
+                   kind="approval", application=application)
 
 
 def submit(repository, value):
     """Run the application's release workflow with the signed value."""
-    workflow = Path(json.loads(APPLICATIONS.read_text())[repository]["caller"]["path"]).name
+    signed = verify(value, repository)
+    entry = json.loads(APPLICATIONS.read_text())[repository]
+    if isinstance(entry, list):
+        matches = [item for item in entry if item["application"] == signed.get("application")]
+        if len(matches) != 1:
+            raise Invalid("authorization does not name exactly one registered component")
+        entry = matches[0]
+    elif "application" in signed and signed["application"] != entry["application"]:
+        raise Invalid("authorization names another application")
+    workflow = Path(entry["caller"]["path"]).name
     subprocess.run(["gh", "workflow", "run", workflow, "-R", repository, "--ref", "main",
                     "-f", f"authorization={value}"], check=True)
 

@@ -7,5 +7,35 @@
       "path": ".github/workflows/deploy.yml",
       "template": "examples/synergie-release-saksham-caller.yml"
     }
-  }
+  },
+  "Synergie-ITCI/programme-management-platform": [
+    {
+      "application": "fieldzilla-admin",
+      "adapter": "fieldzilla_admin",
+      "target": "ecs",
+      "environments": {
+        "staging": "release-staging-fieldzilla-admin",
+        "production": "release-production-fieldzilla-admin",
+        "overrides": "release-overrides-fieldzilla-admin"
+      },
+      "caller": {
+        "path": ".github/workflows/fieldzilla-admin-release.yml",
+        "template": "examples/synergie-release-fieldzilla-admin-caller.yml"
+      }
+    },
+    {
+      "application": "fieldzilla-api",
+      "adapter": "fieldzilla_api",
+      "target": "ecs",
+      "environments": {
+        "staging": "release-staging-fieldzilla-api",
+        "production": "release-production-fieldzilla-api",
+        "overrides": "release-overrides-fieldzilla-api"
+      },
+      "caller": {
+        "path": ".github/workflows/fieldzilla-api-release.yml",
+        "template": "examples/synergie-release-fieldzilla-api-caller.yml"
+      }
+    }
+  ]
 }
