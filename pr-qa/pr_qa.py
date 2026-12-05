@@ -4804,6 +4804,10 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
         if not workflow_path.is_file():
             continue
         text = read_text(workflow_path)
+        if synergie_release_caller_details(ctx, path, text):
+            details.append(f"{path}: SYNERGIE_RELEASE_CALLER exact central release template pinned to this QA release.")
+            safe_paths.add(path)
+            continue
         if fieldzilla_ios_release_details(ctx, path, text):
             details.append(
                 f"{path}: FIELDZILLA_IOS_RELEASE exact reviewed TestFlight workflow and signing script, main SHA, protected environment, and upload evidence verified."
@@ -4844,6 +4848,25 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
             details.extend(manual_ua)
             safe_paths.add(path)
     return details, safe_paths
+
+
+def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> bool:
+    """Accept only the central caller template, pinned to the commit running this check.
+
+    The deployment logic lives in the reusable workflow at that commit, so a caller
+    that differs in any byte, or pins anything else, gets no exemption.
+    """
+    try:
+        registry = json.loads((FRAMEWORK_ROOT / "policy" / "release-applications.json").read_text(encoding="utf-8"))
+        caller = (registry.get(resolve_repository_name(ctx)) or {}).get("caller") or {}
+        if path != caller.get("path"):
+            return False
+        template = caller["template"]
+        commit = run_git(FRAMEWORK_ROOT, ["rev-parse", "--verify", "HEAD^{commit}"]).strip()
+        expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")
+    except (OSError, ValueError, KeyError, AttributeError):
+        return False
+    return bool(re.fullmatch(r"[0-9a-f]{40}", commit)) and text == expected.replace("<commit>", commit)
 
 
 FIELDZILLA_IOS_RELEASE_WORKFLOW_PATH = ".github/workflows/fieldzilla-ios-testflight.yml"

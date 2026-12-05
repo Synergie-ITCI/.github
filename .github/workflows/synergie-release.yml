@@ -1,0 +1,121 @@
+name: Synergie Release
+
+# One release process for every application, language and agent. Stage 1
+# (automatic CI) is the existing required checks. An application is enabled by
+# its entry in policy/release-applications.json and a caller (see examples/);
+# its adapter and deployment target hold everything specific to it. Inactive
+# until an application adds a caller and the one-approval amendment is approved.
+#
+# Cloud access is temporary credentials through OIDC for a scoped role. No stored keys.
+on:
+  workflow_call:
+    inputs:
+      application: {required: true, type: string}
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: false
+        type: string
+        default: ''
+      aws_region: {required: false, type: string, default: ''}
+      staging_role_arn: {required: false, type: string, default: ''}
+      staging_target: {required: true, type: string}
+      staging_url: {required: true, type: string}
+      production_role_arn: {required: false, type: string, default: ''}
+      production_target: {required: true, type: string}
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    name: Staging and acceptance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: ${{ inputs.application }}-staging
+    permissions:
+      contents: read
+      deployments: write
+      id-token: write
+    concurrency:
+      group: synergie-release-${{ inputs.application }}-staging
+      cancel-in-progress: false
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout release tooling at this workflow's commit
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ job.workflow_sha }}
+          path: .release-tooling
+          persist-credentials: false
+      - name: Temporary AWS credentials
+        if: inputs.staging_role_arn != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.staging_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+      - name: Deploy to staging and verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APPLICATION: ${{ inputs.application }}
+          TARGET_SETTINGS: ${{ inputs.staging_target }}
+          STAGING_URL: ${{ inputs.staging_url }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$TOOLING_SHA"
+          (cd "$RUNNER_TEMP" && python3 -m pip install --quiet boto3==1.40.61)  # never from the application directory
+          python3 -B .release-tooling/tools/release_run.py staging
+
+  production:
+    name: Approve for Production and deploy
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.authorization != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.application }}-production
+    permissions:
+      checks: read
+      contents: write
+      deployments: write
+      id-token: write
+      pull-requests: write
+    concurrency:
+      group: synergie-release-${{ inputs.application }}-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout release tooling at this workflow's commit
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ job.workflow_sha }}
+          path: .release-tooling
+          persist-credentials: false
+      - name: Temporary AWS credentials
+        if: inputs.production_role_arn != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.production_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+          role-duration-seconds: 3600
+      - name: Verify the authorization, deploy, verify and roll back if needed
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AUTHORIZATION_INPUT: ${{ inputs.authorization }}
+          APPLICATION: ${{ inputs.application }}
+          TARGET_SETTINGS: ${{ inputs.production_target }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$TOOLING_SHA"
+          (cd "$RUNNER_TEMP" && python3 -m pip install --quiet boto3==1.40.61)  # never from the application directory
+          python3 -B .release-tooling/tools/release_run.py production

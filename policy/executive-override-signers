@@ -1,0 +1,5 @@
+# Public keys that may sign an Approve for Production or an Executive Override
+# (ssh-keygen allowed signers format). Only the Executive Release Authority can use
+# the private key: it is held in secure hardware and needs their fingerprint.
+# No key listed: every production release is refused.
+executive namespaces="synergie-release-override" sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBOxZUGpwZRRpGabBpsZKtZZ35SLTj1dxWe1h2kC+V5Qj/EGrMzsD5K67qLOR7q+zsL1VSMXSgYmV2p1sawwKYy8AAAAEc3NoOg==

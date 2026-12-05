@@ -1,0 +1,370 @@
+"""Run the staging and production stages of the four-stage release.
+
+The same engine for every application and every agent. It knows nothing about a
+language, framework, database or hosting. An application supplies two things,
+named in policy/release-applications.json:
+
+adapter  data_changes(repo, old, new) -> (added, edited), dependencies_changed(repo, old, new),
+         and optionally build_artifact(repo, sha, directory)
+target   preflight, live, store, fetch, applied, backup, install, healthy, restore
+
+Production starts only from an authorization signed by the Executive Release
+Authority (see release_override). Nothing here creates one.
+"""
+
+import hashlib
+import importlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE / "adapters")]
+import release_gate  # noqa: E402
+import release_override  # noqa: E402
+
+APPLICATIONS = HERE.parent / "policy" / "release-applications.json"
+TARGETS = {"ssm-host": "release_aws"}  # target name -> module with from_settings()
+STAGING_ENV = "release-staging"
+PRODUCTION_ENV = "release-production"
+OVERRIDE_ENV = "release-overrides"
+RETRY_SECONDS = 5
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class Refused(Exception):
+    pass
+
+
+def application(repository, name=None):
+    """The registration of an application enabled for this release process; fail closed."""
+    entry = json.loads(APPLICATIONS.read_text()).get(repository)
+    if not entry or (name is not None and entry["application"] != name):
+        raise Refused(f"{repository} is not registered for this release process")
+    return entry
+
+
+def load_adapter(entry):
+    return importlib.import_module(entry["adapter"])
+
+
+class GitHub:
+    def __init__(self, repository, token):
+        self.base = f"https://api.github.com/repos/{repository}/"
+        self.token = token
+
+    def call(self, path, body=None, method=None):
+        request = urllib.request.Request(
+            self.base + path, method=method or ("POST" if body is not None else "GET"),
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Accept": "application/vnd.github+json",
+                     "Authorization": f"Bearer {self.token}",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "synergie-release"})
+        attempts = 3 if request.get_method() == "GET" else 1  # never repeat a write blindly
+        for attempt in range(1, attempts + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return json.loads(response.read() or b"null")
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 or attempt == attempts:
+                    raise
+            except urllib.error.URLError:
+                if attempt == attempts:
+                    raise
+            time.sleep(RETRY_SECONDS)
+
+    def pages(self, path):
+        items, page = [], 1
+        while True:
+            batch = self.call(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            items += batch
+            if len(batch) < 100:
+                return items
+            page += 1
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True).stdout
+
+
+def content_digest(repo, sha):
+    """Identity of the exact files of a commit, used to name the rollback target."""
+    return hashlib.sha256(git(repo, "ls-tree", "-r", "--full-tree", sha)).hexdigest()
+
+
+def build_artifact(repo, sha, directory):
+    """Default artifact: the commit bundled once. Staging and production install these same bytes."""
+    bundle = Path(directory) / "candidate.bundle"
+    git(repo, "update-ref", "refs/release/candidate", sha)
+    git(repo, "bundle", "create", str(bundle), "refs/release/candidate")
+    return bundle, hashlib.sha256(bundle.read_bytes()).hexdigest()
+
+
+def tree_of(repo, ref):
+    return git(repo, "rev-parse", f"{ref}^{{tree}}").decode().strip()
+
+
+def disclosed_changes(adapter, repo, new):
+    """Data changes main does not yet have, as the approver sees them."""
+    git(repo, "fetch", "-q", "origin", "main")
+    return [{k: m[k] for k in ("name", "sha256", "risk")}
+            for m in adapter.data_changes(repo, "origin/main", new)[0]]
+
+
+def records(api, environment):
+    """Deployment records of one environment, newest first, with their latest state."""
+    found = []
+    for item in api.pages(f"deployments?environment={environment}"):
+        payload = item.get("payload")
+        if isinstance(payload, str):
+            payload = json.loads(payload or "{}")
+        if (item.get("creator") or {}).get("login") != "github-actions[bot]":
+            continue  # only this workflow's records count
+        statuses = api.call(f"deployments/{item['id']}/statuses?per_page=1")
+        latest = statuses[0] if statuses else {}
+        found.append({"id": item["id"], "sha": item.get("sha"), "payload": payload or {},
+                      "state": latest.get("state"), "at": latest.get("created_at")})
+    return sorted(found, key=lambda r: r["id"], reverse=True)
+
+
+def record(api, environment, sha, payload):
+    return api.call("deployments", {
+        "ref": sha, "environment": environment, "payload": payload, "auto_merge": False,
+        "required_contexts": [], "transient_environment": False,
+        "production_environment": environment == PRODUCTION_ENV})["id"]
+
+
+def set_state(api, deployment, state):
+    api.call(f"deployments/{deployment}/statuses", {"state": state, "auto_inactive": False})
+
+
+def disclose(migrations):
+    """The risk the approval accepts, in words the approver reads."""
+    risky = [m for m in migrations if m["risk"]]
+    if not risky:
+        return []
+    lines = ["**Destructive or irreversible database changes.** Rolling the code back will not undo them, "
+             "and the database is never restored automatically."]
+    for migration in risky:
+        lines += [f"- `{migration['name']}`: " + "; ".join(f"`{s}`" for s in migration["risk"][:8])]
+    return lines
+
+
+def summary(text):
+    print(text)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as out:
+            out.write(text + "\n")
+
+
+# ---------- stage 2: staging ----------
+
+def stage(api, repo, host, adapter, sha, url=""):
+    if api.call("branches/staging")["commit"]["sha"] != sha:
+        raise Refused("staging has already moved past this commit")
+    host.preflight()
+    previous = host.live()
+    with tempfile.TemporaryDirectory() as temp:
+        artifact, digest = getattr(adapter, "build_artifact", build_artifact)(repo, sha, temp)
+        host.store(sha, digest, artifact)
+    host.fetch(sha, digest)
+    host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
+    added, edited = adapter.data_changes(repo, previous, sha)
+    done = host.applied()
+    pending = [m for m in added if m["name"] not in done]
+    blocked = edited + [m["name"] for m in pending if not m["runnable"]]
+    if blocked:
+        raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
+    disclosed = disclosed_changes(adapter, repo, sha)
+    candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
+                 "tree": tree_of(repo, sha), "artifact_sha256": digest,
+                 "migrations": disclosed}
+    host.migrations = [m["name"] for m in pending]
+    host.destructive = any(m["risk"] for m in pending)
+    deployment = record(api, STAGING_ENV, sha, {"candidate": candidate, "applied": [
+        {"name": m["name"], "sha256": m["sha256"]} for m in pending]})
+    outcome, log = release_gate.deploy(candidate, previous, host)
+    if getattr(host, "report", ""):
+        summary(host.report)
+    set_state(api, deployment, "success" if outcome == "deployed" else "failure")
+    if outcome != "deployed":
+        raise Refused(f"staging {outcome}: {'; '.join(log)}")
+    summary("\n".join([
+        "## Staging is healthy: ready for your acceptance",
+        f"Test the application: {url}",
+        f"Migrations: {', '.join(m['name'] for m in disclosed) or 'none'}",
+        *disclose(disclosed),
+        "**To release:** the Executive Release Authority opens the Approve for Production app "
+        "(one button and a fingerprint). Open the staging -> main pull request now so its checks finish.",
+        f"commit `{sha}`; artifact `{candidate['artifact_sha256']}`"]))
+
+
+# ---------- stages 3 and 4: approval and production ----------
+
+def authorization(api, env, now=None):
+    """The signed value submitted to the workflow is the authorization, whoever submits it."""
+    if env["GITHUB_EVENT_NAME"] != "workflow_dispatch":
+        raise Refused("production starts only by running the workflow from main with an authorization")
+    try:
+        signed = release_override.verify(env.get("AUTHORIZATION_INPUT", ""),
+                                         env.get("GITHUB_REPOSITORY", ""), now=now)
+    except release_override.Invalid as exc:
+        raise Refused(f"not authorized: {exc}") from None
+    approval = {"kind": "signed", "candidate_sha": signed["commit"], "at": signed["issued_at"],
+                "candidate_artifact_sha256": signed["artifact_sha256"],
+                "accepts_destructive": "destructive-migrations" in signed["rules"],
+                "id": f"approval:{signed['id']}", "document": signed}
+    if signed["kind"] == "override":
+        approval.update(kind="override", id=f"override:{signed['id']}", uses=signed["uses"],
+                        waive=signed["rules"])
+        record(api, OVERRIDE_ENV, signed["commit"], {"override": signed, "run_id": env["GITHUB_RUN_ID"]})
+        summary("\n".join([
+            f"## Executive Override {signed['id']}",
+            f"commit `{signed['commit']}`; waived: {', '.join(signed['rules']) or 'approval limits only'}",
+            f"uses: {signed['uses']}; valid until {signed['not_after']}",
+            f"reason: {signed['reason']}"]))
+    return signed["commit"], approval
+
+
+def gather(api, repo, host, adapter, sha, approval, env):
+    staged = [r for r in records(api, STAGING_ENV)
+              if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha]
+    waived = set(approval.get("waive", ()))
+    if staged:
+        candidate = staged[0]["payload"]["candidate"]
+    elif "staging" in waived:
+        candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": tree_of(repo, sha),
+                     "artifact_sha256": approval["candidate_artifact_sha256"],
+                     "migrations": disclosed_changes(adapter, repo, sha)}
+    else:
+        raise Refused("this commit has no healthy staging deployment")
+    if candidate["tree"] != tree_of(repo, sha):
+        raise Refused("recorded candidate does not match the commit")
+    production = records(api, PRODUCTION_ENV)
+    live = host.live()
+    last_good = next((r for r in production if r["state"] == "success"), None)
+    recorded = last_good and "unrecorded-live" not in waived
+    expected = last_good["payload"]["candidate"]["sha"] if recorded else live
+    if not SHA.fullmatch(live):
+        raise Refused("live production commit is unknown")
+    host.fetch(sha, candidate["artifact_sha256"])
+    git(repo, "fetch", "-q", "origin", "main")
+    added, edited = adapter.data_changes(repo, live, sha)
+    done = host.applied()
+    rules = api.call("rules/branches/main")
+    required = sorted({c["context"] for r in rules if r["type"] == "required_status_checks"
+                       for c in r["parameters"]["required_status_checks"]})
+    results = {}
+    for run in sorted(api.call(f"commits/{sha}/check-runs?per_page=100")["check_runs"],
+                      key=lambda r: r.get("started_at") or ""):
+        results[run["name"]] = run.get("conclusion")
+    merged_tree = git(repo, "merge-tree", "--write-tree", "origin/main", sha).decode().split()[0]
+    return {
+        "candidate": candidate,
+        "staging_branch_sha": api.call("branches/staging")["commit"]["sha"],
+        "merged_main_tree": merged_tree,
+        "staging": {"sha": sha, "artifact_sha256": candidate["artifact_sha256"], "healthy": bool(staged),
+                    "verified_at": staged[0]["at"] if staged else None},
+        "required_checks": required, "check_results": results, "approval": approval,
+        "consumed_approvals": [r["payload"].get("approval_id") for r in production],
+        "production": {"live_sha": live, "rollback_sha": expected,
+                       "rollback_artifact_sha256": content_digest(repo, live)},
+        "data": {
+            "pending": [m for m in added if m["name"] not in done],
+            # Every attempt counts: this candidate is healthy on staging, so what it
+            # needed has run there, possibly during an attempt that failed later.
+            "rehearsed": [m for r in records(api, STAGING_ENV)
+                          for m in r["payload"].get("applied", [])],
+            "dependency_changes": adapter.dependencies_changed(repo, live, sha),
+            "edited_applied": edited},
+    }
+
+
+def promote(api, repo, sha, candidate):
+    """Merge the open staging -> main pull request at the approved head."""
+    git(repo, "fetch", "-q", "origin", "main")
+    if tree_of(repo, "origin/main") != candidate["tree"]:
+        owner = candidate["repository"].split("/")[0]
+        pulls = api.call(f"pulls?state=open&base=main&head={owner}:staging")
+        if len(pulls) != 1 or pulls[0]["head"]["sha"] != sha:
+            raise Refused("open one staging -> main pull request at the approved commit first")
+        api.call(f"pulls/{pulls[0]['number']}/merge", {"sha": sha, "merge_method": "merge"}, "PUT")
+        git(repo, "fetch", "-q", "origin", "main")
+    if tree_of(repo, "origin/main") != candidate["tree"]:
+        raise Refused("main does not contain exactly the tested content after the merge")
+
+
+def produce(api, repo, host, adapter, env, now=None):
+    sha, approval = authorization(api, env, now)
+    host.preflight()
+    facts = gather(api, repo, host, adapter, sha, approval, env)
+    errors = release_gate.authorize(facts, now or datetime.now(timezone.utc))
+    if errors:
+        raise Refused("not authorized:\n- " + "\n- ".join(errors))
+    candidate, rollback = facts["candidate"], facts["production"]["live_sha"]
+    try:
+        promote(api, repo, sha, candidate)
+    except urllib.error.HTTPError as exc:
+        # Nothing was deployed, so the authorization is not consumed.
+        raise Refused(f"main could not be updated automatically (HTTP {exc.code}). Nothing was deployed and the "
+                      f"authorization stays valid until it expires: merge the staging -> main pull request at "
+                      f"{sha} with the usual merge access, then re-run this workflow run. No new approval.") from None
+    # Recording consumes the approval before anything on the target changes.
+    deployment = record(api, PRODUCTION_ENV, sha, {
+        "candidate": candidate, "approval_id": approval["id"], "approval_kind": approval["kind"],
+        "authorization": approval["document"],
+        "rollback_sha": rollback})
+    outcome = "refused"
+    try:
+        pending = facts["data"]["pending"]
+        host.migrations = [m["name"] for m in pending]
+        host.destructive = any(m["risk"] for m in pending)
+        host.hold = "retain-backup" in approval.get("waive", ())
+        host.label = f"{sha}-{env.get('GITHUB_RUN_ID', 'local')}"
+        for line in disclose(pending):
+            summary(line)
+        outcome, log = release_gate.deploy(candidate, rollback, host)
+        for line in ([host.report] if getattr(host, "report", "") else []) + log:
+            summary(line)
+    finally:
+        set_state(api, deployment, "success" if outcome == "deployed" else "failure")
+    summary("\n".join([
+        f"## Production: {outcome}",
+        f"live commit `{sha if outcome == 'deployed' else host.live()}`; previous `{rollback}`",
+        f"artifact `{candidate['artifact_sha256']}`",
+        f"state backup `{getattr(host, 'backup_object', 'not taken')}`"]))
+    return outcome
+
+
+def main():
+    env = os.environ
+    stage_name = sys.argv[1]
+    api = GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+    repo = Path(env.get("APP_CHECKOUT", "."))
+    try:
+        entry = application(env["GITHUB_REPOSITORY"], env["APPLICATION"])
+        adapter = load_adapter(entry)
+        target = importlib.import_module(TARGETS[entry["target"]])
+        environment = "staging" if stage_name == "staging" else "production"
+        host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
+        if stage_name == "staging":
+            stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""))
+            return 0
+        outcome = produce(api, repo, host, adapter, env)
+        return {"deployed": 0, "refused": 1, "rolled_back": 1}.get(outcome, 2)
+    except (Refused, RuntimeError, KeyError, ValueError, urllib.error.URLError, subprocess.SubprocessError) as exc:
+        summary(f"## Stopped\n{exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,49 @@
+# Release instructions for every developer and agent
+
+One process for Claude, Codex, other agents and people. This page points to the rules; it grants no authority.
+
+Policy: `company-branch-release-governance.md`, `gate-d-deployment-standard.md`, `executive-release-policy.md`.
+
+## Which process applies
+
+An application uses the four-stage release only if its deploy workflow calls `.github/workflows/synergie-release.yml`. Otherwise Gates A to D and its existing workflow apply, unchanged.
+
+## What you may do
+
+- Create and maintain pull requests, run and fix checks, merge to `development` and `staging` where the rules allow.
+- Read the staging summary and report it to Saurabh with the application address and the approval command it prints.
+- Submit a value Saurabh has signed, if Saurabh asks you to.
+
+## What you must not do
+
+- Sign an approval or Executive Override, ask for the passphrase, or read, copy or create the signing key. Your GitHub access cannot approve production; do not look for another route.
+- Post an execution receipt, move a protected tag, or widen any permission.
+- Push to a branch whose pull request another person or agent is working on. One pull request has one execution owner; say in the pull request when you take or hand over one.
+
+## Approve for Production
+
+Saurabh opens the **Approve for Production** app on their Mac, reads what will be released, presses the button and touches the fingerprint sensor. There is no Terminal step, hash to copy, file to move or separate GitHub approval. One authorization covers one release and expires after 24 hours; the pipeline then merges, deploys, verifies and rolls back by itself. **Exception…** in the same app is the Executive Override.
+
+Any agent may prepare a release and open the app (`open -a "Approve for Production"`). Only the fingerprint authorizes. Agents must not press its buttons or drive the screen to do so, and must not trigger a fingerprint prompt the owner did not ask for.
+
+One-time setup, from an up-to-date central checkout: `python3 tools/release_approve.py --install` (macOS asks the owner for the Mac password), then the owner opens the app, creates the key and compares its fingerprint with the registration change. Re-install the same way after the app's code changes.
+
+## Testing on staging
+
+Merge to `staging` and test there. Do not copy production credentials into staging or point it at production storage or services.
+
+## Adding an application
+
+Add an adapter in `tools/adapters/`, register it in `policy/release-applications.json` and add its caller template. Do not put application or technology detail in the shared engine, gate, authorization tool or workflow.
+
+## Executive Override
+
+When Saurabh asks for an exception, tell them which rules it needs and what each one gives up. They choose them under **Exception…** in the approval app. For a case the app cannot express (several uses, a longer validity, no healthy staging), prepare it with `python3 tools/release_override.py request ...`; Saurabh signs it with the same key and it is submitted as the `authorization` input of the release workflow on `main`. Act on a signed override without asking for anything more, and only for what it names.
+
+## If the automatic merge to main is refused
+
+The run says so, deploys nothing and leaves the authorization valid. Merge the `staging -> main` pull request at exactly the commit the run names, without bypassing any rule, then re-run that same workflow run (`gh run rerun <id>`). Do not ask for a new approval. If staging has moved or the approval has expired, it needs a new one.
+
+## Reporting a release
+
+Report the workflow's own result: `deployed`, `refused`, `rolled_back` or `rollback_failed`, with the live commit. `rollback_failed` needs a person immediately. Do not report success from a green check alone.
