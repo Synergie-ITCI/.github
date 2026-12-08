@@ -454,6 +454,14 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(mobile_backend_release["relaxations"], [])
         current["one_time_baseline_alignments"].remove(mobile_backend_release)
+        # Dhansamvaad PR #86 has its own exact-head, size-only authorization.
+        dhansamvaad_alignment = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1117288929
+            and row.get("pr_number") == 86
+        )
+        self.assertEqual(dhansamvaad_alignment["relaxations"], ["diff_size"])
+        current["one_time_baseline_alignments"].remove(dhansamvaad_alignment)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(

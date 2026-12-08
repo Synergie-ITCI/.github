@@ -2967,6 +2967,27 @@
       "expires_after": "2026-12-03T07:33:00Z",
       "authorization_id": "8f6131a2-a0a7-4662-ae11-58e0c172ac58",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/dhansamvaad-new.synergieinsights.in",
+      "repository_id": 1117288929,
+      "pr_number": 86,
+      "expected_head_sha": "aac2614b480741062c71ab9e801986e29a228b2a",
+      "expected_base_sha": "15c358363edceeb0114af189ac049a32b52e6357",
+      "head_ref": "chore/align-development-and-laravel-12-75",
+      "base_ref": "development",
+      "allowed_effective_additions": 7763,
+      "allowed_changed_files": 104,
+      "minimum_changed_files": 104,
+      "purpose": "One-time exact-head size authorization for Dhansamvaad PR #86, aligning stale development with staging and upgrading laravel/framework to 12.75.0. Relax only the 5000-addition diff-size threshold for the reviewed 104-file patch; all security, dependency, test, review, branch and deployment gates remain mandatory. This grants no merge, migration or deployment authority.",
+      "issued_at": "2026-12-08T09:19:20Z",
+      "expires_after": "2026-12-09T08:19:20Z",
+      "authorization_id": "1a82056c-dd12-4e2e-8cb1-2632db993423",
+      "required_pr_body_marker": "DHANSAMVAAD-PR86-EXACT-SIZE-1A82056C",
+      "relaxations": [
+        "diff_size"
+      ]
     }
   ]
 }
