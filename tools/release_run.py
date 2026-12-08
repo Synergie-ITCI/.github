@@ -172,6 +172,26 @@ def disclosed_changes(adapter, repo, new):
             for m in adapter.data_changes(repo, "origin/main", new)[0]]
 
 
+def check_results(api, sha):
+    """Conclusion of the newest run of each check on exactly this commit.
+
+    A commit keeps every earlier run of a check, listed in no dependable order.
+    Only the newest counts: one that has not finished has no conclusion, and a
+    result recorded for another commit is not a result for this one.
+    """
+    latest, page = {}, 1
+    while True:
+        found = api.call(f"commits/{sha}/check-runs?filter=all&per_page=100&page={page}")["check_runs"]
+        for check in found:
+            name = check["name"]
+            if check["head_sha"] == sha and (name not in latest or check["id"] > latest[name]["id"]):
+                latest[name] = check
+        if len(found) < 100:
+            return {name: check["conclusion"] if check["status"] == "completed" else None
+                    for name, check in latest.items()}
+        page += 1
+
+
 def records(api, environment):
     """Deployment records of one environment, newest first, with their latest state."""
     found = []
@@ -366,11 +386,7 @@ def gather(api, repo, host, adapter, sha, approval, env,
     rules = api.call("rules/branches/main")
     required = sorted({c["context"] for r in rules if r["type"] == "required_status_checks"
                        for c in r["parameters"]["required_status_checks"]})
-    results = {}
-    checks_sha = reviewed_head(adapter, repo, sha)
-    for run in sorted(api.call(f"commits/{checks_sha}/check-runs?per_page=100")["check_runs"],
-                      key=lambda r: r.get("started_at") or ""):
-        results[run["name"]] = run.get("conclusion")
+    results = check_results(api, reviewed_head(adapter, repo, sha))
     if source_branch(adapter) == "main":
         # The candidate is already merged. Only its component tree is eligible;
         # unrelated repository changes cannot be smuggled through this release.

@@ -7,6 +7,7 @@ submitted with the owner's existing GitHub sign-in; the pipeline does the rest.
 Anyone, including any agent, may open this app. Only a fingerprint approves.
 """
 
+import getpass
 import json
 import os
 import shlex
@@ -203,8 +204,9 @@ def readiness(api, repository, head):
         return ["the release pull request was just opened; its checks are running"]
     required = {c["context"] for r in api.call("rules/branches/main") if r["type"] == "required_status_checks"
                 for c in r["parameters"]["required_status_checks"]}
-    results = {c["name"]: c.get("conclusion")
-               for c in api.call(f"commits/{head}/check-runs?per_page=100")["check_runs"]}
+    if not required:
+        return ["no required checks are known for main"]
+    results = run.check_results(api, head)
     return [f"required check not passed yet: {name}" for name in sorted(required) if results.get(name) != "success"]
 
 
@@ -278,26 +280,80 @@ def follow(ui, repository, workflow, since):
     ui.tell("The release is still running. Check its run on GitHub.")
 
 
-def install_command(source, destination=INSTALLED, app=APP):
-    """Shell commands that put a protected copy of the app in place."""
+def self_check():
+    """Fail unless this copy can load and read everything it needs to approve."""
+    for repository, entries in json.loads(authority.APPLICATIONS.read_text()).items():
+        for entry in entries if isinstance(entries, list) else [entries]:
+            run.deployment_environments(run.application(repository, entry["application"]))
+    if not any(line.strip() and not line.startswith("#") for line in authority.SIGNERS.read_text().splitlines()):
+        raise authority.Invalid("no executive signing key is registered")
+    return 0
+
+
+def install_command(source, destination=INSTALLED, app=APP, owner="root:wheel", user=None):
+    """Shell script that replaces the protected copy of the app without risking the working one.
+
+    The replacement is built and checked beside the working copy, then renamed
+    into place. The working copy is kept until the new one passes the same check
+    where it will run; any failure or interruption puts it back. A run that was
+    killed part-way is put back by the next run before anything else.
+    """
     quote = shlex.quote
+    destination, app = Path(destination), Path(app)
+    work = destination.parent
+    incoming, previous, retired = work / ".incoming", work / ".previous", work / ".retired"
+    files, bundle = incoming / destination.name, incoming / app.name
+    old_files, old_bundle = previous / destination.name, previous / app.name
     launch = (f'do shell script "export PATH=/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin; '
               f'/usr/bin/python3 -I -B {destination}/tools/release_approve.py"')
-    steps = [f"rm -rf {quote(str(destination))} {quote(app)}",
-             f"mkdir -p {quote(str(destination / 'tools'))} {quote(str(destination / 'policy'))}"]
-    steps += [f"cp {quote(str(source / name))} {quote(str(destination / name))}" for name in FILES]
-    steps += [f"osacompile -o {quote(app)} -e {quote('with timeout of 3600 seconds')} -e {quote(launch)} "
+    as_user = f"sudo -u {quote(user)} " if user else ""  # never run the new code as root
+
+    def check(directory):
+        return f"{as_user}/usr/bin/python3 -I -B {quote(str(directory / 'tools' / 'release_approve.py'))} --self-check"
+
+    def put_back(old, current):
+        return (f"  if [ -e {quote(str(old))} ]; then rm -rf {quote(str(current))}; "
+                f"mv {quote(str(old))} {quote(str(current))}; fi")
+
+    def set_aside(current, old):
+        return f"if [ -e {quote(str(current))} ]; then mv {quote(str(current))} {quote(str(old))}; fi"
+
+    scratch = " ".join(quote(str(path)) for path in (incoming, previous, retired))
+    steps = ["set -eu", "umask 022",
+             "restore() {", put_back(old_files, destination), put_back(old_bundle, app), "}",
+             "restore",
+             f"rm -rf {scratch}",
+             "finish() {", "  status=$?", "  set +e", "  restore", f"  rm -rf {quote(str(incoming))}",
+             "  exit $status", "}",
+             "trap finish EXIT",
+             "trap 'exit 1' HUP INT TERM",
+             f"mkdir -p {quote(str(files / 'tools'))} {quote(str(files / 'policy'))} {quote(str(previous))}"]
+    steps += [f"cp {quote(str(Path(source) / name))} {quote(str(files / name))}" for name in FILES]
+    steps += [f"osacompile -o {quote(str(bundle))} -e {quote('with timeout of 3600 seconds')} -e {quote(launch)} "
               f"-e {quote('end timeout')}",
-              f"chown -R root:wheel {quote(str(destination.parent))} {quote(app)}",
-              f"chmod -R go-w {quote(str(destination.parent))} {quote(app)}"]
-    return " && ".join(steps)
+              f"test -d {quote(str(bundle))}"]
+    if owner:
+        steps.append(f"chown -R {quote(owner)} {quote(str(work))} {quote(str(bundle))}")
+    steps += [f"chmod -R a+rX,go-w {quote(str(work))} {quote(str(bundle))}",
+              check(files),
+              set_aside(destination, old_files),
+              f"mv {quote(str(files))} {quote(str(destination))}",
+              set_aside(app, old_bundle),
+              f"mv {quote(str(bundle))} {quote(str(app))}",
+              check(destination),
+              # One rename retires the old copy: from here it is never put back.
+              f"mv {quote(str(previous))} {quote(str(retired))}",
+              f"rm -rf {quote(str(retired))}"]
+    return "\n".join(steps)
 
 
 def install():
-    """One-time; macOS asks the owner for the Mac password."""
+    """Install or update; macOS asks the owner for the Mac password."""
     done = subprocess.run(["osascript", "-e", "on run argv\ndo shell script (item 1 of argv) "
                            "with administrator privileges\nend run",
-                           install_command(Path(__file__).resolve().parents[1])])
+                           install_command(Path(__file__).resolve().parents[1], user=getpass.getuser())])
+    if done.returncode:
+        print("The approval app was not updated; the previous installation is unchanged.", file=sys.stderr)
     return done.returncode
 
 
@@ -314,8 +370,11 @@ def set_up(ui):
 
 
 def main(argv=None):
-    if (sys.argv[1:] if argv is None else argv) == ["--install"]:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments == ["--install"]:
         return install()
+    if arguments == ["--self-check"]:
+        return self_check()
     ui = Dialogs()
     try:
         if not KEY.is_file():

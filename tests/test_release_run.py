@@ -183,8 +183,9 @@ class Api:
         if path == "rules/branches/main":
             return [{"type": "required_status_checks",
                      "parameters": {"required_status_checks": [{"context": "pr-qa"}]}}]
-        if path.endswith("check-runs?per_page=100"):
-            return {"check_runs": [{"name": "pr-qa", "conclusion": self.check, "started_at": "x"}]}
+        if "/check-runs?" in path:
+            return {"check_runs": [{"id": 1, "name": "pr-qa", "head_sha": path.split("/")[1],
+                                    "status": "completed", "conclusion": self.check}]}
         if path.startswith("pulls?"):
             return [{"number": 9, "head": {"sha": sh(self.origin, "rev-parse", "staging")}}]
         if method == "PUT":

@@ -64,7 +64,8 @@ class Records:
         if path == "rules/branches/main":
             return [{"type": "required_status_checks",
                      "parameters": {"required_status_checks": [{"context": "pr-qa"}]}}]
-        return {"check_runs": [{"name": "pr-qa", "conclusion": self.check}]}
+        return {"check_runs": [{"id": 1, "name": "pr-qa", "head_sha": "a" * 40, "status": "completed",
+                                "conclusion": self.check}]}
 
 
 class WaitingReleaseTests(unittest.TestCase):
@@ -136,7 +137,7 @@ class ApprovalExperienceTests(unittest.TestCase):
         self.assertIn("policy/executive-override-signers", approve.FILES)
         for name in approve.FILES:
             self.assertTrue((base.ROOT / name).is_file(), name)
-            self.assertIn(str(approve.INSTALLED / name), command)
+            self.assertIn(f".incoming/Approval/{name}", command)
         self.assertIn("chown -R root:wheel", command)
         self.assertIn("/usr/bin/python3 -I", command)
         self.assertNotIn("--demo", command)
