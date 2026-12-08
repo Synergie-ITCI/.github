@@ -1,0 +1,54 @@
+# VLS IPL release caller, installed as .github/workflows/deploy.yml only at
+# activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
+# central QA release that checks it. The AWS role trust names the same commit.
+# The application's own tests must pass before anything is built or deployed.
+# VLS IPL has no staging server: a push to staging only builds and stores the release.
+name: Deploy VLS IPL
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: true
+
+permissions:
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  tests:
+    name: Application tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '7.0'
+          coverage: none
+      - run: |
+          set -e
+          find application tests scripts -name '*.php' -print0 | xargs -0 -n1 php -l >/dev/null
+          for t in tests/*_test.php; do php "$t"; done
+
+  release:
+    needs: tests
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      application: vlsipl
+      authorization: ${{ inputs.authorization }}
+      aws_region: ap-south-1
+      staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
+      staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
+      staging_url: ''
+      production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
+      production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}
