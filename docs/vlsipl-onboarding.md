@@ -14,17 +14,19 @@
 
 The live document root is not a Git checkout, so the pipeline cannot take the first release.
 
-1. Verified off-host backup of the server and database.
-2. Apply the four additive scripts `db/2026-27_{state_statecode,applicant_siblings_household,applicant_query,usergroup_seed}.sql`.
-3. Make the tracked directories writable by the checkout owner (one was not on 8 December 2026).
-4. In the document root, as the checkout owner: `git init`, `core.fileMode false`, fetch the release commit from a bundle, point `main` at it, `git checkout -f <sha> -- .`
-5. Append to `.htaccess`:
+1. The owner has rotated the exposed SMS, Zoom, IDfy and WhatsApp credentials (shared with other applications on the host) and `/etc/vlsipl/vlsipl.env` holds the new values.
+2. Verified off-host backup of the server and database, and a protected copy of the `Id` and `Password` columns of `Users` and `Interviewer`. The release upgrades password hashes at sign-in and the old code cannot read the new ones, so any rollback to the old code restores these columns.
+3. Apply the four additive scripts `db/2026-27_{state_statecode,applicant_siblings_household,applicant_query,usergroup_seed}.sql`.
+4. Make the tracked directories writable by the checkout owner (one was not on 8 December 2026).
+5. In the document root, as the checkout owner: `git init`, `core.fileMode false`, fetch the release commit from a bundle, point `main` at it, `git checkout -f <sha> -- .`
+6. Append to `.htaccess`:
 
        SetEnv VLSIPL_ENV_FILE /etc/vlsipl/vlsipl.env
        RedirectMatch 404 "^/(\.git|\.github|tests|db|docs|scripts)(/|$)"
        RedirectMatch 404 "^/(composer\.(json|lock)|\.env.*|\.gitignore|\.gitattributes)$"
 
-6. Run the adapter's `preflight` and `healthy`; restore the saved files if either fails.
+7. Give `encryption_key` in the untracked `application/config/config.php` a new random value used by no other application. Sessions are signed cookies and the old value is shared with other applications. Everyone signs in again.
+8. Run the adapter's `preflight` and `healthy`; restore the saved files if either fails.
 
 ## Rehearsed on 8 December 2026
 
@@ -32,11 +34,13 @@ On the production host in a network namespace with no outbound route, with a pri
 
 Not rehearsed: OIDC, the SSM documents, S3, and real outside services.
 
+Steps 1, 2 and 7 were added after the rehearsal. At application commit `1de947f` the isolated journeys pass 52 of 52, including the sign-in protections.
+
 ## Still required before activation
 
 All the activation requirements of the pilot page, and in particular:
 
-- A persistent staging site with its own hostname, database and runtime user. The host gives no database administrator access to agents.
+- A decision on staging. The owner has ruled out a staging server, but the engine refuses a production release without a healthy staging deployment unless a signed Executive Override waives it.
 - Roles, SSM documents, artifact prefix, GitHub environments and repository variables.
 - `development` and `staging` brought to the released content; they currently carry a different tree.
 - Central release selection, organisation ruleset pin and a reinstalled approval app.
