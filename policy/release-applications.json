@@ -60,6 +60,7 @@
     "application": "vlsipl",
     "adapter": "vlsipl",
     "target": "ssm-host",
+    "staging_server": false,
     "caller": {
       "path": ".github/workflows/deploy.yml",
       "template": "examples/synergie-release-vlsipl-caller.yml"

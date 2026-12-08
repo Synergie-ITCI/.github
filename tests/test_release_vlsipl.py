@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "adapters")]
 
+import release_approve  # noqa: E402
 import release_aws  # noqa: E402
 import release_run as run  # noqa: E402
 import vlsipl  # noqa: E402
@@ -75,6 +76,72 @@ class VlsiplReleaseTests(Repository):
                 self.assertNotIn("astrol", text)
             self.assertIn(f"environment:vlsipl-{environment}", text)
             self.assertIn('"1009383366"', text)
+
+
+class Api:
+    def __init__(self, head):
+        self.head, self.posted = head, []
+
+    def call(self, path, body=None, method=None):
+        if path == "branches/staging":
+            return {"commit": {"sha": self.head}}
+        self.posted.append((path, body))
+        return {"id": 1}
+
+
+class Store:
+    """A target that can only keep the artifact: any server contact fails the test."""
+
+    def __init__(self):
+        self.stored = []
+
+    def store(self, sha, digest, path):
+        self.stored.append((sha, digest, Path(path).read_bytes()))
+
+
+class NoStagingServerTests(Repository):
+    def setUp(self):
+        super().setUp()
+        self.git("branch", "-M", "main")
+        self.git("remote", "add", "origin", str(self.repo))
+        self.git("checkout", "-qb", "staging")
+
+    def test_only_vlsipl_has_no_staging_server(self):
+        registry = json.loads(run.APPLICATIONS.read_text())
+        without = [name for name, entry in registry.items()
+                   for item in (entry if isinstance(entry, list) else [entry])
+                   if not run.has_staging_server(item)]
+        self.assertEqual(without, [REPOSITORY])
+        for value in (None, 0, "false"):
+            self.assertTrue(run.has_staging_server({"staging_server": value}))
+
+    def test_build_stores_and_records_without_a_server(self):
+        self.write("index.php", "<?php // next\n")
+        sha = self.commit()
+        api, store = Api(sha), Store()
+        run.build_only(api, self.repo, store, vlsipl, sha)
+        payload = api.posted[0][1]["payload"]
+        self.assertEqual(payload["candidate"]["sha"], sha)
+        self.assertEqual(payload["candidate"]["artifact_sha256"], store.stored[0][1])
+        self.assertIs(payload["deployed_to_staging"], False)
+        self.assertEqual(api.posted[1][1]["state"], "success")
+
+    def test_database_change_and_moved_branch_are_refused(self):
+        self.write("db/2027_x.sql", "change\n")
+        sha = self.commit()
+        for head in (sha, self.first):
+            api, store = Api(head), Store()
+            with self.assertRaises(run.Refused):
+                run.build_only(api, self.repo, store, vlsipl, sha)
+            self.assertEqual((api.posted, store.stored), ([], []))
+
+    def test_the_approval_window_says_so(self):
+        release = {"application": "vlsipl", "changes": [], "migrations": [], "healthy": True,
+                   "problems": [], "sha": "0" * 40, "staging_server": False}
+        self.assertIn("NOT run on any server", release_approve.describe(release))
+        self.assertNotIn("health check", release_approve.describe(dict(release, staging_server=False)).split("Production")[0])
+        self.assertIn("Staging: passed its health check",
+                      release_approve.describe(dict(release, staging_server=True)))
 
 
 class VlsiplHostScriptTests(Repository):

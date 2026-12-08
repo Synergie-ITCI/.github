@@ -1,7 +1,8 @@
 # VLS IPL release caller, installed as .github/workflows/deploy.yml only at
 # activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
 # central QA release that checks it. The AWS role trust names the same commit.
-# The application's own tests must pass before anything is deployed.
+# The application's own tests must pass before anything is built or deployed.
+# VLS IPL has no staging server: a push to staging only builds and stores the release.
 name: Deploy VLS IPL
 
 on:
@@ -48,6 +49,6 @@ jobs:
       aws_region: ap-south-1
       staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
       staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
-      staging_url: ${{ vars.RELEASE_STAGING_URL }}
+      staging_url: ''
       production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
       production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}

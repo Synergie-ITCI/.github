@@ -62,6 +62,11 @@ def application(repository, name=None):
     return entry
 
 
+def has_staging_server(entry):
+    """Only an explicit `"staging_server": false` registers an application without one."""
+    return entry.get("staging_server", True) is not False
+
+
 def deployment_environments(entry):
     """Keep independent components in one repository from sharing deployment records."""
     environments = entry.get("environments", {})
@@ -222,6 +227,37 @@ def applied_to(host, added):
 
 
 # ---------- stage 2: staging ----------
+
+def build_only(api, repo, host, adapter, sha, staging_environment=STAGING_ENV):
+    """For an application registered without a staging server: build and keep the release.
+
+    Nothing is deployed and no server is contacted. Production later installs these
+    stored bytes. A database change cannot be rehearsed, so it is refused.
+    """
+    if source_branch(adapter) != "staging":
+        raise Refused("a component needs a staging deployment")
+    if api.call("branches/staging")["commit"]["sha"] != sha:
+        raise Refused("staging has already moved past this commit")
+    git(repo, "fetch", "-q", "origin", "main")
+    added, edited = adapter.data_changes(repo, "origin/main", sha)
+    if added or edited:
+        raise Refused("without a staging server a database change cannot be rehearsed: "
+                      + ", ".join(edited + [m["name"] for m in added]))
+    with tempfile.TemporaryDirectory() as temp:
+        artifact, digest = getattr(adapter, "build_artifact", build_artifact)(repo, sha, temp)
+        host.store(sha, digest, artifact)
+    candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
+                 "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest, "migrations": []}
+    deployment = record(api, staging_environment, sha,
+                        {"candidate": candidate, "applied": [], "deployed_to_staging": False})
+    set_state(api, deployment, "success")
+    summary("\n".join([
+        "## Release built: ready for your approval",
+        "This application has no staging server: this version has not run on any server.",
+        "**To release:** the Executive Release Authority opens the Approve for Production app "
+        "(one button and a fingerprint). Open the staging -> main pull request now so its checks finish.",
+        f"commit `{sha}`; artifact `{digest}`"]))
+
 
 def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
     branch = source_branch(adapter)
@@ -447,6 +483,9 @@ def main():
         environment = "staging" if stage_name == "staging" else "production"
         host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
         if stage_name == "staging":
+            if not has_staging_server(entry):
+                build_only(api, repo, host, adapter, env["GITHUB_SHA"], staging_environment)
+                return 0
             stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""),
                   staging_environment)
             return 0

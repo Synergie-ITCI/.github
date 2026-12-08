@@ -166,9 +166,11 @@ def waiting(api, repository, name):
                 if len(c.get("parents", [])) < 2])
     release = {"application": name, "repository": repository, "sha": head,
                "artifact": candidate["artifact_sha256"], "migrations": candidate["migrations"],
-               "healthy": staged[0]["state"] == "success", "changes": changes, "problems": []}
+               "healthy": staged[0]["state"] == "success", "changes": changes, "problems": [],
+               "staging_server": run.has_staging_server(entry)}
     if not release["healthy"]:
-        release["problems"].append("staging did not pass its health check")
+        release["problems"].append("staging did not pass its health check" if release["staging_server"]
+                                   else "the release build did not finish")
     if compare and compare["ahead_by"]:
         release["problems"] += readiness(api, repository, head)
     return release
@@ -216,7 +218,11 @@ def describe(release):
     risky = run.disclose(release["migrations"])
     if risky:
         lines += ["", "⚠️ DESTRUCTIVE OR IRREVERSIBLE:"] + [s.replace("*", "").replace("`", "") for s in risky]
-    lines += ["", "Staging: passed its health check" if release["healthy"] else "Staging: NOT healthy"]
+    if release.get("staging_server", True):
+        lines += ["", "Staging: passed its health check" if release["healthy"] else "Staging: NOT healthy"]
+    else:
+        lines += ["", "No staging server: this version has NOT run on any server.",
+                  "Production is health-checked and rolled back if the check fails."]
     if release["problems"]:
         lines += ["", "Not ready:"] + [f"  • {p}" for p in release["problems"]]
     lines += ["", f"Version {release['sha'][:8]}"]

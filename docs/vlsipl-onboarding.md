@@ -1,32 +1,19 @@
 # VLS IPL onboarding to the four-stage release
 
-**Status: not active.** The adapter, caller, role templates and registry entry exist. No AWS piece, GitHub environment, staging site or caller has been installed. How a release runs: [`four-stage-release-pilot.md`](four-stage-release-pilot.md).
+**Status: not active.** The adapter, caller, role templates and registry entry exist. No AWS piece, GitHub environment or caller has been installed. How a release runs: [`four-stage-release-pilot.md`](four-stage-release-pilot.md).
 
 ## What differs from other applications
 
+- No staging server (owner's decision, 8 December 2026). The registry says `staging_server: false`: a push to `staging` runs the tests, then builds and stores the release without contacting any server. A database change is refused, because it cannot be rehearsed. The approval window says the version has not run anywhere. Production keeps the signed approval, required checks, backup, health check and rollback.
 - PHP 7.0 on a shared host. The application tests run on 7.0.
 - Database changes are not released by the pipeline: there is no migration ledger.
 - Settings live outside the document root, named by `SetEnv VLSIPL_ENV_FILE` in the untracked `.htaccess`.
 - Health also requires the scheduled-job guard and download guard to answer 403 and repository files not to be served, and waits 5 seconds for PHP's code cache.
 - The repository is only part of the document root. Framework files, configuration, uploads and vendor assets stay untracked on the host.
 
-## First cutover (once, supervised, outside the pipeline)
+## First cutover (done)
 
-The live document root is not a Git checkout, so the pipeline cannot take the first release.
-
-1. The owner has rotated the exposed SMS, Zoom, IDfy and WhatsApp credentials (shared with other applications on the host) and `/etc/vlsipl/vlsipl.env` holds the new values.
-2. Verified off-host backup of the server and database, and a protected copy of the `Id` and `Password` columns of `Users` and `Interviewer`. The release upgrades password hashes at sign-in and the old code cannot read the new ones, so any rollback to the old code restores these columns.
-3. Apply the four additive scripts `db/2026-27_{state_statecode,applicant_siblings_household,applicant_query,usergroup_seed}.sql`.
-4. Make the tracked directories writable by the checkout owner (one was not on 8 December 2026).
-5. In the document root, as the checkout owner: `git init`, `core.fileMode false`, fetch the release commit from a bundle, point `main` at it, `git checkout -f <sha> -- .`
-6. Append to `.htaccess`:
-
-       SetEnv VLSIPL_ENV_FILE /etc/vlsipl/vlsipl.env
-       RedirectMatch 404 "^/(\.git|\.github|tests|db|docs|scripts)(/|$)"
-       RedirectMatch 404 "^/(composer\.(json|lock)|\.env.*|\.gitignore|\.gitattributes)$"
-
-7. Give `encryption_key` in the untracked `application/config/config.php` a new random value used by no other application. Sessions are signed cookies and the old value is shared with other applications. Everyone signs in again.
-8. Run the adapter's `preflight` and `healthy`; restore the saved files if either fails.
+Done on 8 December 2026, supervised and outside the pipeline, under the owner's executive override: the document root is now a Git checkout of application `main` at `e8c6a52`, the four additive scripts are applied, the session key is unique to this application, and the adapter's `preflight` and `healthy` passed. Shared outside-service credentials were not rotated, by the owner's decision.
 
 ## Rehearsed on 8 December 2026
 
@@ -38,9 +25,6 @@ Steps 1, 2 and 7 were added after the rehearsal. At application commit `1de947f`
 
 ## Still required before activation
 
-All the activation requirements of the pilot page, and in particular:
-
-- A decision on staging. The owner has ruled out a staging server, but the engine refuses a production release without a healthy staging deployment unless a signed Executive Override waives it.
-- Roles, SSM documents, artifact prefix, GitHub environments and repository variables.
-- `development` and `staging` brought to the released content; they currently carry a different tree.
-- Central release selection, organisation ruleset pin and a reinstalled approval app.
+- The production role, SSM document, artifact prefix, GitHub environments and repository variables.
+- `development` and `staging` brought to the released content.
+- The caller installed, central release selection, organisation ruleset pin and a reinstalled approval app.
