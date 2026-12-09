@@ -104,6 +104,17 @@ class ApprovalExperienceTests(unittest.TestCase):
         self.assertEqual((got["kind"], got["commit"], got["artifact_sha256"], got["rules"], got["uses"]),
                          ("approval", "a" * 40, "b" * 64, [], 1))
 
+    def test_only_a_component_is_named_in_the_signed_document(self):
+        """Releases pinned to older tooling reject a document with an extra field."""
+        single = approve.decide(Ui(approve.APPROVE), release(), self.sign)
+        self.assertNotIn("application", authority.verify(single, REPOSITORY))
+        named = approve.decide(Ui(approve.APPROVE), release(component=True), self.sign)
+        self.assertEqual(authority.verify(named, REPOSITORY)["application"], "saksham")
+
+    def test_waiting_release_says_whether_it_is_a_component(self):
+        found = approve.waiting(Records(), REPOSITORY, "saksham")
+        self.assertIs(found["component"], False)
+
     def test_destructive_changes_are_shown_and_covered(self):
         ui = Ui(approve.APPROVE)
         value = approve.decide(ui, release(migrations=[
