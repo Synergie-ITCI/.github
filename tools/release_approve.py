@@ -168,7 +168,8 @@ def waiting(api, repository, name):
     release = {"application": name, "repository": repository, "sha": head,
                "artifact": candidate["artifact_sha256"], "migrations": candidate["migrations"],
                "healthy": staged[0]["state"] == "success", "changes": changes, "problems": [],
-               "staging_server": run.has_staging_server(entry)}
+               "staging_server": run.has_staging_server(entry),
+               "component": isinstance(json.loads(run.APPLICATIONS.read_text())[repository], list)}
     if not release["healthy"]:
         release["problems"].append("staging did not pass its health check" if release["staging_server"]
                                    else "the release build did not finish")
@@ -233,6 +234,12 @@ def describe(release):
 
 # ---------- the one action ----------
 
+def component_of(release):
+    """Only a component of a shared repository is named in what is signed. Other applications
+    keep the original document, which the release tooling they are pinned to still accepts."""
+    return release["application"] if release.get("component") else None
+
+
 def exception_request(ui, release):
     labels = {text: rule for rule, text in authority.RULES.items()}
     picked = ui.choose("Which standard rules should this release set aside?", list(labels), many=True)
@@ -243,7 +250,7 @@ def exception_request(ui, release):
         return None
     return authority.request(release["repository"], release["sha"], release["artifact"],
                              [labels[p] for p in picked], 1, 24, reason.strip(),
-                             application=release["application"])
+                             application=component_of(release))
 
 
 def decide(ui, release, sign):
@@ -254,7 +261,7 @@ def decide(ui, release, sign):
         destructive = any(m["risk"] for m in release["migrations"])
         document = authority.approval_document(
             release["repository"], release["sha"], release["artifact"], destructive,
-            application=release["application"])
+            application=component_of(release))
     elif choice == EXCEPTION:
         document = exception_request(ui, release)
     else:
