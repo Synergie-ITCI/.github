@@ -27,9 +27,29 @@ jobs:
     permissions:
       contents: read
     steps:
+      # A production run is started from main before the promotion merge, so main
+      # is still the previous release. Test the commit being released instead.
       - uses: actions/checkout@v4
         with:
+          ref: staging
+          fetch-depth: 0
           persist-credentials: false
+      - name: Select the exact commit being released
+        env:
+          AUTHORIZATION: ${{ inputs.authorization }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            # The release job verifies the signature; here it only names the commit.
+            sha="$(printf '%s' "$AUTHORIZATION" | base64 --decode |
+              python3 -I -c 'import json, sys; print(json.loads(json.load(sys.stdin)["document"])["commit"])')"
+          else
+            sha="$GITHUB_SHA"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$sha" origin/staging || git merge-base --is-ancestor "$sha" origin/main
+          git checkout --quiet --detach "$sha"
+          echo "Testing $sha"
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.1'
