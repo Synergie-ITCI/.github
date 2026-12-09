@@ -8,6 +8,7 @@ Anyone, including any agent, may open this app. Only a fingerprint approves.
 """
 
 import getpass
+import hashlib
 import json
 import os
 import shlex
@@ -290,7 +291,23 @@ def self_check():
     return 0
 
 
-def install_command(source, destination=INSTALLED, app=APP, owner="root:wheel", user=None):
+def stage_source(source, directory):
+    """Read the files as the owner into a folder the administrator step can read.
+
+    macOS does not let that step read external or other protected volumes, even
+    as root. Returns the digest of each file as read, for the step to verify.
+    """
+    digests = {}
+    for name in FILES:
+        data = (Path(source) / name).read_bytes()
+        copy = Path(directory) / name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(data)
+        digests[name] = hashlib.sha256(data).hexdigest()
+    return digests
+
+
+def install_command(source, destination=INSTALLED, app=APP, owner="root:wheel", user=None, digests=None):
     """Shell script that replaces the protected copy of the app without risking the working one.
 
     The replacement is built and checked beside the working copy, then renamed
@@ -319,16 +336,20 @@ def install_command(source, destination=INSTALLED, app=APP, owner="root:wheel", 
         return f"if [ -e {quote(str(current))} ]; then mv {quote(str(current))} {quote(str(old))}; fi"
 
     scratch = " ".join(quote(str(path)) for path in (incoming, previous, retired))
-    steps = ["set -eu", "umask 022",
+    steps = ["set -eu", "umask 022", "cd /",
              "restore() {", put_back(old_files, destination), put_back(old_bundle, app), "}",
              "restore",
              f"rm -rf {scratch}",
              "finish() {", "  status=$?", "  set +e", "  restore", f"  rm -rf {quote(str(incoming))}",
+             f"  rmdir {quote(str(previous))} 2>/dev/null",
              "  exit $status", "}",
              "trap finish EXIT",
              "trap 'exit 1' HUP INT TERM",
              f"mkdir -p {quote(str(files / 'tools'))} {quote(str(files / 'policy'))} {quote(str(previous))}"]
     steps += [f"cp {quote(str(Path(source) / name))} {quote(str(files / name))}" for name in FILES]
+    # Checked on the protected copy, so nothing can change between the check and the switch.
+    steps += [f"printf '%s  %s\\n' {digest} {quote(str(files / name))} | /usr/bin/shasum -a 256 -c - >/dev/null"
+              for name, digest in (digests or {}).items()]
     steps += [f"osacompile -o {quote(str(bundle))} -e {quote('with timeout of 3600 seconds')} -e {quote(launch)} "
               f"-e {quote('end timeout')}",
               f"test -d {quote(str(bundle))}"]
@@ -349,9 +370,15 @@ def install_command(source, destination=INSTALLED, app=APP, owner="root:wheel", 
 
 def install():
     """Install or update; macOS asks the owner for the Mac password."""
-    done = subprocess.run(["osascript", "-e", "on run argv\ndo shell script (item 1 of argv) "
-                           "with administrator privileges\nend run",
-                           install_command(Path(__file__).resolve().parents[1], user=getpass.getuser())])
+    with tempfile.TemporaryDirectory(prefix="synergie-approval-", dir="/private/tmp") as staged:
+        try:
+            digests = stage_source(Path(__file__).resolve().parents[1], staged)
+        except OSError as exc:
+            print(f"Nothing was changed: the source could not be read. {exc}", file=sys.stderr)
+            return 1
+        done = subprocess.run(["osascript", "-e", "on run argv\ndo shell script (item 1 of argv) "
+                               "with administrator privileges\nend run",
+                               install_command(staged, user=getpass.getuser(), digests=digests)], cwd="/")
     if done.returncode:
         print("The approval app was not updated; the previous installation is unchanged.", file=sys.stderr)
     return done.returncode

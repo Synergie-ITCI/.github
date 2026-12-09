@@ -1,5 +1,7 @@
 """Newest result on the exact commit; safe app replacement; the promoted commit is the tested one."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -8,6 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_release_run as base  # noqa: E402
@@ -110,10 +113,10 @@ class InstallerTests(unittest.TestCase):
     def assert_working_copy_untouched(self):
         for folder in (self.destination, self.app):
             self.assertEqual((folder / "marker").read_text(), "working")
-        self.assert_no_leftovers(ignore=(".previous",))
+        self.assert_no_leftovers()
 
-    def assert_no_leftovers(self, ignore=()):
-        left = {p.name for p in self.destination.parent.iterdir()} - {"Approval", *ignore}
+    def assert_no_leftovers(self):
+        left = {p.name for p in self.destination.parent.iterdir()} - {"Approval"}
         self.assertEqual(left, set())
 
     def assert_replaced(self):
@@ -180,6 +183,50 @@ class InstallerTests(unittest.TestCase):
         self.stub("osacompile", "exit 1")
         self.assertNotEqual(self.install().returncode, 0)
         self.assert_working_copy_untouched()
+
+    def test_install_reads_the_source_only_as_the_owner_and_never_from_it_as_administrator(self):
+        seen = {}
+
+        def administrator(command, **kwargs):
+            script = command[-1]
+            seen["script"], seen["cwd"] = script, kwargs.get("cwd")
+            # The staged folder still exists while the privileged step runs.
+            staged = [line.split()[1] for line in script.splitlines() if line.startswith("cp ")]
+            seen["staged"] = {Path(path).read_bytes() for path in staged}
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(approve.subprocess, "run", administrator):
+            self.assertEqual(approve.install(), 0)
+        self.assertNotIn(str(base.ROOT), seen["script"])
+        self.assertEqual(seen["cwd"], "/")
+        self.assertIn("cp /private/tmp/synergie-approval-", seen["script"])
+        self.assertEqual(seen["staged"], {(base.ROOT / name).read_bytes() for name in approve.FILES})
+        self.assertEqual(seen["script"].count("shasum -a 256 -c"), len(approve.FILES))
+
+    def test_unreadable_source_stops_before_asking_for_the_password(self):
+        with mock.patch.object(approve, "stage_source", side_effect=PermissionError("Operation not permitted")), \
+                mock.patch.object(approve.subprocess, "run") as administrator, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(approve.install(), 1)
+        administrator.assert_not_called()
+
+    def test_staged_file_changed_after_reading_is_never_switched_in(self):
+        self.working_installation()
+        staged = self.top / "staged"
+        digests = approve.stage_source(base.ROOT, staged)
+        script = approve.install_command(staged, self.destination, self.app, owner=None, digests=digests)
+
+        def run_script():
+            return subprocess.run(["sh", "-c", script], capture_output=True,
+                                  env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}"))
+
+        original = (staged / "tools" / "release_run.py").read_bytes()
+        (staged / "tools" / "release_run.py").write_bytes(original + b"# changed\n")
+        self.assertNotEqual(run_script().returncode, 0)
+        self.assert_working_copy_untouched()
+        (staged / "tools" / "release_run.py").write_bytes(original)
+        self.assertEqual(run_script().returncode, 0)
+        self.assert_replaced()
 
     def test_new_code_is_checked_as_the_owner_not_as_root(self):
         script = approve.install_command(base.ROOT, user="owner name")
