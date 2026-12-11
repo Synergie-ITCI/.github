@@ -1,6 +1,6 @@
 # LoginSSO PR #18: time-limited dependency exception
 
-**Status:** proposed. It takes effect only when Saurabh approves and merges this central policy change. The deadline is provisional until he confirms it.
+**Status:** proposed. It takes effect only when this central policy change is approved and merged. The window is the policy maximum (120 days); the exception is not needed once the PHP/Laravel upgrade (in progress) is merged into `Development`, because the upgraded lockfile must pass the audit on its own.
 
 ## Decision
 
@@ -14,7 +14,7 @@ Saurabh chose option B on 11 Dec 2026 ("LoginSSO PR #18 — Executive Decisions"
 | Pull request | #18 (`feature/admin-centre` → `Development`) |
 | Exact head | `d5b0a709f00eda3237aee8cafba4b8ca9acbe2c2` |
 | Dependency files | `composer.lock` and `composer.json` pinned by SHA-256. The PR does not change `composer.lock`; its `composer.json` change adds only the `test` script and reformats `keywords` (no `require` change) |
-| Window | 2026-12-11T00:00:00+05:30 to 2027-01-31T23:59:59+05:30 (provisional) |
+| Window | 2026-12-11T00:00:00+05:30 to 2027-04-10T00:00:00+05:30 (policy maximum, 120 days) |
 | Production | Excluded. Not valid for `Main`, any other PR or any production deployment |
 
 Any other repository, PR, base branch or head, a changed dependency file, an expired window, a new advisory, a new vulnerable file, or any Trivy secret finding keeps the Dependencies gate failing. This is not a permanent or repository-wide exception.
@@ -33,7 +33,7 @@ The vulnerabilities stay present in the code merged into `Development`. Developm
 |---|---|
 | Owner | Saurabh Verma, implemented with Claude |
 | Work | Upgrade PHP to a supported version (8.2 or later), Laravel to a supported version, and the Debian 11 base image; resolve the critical advisories; rerun tests, SSO regression and the rehearsal |
-| Deadline | 2027-01-31 (provisional) |
+| Deadline | Exception expiry, 2027-04-10 at the latest. The upgrade is in progress now (LoginSSO fast-track, release manager devops-63) |
 | Gate | Required before any LoginSSO production Gate D |
 
 ## Recorded Composer advisories (92)

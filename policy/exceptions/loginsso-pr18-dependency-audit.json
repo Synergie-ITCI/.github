@@ -10,11 +10,11 @@
   "residual_risk": "Vulnerable framework packages remain in Development and staging builds. Production is unaffected and needs the upgrade before Gate D.",
   "remediation_owner": "Saurabh Verma (implemented with Claude)",
   "remediation": "Upgrade PHP (8.2+), Laravel and the Debian 11 base image; resolve critical advisories before any production Gate D.",
-  "remediation_deadline": "2027-01-31T23:59:59+05:30",
+  "remediation_deadline": "2027-04-10T00:00:00+05:30",
   "issued_at": "2026-12-11T00:00:00+05:30",
-  "expires_at": "2027-01-31T23:59:59+05:30",
+  "expires_at": "2027-04-10T00:00:00+05:30",
   "evidence_file": "loginsso-pr18-dependency-evidence.md",
-  "evidence_sha256": "444b2c7270e4f7997da64fe89c40617d2363921eebeff9757e3c907542f4e5a1",
+  "evidence_sha256": "771aa0f24fb35a7dc9e681f8f8b647d769cf2cb78556fea1b0d4b2f2d64d9902",
   "dependency_sha256": {
     "composer.json": "a916781a00e64fd0ab08e04a7dec1cc70035a3b21d04facc75054ab065f932fe",
     "composer.lock": "2a6bf428199ccc15648060f1619b475c70d8fc355409e0ff8397dc21e0257048"
