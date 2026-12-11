@@ -12,7 +12,7 @@
       "Synergie-ITCI/synergielms.com": {"release": "pr-qa-v1-rc439", "commit": "9c86aa7c055f788a561d5514245a6c53dcb55002"},
       "Synergie-ITCI/mobilekids.synergieinsights.in": {"release": "pr-qa-v1-rc405", "commit": "066b67650e6852ab67d645f9c91d593e96ad817d"},
       "Synergie-ITCI/scholarships": {"release": "pr-qa-v1-rc543", "commit": "8d8e807690088736add8f75ec9c7951cd57d8e6c"},
-      "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc545", "commit": "d713d24fc79526bf3b450efccc707a255524138e"},
+      "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc552", "commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"},
       "Synergie-ITCI/muskaan": {"release": "pr-qa-v1-rc549", "commit": "f122b448fd3173fc4b3354b568013e22bddd06d6"},
       "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"}
     }
