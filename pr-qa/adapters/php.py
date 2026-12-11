@@ -20,6 +20,7 @@ from .base import (
     restricted_license_hit,
     warning,
 )
+from .dependency_audit_exception import evaluate_composer_audit_exception
 
 
 class PhpAdapter(TechnologyAdapter):
@@ -163,6 +164,10 @@ class PhpAdapter(TechnologyAdapter):
             outcome = ctx.run(["composer", "audit", "--locked", "--format=json"], cwd=root)
             if outcome.ok:
                 results.append(passed("Dependencies", self.name, f"{prefix}Composer audit passed."))
+                continue
+            exception = evaluate_composer_audit_exception(ctx, root, outcome)
+            if exception is not None:
+                results.append(exception)
             else:
                 results.append(failed("Dependencies", self.name, f"{prefix}Composer audit found vulnerabilities or could not complete.", [outcome.concise_output()], score=18))
         return results
