@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .dependency_audit_exception import evaluate_trivy_exception
 from .base import RepositoryFileInventory, CheckResult, PRContext, TechnologyAdapter, command_exists, command_result, failed, find_files, passed, warning
 
 
@@ -41,7 +42,11 @@ class DockerAdapter(TechnologyAdapter):
     def dependencies(self, ctx: PRContext, roots: list[Path]) -> list[CheckResult]:
         if not command_exists("trivy"):
             return [failed("Dependencies", self.name, "Trivy is mandatory and is not installed on the runner.", score=18)]
-        return [command_result("Dependencies", self.name, ctx.run(["trivy", "fs", "--severity", "HIGH,CRITICAL", "--exit-code", "1", "."], cwd=ctx.repo), "Trivy filesystem scan passed.", "Trivy found high or critical vulnerabilities.", score=18)]
+        outcome = ctx.run(["trivy", "fs", "--severity", "HIGH,CRITICAL", "--exit-code", "1", "."], cwd=ctx.repo)
+        exception = evaluate_trivy_exception(ctx, outcome)
+        if exception is not None:
+            return [exception]
+        return [command_result("Dependencies", self.name, outcome, "Trivy filesystem scan passed.", "Trivy found high or critical vulnerabilities.", score=18)]
 
     def licences(self, ctx: PRContext, roots: list[Path]) -> list[CheckResult]:
         return [warning("Licence", self.name, "Docker base image licence review requires SBOM tooling.")]

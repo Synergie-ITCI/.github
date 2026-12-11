@@ -1,0 +1,762 @@
+{
+  "repository": "Synergie-ITCI/LoginSSO",
+  "pr": 18,
+  "base_ref": "Development",
+  "head_sha": "d5b0a709f00eda3237aee8cafba4b8ca9acbe2c2",
+  "production_excluded": true,
+  "approver": "SaurabhVermaIN",
+  "approval_reference": "LoginSSO PR #18 Executive Decisions, G1 (option B), 11 Dec 2026; effective on merge of this central policy change",
+  "reason": "Existing Laravel 9 / PHP 8.0 lockfile advisories, unchanged by PR #18 and not fixable on PHP 8.0; needed only to validate PR #18 on Development and staging.",
+  "residual_risk": "Vulnerable framework packages remain in Development and staging builds. Production is unaffected and needs the upgrade before Gate D.",
+  "remediation_owner": "Saurabh Verma (implemented with Claude)",
+  "remediation": "Upgrade PHP (8.2+), Laravel and the Debian 11 base image; resolve critical advisories before any production Gate D.",
+  "remediation_deadline": "2027-04-10T00:00:00+05:30",
+  "issued_at": "2026-12-11T00:00:00+05:30",
+  "expires_at": "2027-04-10T00:00:00+05:30",
+  "evidence_file": "loginsso-pr18-dependency-evidence.md",
+  "evidence_sha256": "771aa0f24fb35a7dc9e681f8f8b647d769cf2cb78556fea1b0d4b2f2d64d9902",
+  "dependency_sha256": {
+    "composer.json": "a916781a00e64fd0ab08e04a7dec1cc70035a3b21d04facc75054ab065f932fe",
+    "composer.lock": "2a6bf428199ccc15648060f1619b475c70d8fc355409e0ff8397dc21e0257048"
+  },
+  "unchanged_in_pr": [
+    "composer.lock"
+  ],
+  "composer_root": ".",
+  "composer_advisories": [
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-3rbx-zm6m-g9fw",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-3vmw-783p-b41f",
+      "cve": "",
+      "severity": "low"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-93qv-9n9h-6k6p",
+      "cve": "CVE-2026-55767",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-bbs6-q5q9-f3t4",
+      "cve": "CVE-2026-67353",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-bcdd-5xc7-gwfb",
+      "cve": "CVE-2026-59883",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-cnw1-2ytm-cgr8",
+      "cve": "CVE-2026-69245",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-fy2t-3c5f-827y",
+      "cve": "CVE-2026-67354",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-gcrk-3vtt-1r14",
+      "cve": "CVE-2026-69246",
+      "severity": "high"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-k22t-f949-t9g6",
+      "cve": "CVE-2026-55568",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-pwsk-hy21-4gby",
+      "cve": "CVE-2026-67339",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-qbjw-g7cw-56zd",
+      "cve": "",
+      "severity": "low"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-qxvb-2bpp-dnk6",
+      "cve": "CVE-2026-67355",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-ts7w-qjfc-3p2g",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/guzzle",
+      "id": "PKSA-w3q2-571g-f8mk",
+      "cve": "",
+      "severity": "low"
+    },
+    {
+      "package": "guzzlehttp/psr7",
+      "id": "PKSA-7qs6-zvnz-h66r",
+      "cve": "CVE-2026-55766",
+      "severity": "medium"
+    },
+    {
+      "package": "guzzlehttp/psr7",
+      "id": "PKSA-vznr-tgp9-fd7d",
+      "cve": "CVE-2026-59882",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-16fm-tg19-kz9f",
+      "cve": "CVE-2026-142644",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-273f-gxck-7gpy",
+      "cve": "CVE-2026-142612",
+      "severity": "high"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-2jm5-zg8t-gmsk",
+      "cve": "CVE-2026-142635",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-3hwq-8887-7jyg",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-3x2y-3rbt-8qtd",
+      "cve": "CVE-2026-142638",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-4wqj-2k6d-zyg3",
+      "cve": "CVE-2026-142648",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-4zx3-v5y3-4kd2",
+      "cve": "CVE-2026-142641",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-5dj2-fd25-jhbd",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-6gnv-zb3x-x4nv",
+      "cve": "CVE-2026-142624",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-72qz-99bg-gc1h",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-7567-ypy7-f3yn",
+      "cve": "CVE-2026-142610",
+      "severity": "high"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-7fhc-d1t3-wccc",
+      "cve": "CVE-2026-142649",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-8qx3-n5y5-vvnd",
+      "cve": "CVE-2025-27515",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-8xww-thk8-8pd2",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-9k58-88tz-n56v",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-b41t-wbzk-9q51",
+      "cve": "CVE-2026-114509",
+      "severity": "critical"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-c3qv-pyjx-rn63",
+      "cve": "CVE-2026-142642",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-ckqv-7yzv-gvdp",
+      "cve": "CVE-2026-142636",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-d5tc-s1qs-h781",
+      "cve": "CVE-2026-102279",
+      "severity": "low"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-gzfy-jkc7-87gz",
+      "cve": "CVE-2026-142650",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-h3t8-9js4-fnmt",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-m5cs-t1y6-qpcs",
+      "cve": "CVE-2026-48041",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-mdq4-51ck-6kdq",
+      "cve": "CVE-2026-48019",
+      "severity": "high"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-nbbk-znnv-3y2b",
+      "cve": "CVE-2026-142611",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-nrwf-drgv-dtyn",
+      "cve": "CVE-2026-142643",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-qvhs-ry2j-51w5",
+      "cve": "CVE-2026-142634",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-sgm8-1xcp-bj7c",
+      "cve": "CVE-2026-142622",
+      "severity": "low"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-sr9t-nhyt-2gqs",
+      "cve": "CVE-2026-142637",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-t3j2-z489-s8s7",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-ttj4-387d-f4dg",
+      "cve": "CVE-2026-142645",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-wc5q-4dzj-9kcd",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-xdzw-wz88-g4fr",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-xggw-63vc-6cjz",
+      "cve": "CVE-2026-142625",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-yxbx-3c9s-cjt9",
+      "cve": "CVE-2026-128083",
+      "severity": "low"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-z7tc-rpn4-1cc2",
+      "cve": "CVE-2026-142647",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-zqv1-wb2k-m778",
+      "cve": "CVE-2026-142623",
+      "severity": "medium"
+    },
+    {
+      "package": "laravel/framework",
+      "id": "PKSA-zz6c-99qn-3hnd",
+      "cve": "CVE-2026-142626",
+      "severity": "low"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-1q6p-sqkj-8mmj",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-2bmm-q557-5vc9",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-5mzr-szzf-z6cn",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-9q1p-3s19-bp1q",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-cqd6-fg4n-nxpf",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-kr3s-894t-g5w2",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-m1cp-gj4q-vmzp",
+      "cve": "",
+      "severity": "low"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-m4t9-vsgq-8khn",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-mc58-w91n-f5gv",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-nv44-1b4d-6gjg",
+      "cve": "",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-r8hh-2rbv-9n38",
+      "cve": "",
+      "severity": "medium"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-scnn-p8mm-jbft",
+      "cve": "CVE-2026-71478",
+      "severity": "medium"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-t21r-vtr5-3mdz",
+      "cve": "CVE-2026-71488",
+      "severity": "high"
+    },
+    {
+      "package": "league/commonmark",
+      "id": "PKSA-zyf5-hrxv-hrd7",
+      "cve": "CVE-2026-86428",
+      "severity": "high"
+    },
+    {
+      "package": "league/flysystem",
+      "id": "PKSA-w9tt-7782-78jx",
+      "cve": "CVE-2026-102601",
+      "severity": "low"
+    },
+    {
+      "package": "nesbot/carbon",
+      "id": "PKSA-4m8w-st5d-6d84",
+      "cve": "CVE-2026-140253",
+      "severity": "medium"
+    },
+    {
+      "package": "nesbot/carbon",
+      "id": "PKSA-f7y1-63y2-26n7",
+      "cve": "CVE-2026-141398",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-24ph-xkrh-y79j",
+      "cve": "CVE-2026-118514",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-365x-2zjk-pt47",
+      "cve": "CVE-2025-64500",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-7b9s-mkdg-qfhs",
+      "cve": "CVE-2026-133748",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-b35n-565h-rs4q",
+      "cve": "CVE-2024-50345",
+      "severity": "low"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-qgp8-6q73-5w6n",
+      "cve": "CVE-2026-135802",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/http-foundation",
+      "id": "PKSA-xmwy-rmx5-m7h4",
+      "cve": "CVE-2026-108082",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/http-kernel",
+      "id": "PKSA-3gxv-7xhq-mgmz",
+      "cve": "CVE-2026-123339",
+      "severity": "low"
+    },
+    {
+      "package": "symfony/http-kernel",
+      "id": "PKSA-k1tg-4k6j-w4xf",
+      "cve": "CVE-2026-133743",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/mailer",
+      "id": "PKSA-28rh-rzzn-djk4",
+      "cve": "CVE-2026-45068",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/mime",
+      "id": "PKSA-2n2k-66v2-bwg3",
+      "cve": "CVE-2026-45067",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/mime",
+      "id": "PKSA-wtxr-p26d-nn42",
+      "cve": "CVE-2026-45070",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/process",
+      "id": "PKSA-wws7-mr54-jsny",
+      "cve": "CVE-2024-51736",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/routing",
+      "id": "PKSA-2vy6-qchn-f13r",
+      "cve": "CVE-2026-133754",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/routing",
+      "id": "PKSA-bf7t-jnpz-492k",
+      "cve": "CVE-2026-48784",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/routing",
+      "id": "PKSA-pbtx-4qgh-mmkh",
+      "cve": "CVE-2026-133746",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/routing",
+      "id": "PKSA-y8c5-1b7f-r1gj",
+      "cve": "CVE-2026-118516",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/routing",
+      "id": "PKSA-yc7t-91v9-99xs",
+      "cve": "CVE-2026-45065",
+      "severity": "medium"
+    },
+    {
+      "package": "symfony/yaml",
+      "id": "PKSA-b14r-zh1d-vdrc",
+      "cve": "CVE-2026-45133",
+      "severity": "low"
+    },
+    {
+      "package": "symfony/yaml",
+      "id": "PKSA-ft77-7h5f-p3r6",
+      "cve": "CVE-2026-45305",
+      "severity": "low"
+    },
+    {
+      "package": "symfony/yaml",
+      "id": "PKSA-nktx-f1n1-b4yd",
+      "cve": "CVE-2026-123792",
+      "severity": "high"
+    },
+    {
+      "package": "symfony/yaml",
+      "id": "PKSA-v5yj-8nmz-sk2q",
+      "cve": "CVE-2026-45304",
+      "severity": "low"
+    },
+    {
+      "package": "symfony/yaml",
+      "id": "PKSA-xz3r-9gp4-4m1z",
+      "cve": "CVE-2026-109413",
+      "severity": "high"
+    }
+  ],
+  "trivy_findings": [
+    {
+      "target": "composer.lock",
+      "package": "guzzlehttp/guzzle",
+      "id": "CVE-2026-69246",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "laravel/framework",
+      "id": "CVE-2025-27515",
+      "severity": "CRITICAL"
+    },
+    {
+      "target": "composer.lock",
+      "package": "laravel/framework",
+      "id": "CVE-2026-114509",
+      "severity": "CRITICAL"
+    },
+    {
+      "target": "composer.lock",
+      "package": "laravel/framework",
+      "id": "CVE-2026-142610",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "laravel/framework",
+      "id": "CVE-2026-142612",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "laravel/framework",
+      "id": "GHSA-5vg9-5847-vvmq",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "CVE-2026-71488",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-3q6v-r5mr-hxv8",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-8rr7-cvq3-gmfh",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-f8fg-pg57-v4j8",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-g2gp-3wwq-f4ph",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-j8pm-gj4c-rq4x",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-jfm3-95jq-q3rf",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-jjv6-8j6v-6j52",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "league/commonmark",
+      "id": "GHSA-mh25-x5hq-wrqp",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "symfony/http-foundation",
+      "id": "CVE-2025-64500",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "symfony/http-foundation",
+      "id": "CVE-2026-108082",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "symfony/mailer",
+      "id": "CVE-2026-45068",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "symfony/mime",
+      "id": "CVE-2026-45067",
+      "severity": "HIGH"
+    },
+    {
+      "target": "composer.lock",
+      "package": "symfony/process",
+      "id": "CVE-2024-51736",
+      "severity": "CRITICAL"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "certifi",
+      "id": "CVE-2026-144304",
+      "severity": "CRITICAL"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "setuptools",
+      "id": "CVE-2024-6345",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "setuptools",
+      "id": "CVE-2025-47273",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2025-66418",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2025-66471",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2026-21441",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2026-44431",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2026-97687",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "urllib3",
+      "id": "CVE-2026-97689",
+      "severity": "HIGH"
+    },
+    {
+      "target": "vendor/mockery/mockery/docs/requirements.txt",
+      "package": "wheel",
+      "id": "CVE-2026-24049",
+      "severity": "HIGH"
+    }
+  ]
+}
