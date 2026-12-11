@@ -16,8 +16,8 @@ class SakshamQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/saksham")
-        self.assertEqual(release, "pr-qa-v1-rc545")
-        self.assertEqual(entry, {"commit": "d713d24fc79526bf3b450efccc707a255524138e"})
+        self.assertEqual(release, "pr-qa-v1-rc552")
+        self.assertEqual(entry, {"commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
