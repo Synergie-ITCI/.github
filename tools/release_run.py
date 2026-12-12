@@ -165,11 +165,11 @@ def reviewed_head(adapter, repo, sha):
     return head
 
 
-def disclosed_changes(adapter, repo, new):
-    """Data changes main does not yet have, as the approver sees them."""
+def disclosed_changes(adapter, repo, new, base="origin/main"):
+    """Data changes base (normally main) does not yet have, as the approver sees them."""
     git(repo, "fetch", "-q", "origin", "main")
     return [{k: m[k] for k in ("name", "sha256", "risk")}
-            for m in adapter.data_changes(repo, "origin/main", new)[0]]
+            for m in adapter.data_changes(repo, base, new)[0]]
 
 
 def check_results(api, sha):
@@ -217,6 +217,23 @@ def record(api, environment, sha, payload):
 
 def set_state(api, deployment, state):
     api.call(f"deployments/{deployment}/statuses", {"state": state, "auto_inactive": False})
+
+
+def disclosure_base(api, entry, production_environment):
+    """The commit production runs, for an application registered with `"disclose_from_live": true`.
+
+    Its main can already contain the candidate, so comparing with main would disclose
+    nothing. Read from this repository's production records, or the registered first
+    value, so the staging job needs no access to production. None for everyone else.
+    """
+    if entry.get("disclose_from_live") is not True:
+        return None
+    last_good = next((r for r in records(api, production_environment) if r["state"] == "success"), None)
+    sha = (last_good["payload"].get("candidate", {}).get("sha") if last_good
+           else entry.get("bootstrap_live_sha"))
+    if not SHA.fullmatch(str(sha)):
+        raise Refused("the commit production runs is not known from the release records")
+    return sha
 
 
 def disclose(migrations):
@@ -279,7 +296,7 @@ def build_only(api, repo, host, adapter, sha, staging_environment=STAGING_ENV):
         f"commit `{sha}`; artifact `{digest}`"]))
 
 
-def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
+def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV, live_base=None):
     branch = source_branch(adapter)
     if api.call(f"branches/{branch}")["commit"]["sha"] != sha:
         raise Refused(f"{branch} has already moved past this commit")
@@ -293,6 +310,7 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
     host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
     # A target may measure data changes from what production runs, not what staging ran.
     base = host.data_base(previous) if hasattr(host, "data_base") else previous
+    base = live_base or base
     added, edited = adapter.data_changes(repo, base, sha)
     done = applied_to(host, added)
     pending = [m for m in added if m["name"] not in done]
@@ -301,7 +319,8 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
         raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
     # A component candidate is already on main, so comparing with main would disclose nothing.
     disclosed = ([{k: m[k] for k in ("name", "sha256", "risk")} for m in added]
-                 if source_branch(adapter) == "main" else disclosed_changes(adapter, repo, sha))
+                 if source_branch(adapter) == "main" else
+                 disclosed_changes(adapter, repo, sha, live_base or "origin/main"))
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
                  "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
@@ -358,7 +377,7 @@ def authorization(api, env, now=None, override_environment=OVERRIDE_ENV):
 
 
 def gather(api, repo, host, adapter, sha, approval, env,
-           staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV):
+           staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV, live_base=None):
     staged = [r for r in records(api, staging_environment)
               if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha]
     waived = set(approval.get("waive", ()))
@@ -367,7 +386,7 @@ def gather(api, repo, host, adapter, sha, approval, env,
     elif "staging" in waived:
         candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": release_tree(adapter, repo, sha),
                      "artifact_sha256": approval["candidate_artifact_sha256"],
-                     "migrations": disclosed_changes(adapter, repo, sha)}
+                     "migrations": disclosed_changes(adapter, repo, sha, live_base or "origin/main")}
     else:
         raise Refused("this commit has no healthy staging deployment")
     if candidate["tree"] != release_tree(adapter, repo, sha):
@@ -379,6 +398,10 @@ def gather(api, repo, host, adapter, sha, approval, env,
     expected = last_good["payload"]["candidate"]["sha"] if recorded else live
     if not SHA.fullmatch(live):
         raise Refused("live production commit is unknown")
+    # Only the owner's signed waiver of an unrecorded live version may pass this.
+    if live_base and live != live_base and "unrecorded-live" not in waived:
+        raise Refused(f"production runs {live}, but database changes were measured from {live_base}; "
+                      "the list shown to the approver may be wrong. Nothing was changed.")
     host.fetch(sha, candidate["artifact_sha256"])
     git(repo, "fetch", "-q", "origin", "main")
     added, edited = adapter.data_changes(repo, live, sha)
@@ -443,11 +466,11 @@ def promote(api, repo, sha, candidate, adapter=None):
 
 def produce(api, repo, host, adapter, env, now=None,
             staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV,
-            override_environment=OVERRIDE_ENV):
+            override_environment=OVERRIDE_ENV, live_base=None):
     sha, approval = authorization(api, env, now, override_environment)
     host.preflight()
     facts = gather(api, repo, host, adapter, sha, approval, env,
-                   staging_environment, production_environment)
+                   staging_environment, production_environment, live_base)
     errors = release_gate.authorize(facts, now or datetime.now(timezone.utc))
     if errors:
         raise Refused("not authorized:\n- " + "\n- ".join(errors))
@@ -498,17 +521,18 @@ def main():
         target = importlib.import_module(TARGETS[entry["target"]])
         environment = "staging" if stage_name == "staging" else "production"
         host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
+        live_base = disclosure_base(api, entry, production_environment)
         if stage_name == "staging":
             if not has_staging_server(entry):
                 build_only(api, repo, host, adapter, env["GITHUB_SHA"], staging_environment)
                 return 0
             stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""),
-                  staging_environment)
+                  staging_environment, live_base)
             return 0
         outcome = produce(api, repo, host, adapter, env,
                           staging_environment=staging_environment,
                           production_environment=production_environment,
-                          override_environment=override_environment)
+                          override_environment=override_environment, live_base=live_base)
         return {"deployed": 0, "refused": 1, "rolled_back": 1}.get(outcome, 2)
     except (Refused, RuntimeError, KeyError, ValueError, urllib.error.URLError, subprocess.SubprocessError) as exc:
         summary(f"## Stopped\n{exc}")
