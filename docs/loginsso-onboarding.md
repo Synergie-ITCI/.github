@@ -1,6 +1,6 @@
 # LoginSSO onboarding to the four-stage release
 
-**Status: not active.** The adapter, caller, role templates and registry entry exist. No AWS piece, server file, GitHub environment or caller has been installed, and nothing here grants authority. **The staging host is not decided.** How a release runs: [`four-stage-release-pilot.md`](four-stage-release-pilot.md).
+**Status: not active.** The adapter, caller, role templates and registry entry exist. No AWS piece, server file, GitHub environment or caller has been installed, and nothing here grants authority. **The staging instance does not exist yet; its specification and approvals are separate.** How a release runs: [`four-stage-release-pilot.md`](four-stage-release-pilot.md).
 
 ## What differs from other applications
 
@@ -15,7 +15,7 @@
 
 ## Staging host requirements
 
-A dedicated x86_64 host that holds only LoginSSO staging (cost and new node need the owner's approval). The release roles get no EC2 permissions; an operator starts and stops it. It needs Docker with Compose, the MySQL 5.7 client and `mysqldump`, `flock`, and at least 10 GB free. It holds no production secret or production row: its own `APP_KEY` and sign-in redirect (`http://localhost:<port>/auth/microsoft/callback`), dummy project secrets, a schema-only copy of the database **including the rows of `migrations`**, and synthetic users. The application is reached only through an SSM port forward.
+A dedicated x86_64 EC2 instance that holds only LoginSSO staging (cost and new node need the owner's approval). Its role policy names it as `arn:aws:ec2:...:instance/<id>`; production is a hybrid node, `arn:aws:ssm:...:managed-instance/<id>`. The release roles get no EC2 permissions; an operator starts and stops it. It needs Docker with Compose, a MySQL client and `mysqldump`, `flock`, and at least 10 GB free. An 8.0 `mysqldump` against the 5.7 server needs `column-statistics=0` under `[mysqldump]` in the host's client configuration. It holds no production secret or production row: its own `APP_KEY` and sign-in redirect (`http://localhost:<port>/auth/microsoft/callback`), dummy project secrets, a schema-only copy of the database **including the rows of `migrations`**, and synthetic users. The application is reached only through an SSM port forward.
 
 The host keeps its own `docker-compose.host.yml` beside `.env.production`; production ignores such a file.
 
@@ -35,7 +35,8 @@ services:
       - app_storage:/var/www/html/storage
     restart: unless-stopped
   db:
-    image: mysql:5.7
+    image: mysql:5.7.42@sha256:2eabad08824e3120dbec9096c276e3956e1922636c06fbb383ae9ea9c499bf43
+    command: ["--performance-schema=0"]
     ports:
       - "127.0.0.1:3306:3306"
     env_file:
@@ -60,6 +61,7 @@ Each is created only after the owner approves its exact text.
 | Artifact and backup prefix `applications/loginsso` | the existing private, versioned backup bucket |
 | Lifecycle rule and bucket policy statement for that prefix | as in the pilot page |
 | GitHub environments `loginsso-staging` (branch `staging`) and `loginsso-production` (branch `main`) | repository settings |
+| The `RELEASE_*` variables the caller names, as **repository** variables | repository settings; the calling job cannot read environment variables |
 
 ```
 python3 tools/release_aws.py --adapter loginsso --environment <staging|production> --owner ubuntu \
@@ -72,7 +74,7 @@ python3 tools/release_aws.py --adapter loginsso --environment <staging|productio
 ## One-time preparation of each host
 
 1. Create the work directory, owned by the user who runs Docker.
-2. The running image was built on the host and has no commit label. **Before copying it anywhere, check that it holds no secret.** Its build copied the whole checkout directory, so list the files it has that the commit does not track (`docker diff` cannot show this; compare `docker run --rm --entrypoint find <image> /var/www/html -path '*/vendor' -prune -o -type f -print` with `git ls-files`). The ignore rules of that build excluded settings files only at the top level.
+2. The running image was built on the host and has no commit label. **Before copying it anywhere, check that it holds no secret.** Its build copied the whole checkout directory and its ignore rules excluded settings files only at the top level. List the file names in **every layer** of `docker save`, not only the final filesystem, and compare them with `git ls-tree -r <commit>`. A file that is or could be a secret or production data stops the copy.
 3. Save it off the host (`docker save <image id> | gzip`), upload it with the operator's own access to `applications/loginsso/releases/<commit>/unlabelled-image.tar.gz`, and write one line to `<work directory>/unlabelled-image`: the image ID, the commit, and the SHA-256 of the saved copy. Without that line `live` fails and nothing is released.
 4. On staging, load that copy, tag it `loginsso-app:latest`, start it, and record **staging's** image ID the same way. This is what the staging rollback rehearsal restores.
 5. On production, apply the approved configuration change as its own step, recreate the container on the current image, and verify it.
@@ -89,5 +91,7 @@ python3 tools/release_aws.py --adapter loginsso --environment <staging|productio
 - Promote through a `staging -> main` pull request at the candidate commit, so the required checks exist on that exact commit.
 - Rollback restores the previous image, compose file and settings copy saved by the release. Migrations are never reversed and the database is never restored automatically.
 - The server checkout no longer shows what is running, and nothing must be built on the host.
+- **What rollback needs is on the host only:** the saved compose file and settings copy under the work directory and the `loginsso-app:rollback-*` image. No restore reads from S3, so an expired object cannot stop one.
+- **S3 objects expire.** The backup bucket's catch-all rule removes objects under `releases/` after 45 days, including the copy of the image built before this pipeline, which nothing else can rebuild exactly. If that copy must outlive 45 days, keep a second copy that the rule does not reach. A release whose bundle has expired is refused before production changes; push a new commit to build it again.
 - Old images are not pruned automatically. Keep the three newest `loginsso-app:rollback-*` tags; remove older rollback tags and old `loginsso-release:*` tags by exact name, never by a global prune.
 - A commit that is already running is not installed again from a new build. To redeploy staging, push a new commit; do not re-run the job.

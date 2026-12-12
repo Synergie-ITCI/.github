@@ -7,7 +7,7 @@
       "Action": "ssm:SendCommand",
       "Resource": [
         "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Synergie-Release-Loginsso-Staging",
-        "arn:aws:ssm:ap-south-1:<ACCOUNT>:managed-instance/<LOGINSSO_STAGING_NODE_NOT_YET_APPROVED>"
+        "arn:aws:ec2:ap-south-1:<ACCOUNT>:instance/<LOGINSSO_STAGING_INSTANCE_ID_NOT_YET_CREATED>"
       ]
     },
     {

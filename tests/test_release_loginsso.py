@@ -622,8 +622,15 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(condition[prefix + "repository_id"], "1260072541")
             statements = {s["Sid"]: s for s in json.loads(policy_text)["Statement"]}
             self.assertEqual("s3:PutObject" in statements["Artifacts"]["Action"], environment == "staging")
-            self.assertNotRegex(policy_text, "(?i)saksham|iam:|ec2:|secretsmanager|ssm:\\*")
-            self.assertEqual("<LOGINSSO_STAGING_NODE_NOT_YET_APPROVED>" in policy_text, environment == "staging")
+            self.assertNotRegex(policy_text, "(?i)saksham")
+            actions = {action for s in statements.values() if s["Effect"] == "Allow"
+                       for action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+            self.assertEqual(actions, {"ssm:SendCommand", "ssm:GetCommandInvocation", "s3:GetObject", "s3:PutObject"})
+            # Production is a managed (hybrid) node; staging is an EC2 instance, with its own ARN service.
+            host = ("arn:aws:ssm:ap-south-1:<ACCOUNT>:managed-instance/<MANAGED_NODE>" if environment == "production"
+                    else "arn:aws:ec2:ap-south-1:<ACCOUNT>:instance/<LOGINSSO_STAGING_INSTANCE_ID_NOT_YET_CREATED>")
+            self.assertEqual(statements["RunOnlyThisDocumentOnThisHost"]["Resource"], [
+                f"arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Synergie-Release-Loginsso-{environment.title()}", host])
 
 
 if __name__ == "__main__":
