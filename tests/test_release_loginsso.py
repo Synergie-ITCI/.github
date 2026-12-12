@@ -344,6 +344,18 @@ class ReleaseFlowTests(LoginSsoCase):
         self.assertEqual(list((self.top / "release-production").glob("client.*")), [])
         self.assertEqual(self.base(), sha)  # the next release is measured from this record
 
+    def test_the_entry_point_measures_from_production(self):
+        sha = self.candidate()
+        env = {"GITHUB_TOKEN": "x", "GITHUB_SHA": sha, "APPLICATION": "loginsso", "TARGET_SETTINGS": "{}",
+               "APP_CHECKOUT": str(self.runner)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "argv", ["release_run", "staging"]), \
+                mock.patch.object(run, "GitHub", return_value=self.api), \
+                mock.patch.object(run, "application", return_value=self.entry), \
+                mock.patch.object(release_aws, "from_settings", return_value=self.hosts["staging"]):
+            self.assertEqual(self.quiet(run.main), 0)
+        candidate = self.api.deployments[-1]["payload"]["candidate"]
+        self.assertEqual([m["name"] for m in candidate["migrations"]], JUNE + [AWARE])
+
     def test_comparing_with_main_would_disclose_nothing_and_be_refused(self):
         candidate = self.stage(self.candidate(), live_base=None)
         self.assertEqual(candidate["migrations"], [])
@@ -407,6 +419,19 @@ class HostScriptTests(LoginSsoCase):
         self.assertEqual(self.db()["runs"], [AWARE])
         saved = self.top / "release-production" / "rollback" / self.old / "image-id"
         self.assertEqual(saved.read_text().strip(), "sha256:" + "0" * 64)
+
+    def test_a_second_build_of_the_running_commit_is_refused(self):
+        self.assertEqual(self.install(*self.pending).returncode, 0)
+        image_id = self.top / "release-production" / "releases" / self.sha / "image-id"
+        state = self.top / "state-production" / "docker.json"
+        data = self.docker()
+        data["images"]["sha256:" + "9" * 64] = data["images"][image_id.read_text().strip()]
+        state.write_text(json.dumps(data))
+        running = data["container"]["image"]
+        image_id.write_text("sha256:" + "9" * 64 + "\n")
+        done = self.install(attempt="a2")
+        self.assertIn("different build", done.stderr)
+        self.assertEqual(self.docker()["container"]["image"], running)
 
     def test_a_partial_migration_is_never_run_again(self):
         (self.top / "state-production" / "fail-migration").write_text("")

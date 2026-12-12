@@ -208,12 +208,15 @@ case "$cmd" in
     if [ ! -e "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt" ]; then
       # Keep what is running, findable by its commit, before anything changes.
       old="$(live_sha)"
-      if [ "$old" != "$sha" ]; then
-        previous="$(running_image)"
+      previous="$(running_image)"
+      if [ "$previous" != "$image" ]; then
+        # A second build of the running commit would leave no rollback to tell apart.
+        [ "$old" != "$sha" ] || fail "this commit already runs from a different build"
         current="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$APP")"
         [ -f "$current" ] || fail "the running compose file was not found"
         back="$WORK_DIR/rollback/$old"
         mkdir -p "$back"
+        rm -f "$back/image-id"  # written last: an incomplete save is never restored
         cat "$current" > "$back/compose.new"; mv "$back/compose.new" "$back/compose.yml"
         cp "$ENV_FILE" "$back/env.production"
         docker tag "$previous" "$IMAGE:rollback-${old:0:12}"

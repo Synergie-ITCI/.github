@@ -89,4 +89,5 @@ python3 tools/release_aws.py --adapter loginsso --environment <staging|productio
 - Promote through a `staging -> main` pull request at the candidate commit, so the required checks exist on that exact commit.
 - Rollback restores the previous image, compose file and settings copy saved by the release. Migrations are never reversed and the database is never restored automatically.
 - The server checkout no longer shows what is running, and nothing must be built on the host.
-- Old images are not pruned automatically. Keep the three newest `loginsso-app:rollback-*` tags and remove older tags by exact name; never a global prune.
+- Old images are not pruned automatically. Keep the three newest `loginsso-app:rollback-*` tags; remove older rollback tags and old `loginsso-release:*` tags by exact name, never by a global prune.
+- A commit that is already running is not installed again from a new build. To redeploy staging, push a new commit; do not re-run the job.
