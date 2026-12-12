@@ -36,14 +36,17 @@ env_value() {  # the last assignment of a key, without surrounding quotes
   v="${v%$'\r'}"; v="${v#[\"\']}"; v="${v%[\"\']}"
   printf '%s' "$v"
 }
+option_text() {  # escaped for a quoted value in a client option file
+  local v="${1//\\/\\\\}"
+  printf '%s' "${v//\"/\\\"}"
+}
 connect() {  # database credentials reach the client only through a private file
   local user password port
   user="$(env_value DB_USERNAME)"; password="$(env_value DB_PASSWORD)"; port="$(env_value DB_PORT)"
   DB="$(env_value DB_DATABASE)"
   [[ "$DB" =~ ^[A-Za-z0-9_]+$ ]] || fail "DB_DATABASE is missing or unsupported"
   [[ "${port:=3306}" =~ ^[0-9]+$ ]] || fail "DB_PORT is not a number"
-  user="${user//\\/\\\\}"; user="${user//\"/\\\"}"
-  password="${password//\\/\\\\}"; password="${password//\"/\\\"}"
+  user="$(option_text "$user")"; password="$(option_text "$password")"
   DEFAULTS="$(mktemp "$WORK_DIR/client.XXXXXX")"
   printf '[client]\nhost=127.0.0.1\nport=%s\nuser="%s"\npassword="%s"\n' "$port" "$user" "$password" > "$DEFAULTS"
 }
