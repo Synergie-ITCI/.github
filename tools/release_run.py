@@ -520,6 +520,10 @@ def gather(api, repo, host, adapter, sha, approval, env,
     if live_base and live != live_base and "unrecorded-live" not in waived:
         raise Refused(f"production runs {live}, but database changes were measured from {live_base}; "
                       "the list shown to the approver may be wrong. Nothing was changed.")
+    # Compatibility and rollback were proven against one commit only.
+    if rehearsal and staged and "staging" not in waived and rehearsal_of(staged[0]).get("base") != live:
+        raise Refused(f"the rehearsal was made against {rehearsal_of(staged[0]).get('base')}, but production runs "
+                      f"{live}; run the release build again. Nothing was changed.")
     host.fetch(sha, candidate["artifact_sha256"])
     git(repo, "fetch", "-q", "origin", "main")
     added, edited = adapter.data_changes(repo, live, sha)
@@ -542,6 +546,7 @@ def gather(api, repo, host, adapter, sha, approval, env,
     tried = records(api, staging_environment)
     if rehearsal:  # only a passed rehearsal of exactly these bytes counts
         tried = [r for r in tried if r["state"] == "success" and rehearsal_of(r)
+                 and rehearsal_of(r).get("base") == live
                  and r["payload"]["candidate"]["artifact_sha256"] == candidate["artifact_sha256"]]
     return {
         "candidate": candidate,

@@ -30,6 +30,9 @@ cleanup() { [ -z "$DEFAULTS" ] || rm -f "$DEFAULTS"; [ -z "$TMP" ] || rm -rf "$T
 trap cleanup EXIT
 mkdir -p "$WORK_DIR"
 cd "$APP_DIR"
+# Only the private option file configures the database client: --defaults-file skips
+# ~/.my.cnf, and this names a login file that does not exist.
+export MYSQL_TEST_LOGIN_FILE="$WORK_DIR/no-login-file"
 
 env_value() {  # the last assignment of a key, without surrounding quotes
   local v
@@ -51,7 +54,7 @@ connect() {  # database credentials reach the client only through a private file
   DEFAULTS="$(mktemp "$WORK_DIR/client.XXXXXX")"
   printf '[client]\nhost=127.0.0.1\nport=%s\nuser="%s"\npassword="%s"\n' "$port" "$user" "$password" > "$DEFAULTS"
 }
-sql() { mysql --defaults-extra-file="$DEFAULTS" --batch --skip-column-names "$DB" -e "$1"; }
+sql() { mysql --defaults-file="$DEFAULTS" --batch --skip-column-names "$DB" -e "$1"; }
 schema_has() {  # <table> or <table.column>
   local table="${1%%.*}" column="" count
   [ "$table" = "$1" ] || column="${1#*.}"
@@ -183,6 +186,8 @@ case "$cmd" in
     docker compose version > /dev/null
     required_settings
     [ "$(free_kb "$WORK_DIR")" -ge 10485760 ] || fail "less than 10 GB of disk is free"
+    root="$(docker info -f '{{.DockerRootDir}}')"  # where the release image is loaded
+    [ "$(free_kb "$root")" -ge 10485760 ] || fail "less than 10 GB of disk is free in the Docker data directory"
     live_sha > /dev/null
     connect
     sql "SELECT 1" > /dev/null || fail "database unreachable" ;;
@@ -212,7 +217,7 @@ case "$cmd" in
     stats=()  # an 8.0 client cannot dump a 5.7 server without this
     help="$(mysqldump --help 2>/dev/null || true)"
     [[ "$help" != *column-statistics* ]] || stats=(--column-statistics=0)
-    mysqldump --defaults-extra-file="$DEFAULTS" ${stats[@]+"${stats[@]}"} --single-transaction --quick --routines \
+    mysqldump --defaults-file="$DEFAULTS" ${stats[@]+"${stats[@]}"} --single-transaction --quick --routines \
       --triggers --no-tablespaces "$DB" | gzip -c > "$out"
     gzip -t "$out"
     gzip -dc "$out" | tail -n 1 | grep -q 'Dump completed' || fail "backup is incomplete"

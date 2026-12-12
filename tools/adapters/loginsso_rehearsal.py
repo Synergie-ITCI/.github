@@ -27,23 +27,7 @@ HEALTH_URL = "http://127.0.0.1:8001/login"
 AWARE = "2026_12_11_000001_add_admin_centre_fields_to_users_table"
 AUDIT = "2026_12_11_000002_create_admin_audit_events_table"
 RECONCILE = "2026_12_11_000004_reconcile_june_users_blocked_at_index"
-# Written after the migrations, naming only columns the previous code knows.
-OLD_WRITE = ("INSERT INTO users (name, email, password, created_at, updated_at) "
-             "VALUES ('Rehearsal After', 'rehearsal.after@example.invalid', '!', NOW(), NOW())")
 DB_WAIT_SECONDS = 180
-# Reads and writes the database through the running application's own models.
-PROBE = r'''<?php
-// Read and write the database through the running application's own models.
-require '/var/www/html/vendor/autoload.php';
-$app = require '/var/www/html/bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-
-$user = App\Models\User::where('email', 'rehearsal.one@example.invalid')->firstOrFail();
-App\Models\SsoProject::where('project_key', 'scholarship-ops-intelligence')->firstOrFail();
-$user->forceFill(['name' => 'Rehearsal One'])->save();
-(new App\Models\LoginLog())->forceFill(['user_id' => $user->id, 'email' => $user->email, 'status' => 'success'])->save();
-echo "probe-ok\n";
-'''
 
 
 def _run(args, stdin=None, env=None):
@@ -65,7 +49,9 @@ def incompatibilities(before, after):
 
     Only additions are allowed: nothing existing is removed or changed, and a new
     column, unique index, constraint or trigger on an existing table must not
-    reject what the earlier code writes.
+    reject what the earlier code writes. A new unique index is safe only if it
+    holds a new column the earlier code leaves NULL. A new foreign key must not
+    stop the earlier code deleting a row of an earlier table.
     """
     before, after = _rows(before), _rows(after)
 
@@ -87,6 +73,12 @@ def incompatibilities(before, after):
     for key, (_, nullable, default, extra, _collation) in sorted((k, v) for k, v in new.items() if k not in old):
         if key[0] in tables and nullable == "NO" and default == "~" and "auto_increment" not in extra:
             problems.append(f"new column the previous code cannot fill: {key[0]}.{key[1]}")
+    def left_null(key):  # NULL in every row the earlier code writes, so never a duplicate
+        if key in old or key not in new:
+            return False
+        _, nullable, default, extra, _collation = new[key]
+        return nullable == "YES" and default == "~" and "GENERATED" not in extra.upper()
+
     had = {(r[1], r[2]) for r in before if r[0] in "IF"}
     indexed = {}
     for r in after:
@@ -94,10 +86,15 @@ def incompatibilities(before, after):
             indexed.setdefault((r[1], r[2]), []).append(r[4])
         if r[0] == "F" and r[1] in tables and (r[1], r[2]) not in had and (r[1], r[3]) in old:
             problems.append(f"new constraint on an existing column: {r[1]}.{r[3]}")
+        if r[0] == "F" and (r[1], r[2]) not in had and r[4] in tables and r[7] in ("RESTRICT", "NO ACTION"):
+            problems.append(f"new foreign key stops the previous code deleting from {r[4]}: {r[1]}.{r[3]}")
         if r[0] == "G" and r[1] in tables and tuple(r) not in others(before, "G"):
             problems.append(f"new trigger on an existing table: {r[1]}")
-    problems += [f"new unique index on existing columns: {table}.{name}"
-                 for (table, name), parts in indexed.items() if all((table, c) in old for c in parts)]
+    for (table, name), parts in indexed.items():
+        if all((table, c) in old for c in parts):
+            problems.append(f"new unique index on existing columns: {table}.{name}")
+        elif not any(left_null((table, c)) for c in parts):
+            problems.append(f"new unique index that rows of the previous code can collide in: {table}.{name}")
     return problems
 
 
@@ -109,7 +106,7 @@ class Rehearsal:
         self.app, self.work = self.directory / "app", self.directory / "work"
         for folder in (self.app, self.work, self.directory / "logs"):
             folder.mkdir(parents=True, exist_ok=True)
-        self.password = secrets.token_hex(24)
+        self.password, self.files = secrets.token_hex(24), {}
         self.options = self.directory / "client.cnf"
         self._private(self.options, f"[client]\nhost=127.0.0.1\nport={port}\nprotocol=tcp\n"
                                     f"user=root\npassword={self.password}\n")
@@ -135,14 +132,17 @@ class Rehearsal:
         }
         self._private(self.app / ".env.production", "".join(f"{k}={v}\n" for k, v in values.items()))
 
+    def client_env(self):  # no login file of the runner's may override the options
+        return dict(os.environ, MYSQL_TEST_LOGIN_FILE=str(self.directory / "no-login-file"))
+
     def sql(self, query, database=DATABASE):
-        return _run(["mysql", f"--defaults-extra-file={self.options}", "--default-character-set=utf8mb4",
-                     "--batch", "--skip-column-names", database, "-e", query])
+        return _run(["mysql", f"--defaults-file={self.options}", "--default-character-set=utf8mb4",
+                     "--batch", "--skip-column-names", database, "-e", query], env=self.client_env())
 
     def load(self, script):
         # --binary-mode: client commands such as \! in the file are not obeyed.
-        _run(["mysql", f"--defaults-extra-file={self.options}", "--binary-mode",
-              "--default-character-set=utf8mb4", DATABASE], stdin=script)
+        _run(["mysql", f"--defaults-file={self.options}", "--binary-mode",
+              "--default-character-set=utf8mb4", DATABASE], stdin=script, env=self.client_env())
 
     def start_database(self, header):
         subprocess.run(["docker", "rm", "-f", "-v", DB_CONTAINER], capture_output=True)
@@ -174,7 +174,7 @@ class Rehearsal:
 
     def probe(self):
         out = _run(["docker", "exec", "-i", "-u", "www-data", APP, "php"],
-                   stdin=PROBE)
+                   stdin=self.files["probe.php"])
         if "probe-ok" not in out:
             raise RuntimeError("the application could not read and write the database: " + out[-400:])
 
@@ -199,6 +199,8 @@ class Rehearsal:
 
     def run(self, sha, base, bundle, digest, snapshot, compose, previous, migrations, rebuilt):
         """previous: the local image restored to; rebuilt: whether it is the previous commit's code."""
+        if set(self.files) != set(loginsso.REHEARSAL_FILES):
+            raise RuntimeError("the rehearsal inputs were not read")
         header = loginsso.parse_snapshot(snapshot)
         pending = [m["name"] for m in migrations]
         self.settings()
@@ -208,7 +210,7 @@ class Rehearsal:
         found = self.host("fingerprint").strip()
         if found != header["fingerprint"]:
             raise RuntimeError("the loaded snapshot does not have the fingerprint taken from production")
-        self.load((HERE / "loginsso-seed.sql").read_text())
+        self.load(self.files["seed.sql"])
 
         _run(["docker", "tag", previous, "loginsso-app:latest"])
         self.compose("up", "-d", "--no-build", "app")
@@ -248,7 +250,7 @@ class Rehearsal:
             raise RuntimeError("the audit row for the hand-registered project was not written")
         self.host("healthy")
         self.probe()
-        self.load(OLD_WRITE + ";\n")
+        self.load(self.files["old-write.sql"])
 
         # Code rollback on the migrated database, including the account conversion.
         deactivation = any(r[0] == "C" and r[1:3] == ["users", "deactivated_at"] for r in _rows(after))
@@ -295,7 +297,7 @@ def stand_in(sha, base, directory):
 
 
 def from_repository(repo, sha, base, bootstrap, artifact, digest, migrations, directory):
-    """Take the snapshot and compose file from the commit, prepare a previous release, rehearse."""
+    """Take the snapshot, rehearsal inputs and compose file from the commit, then rehearse."""
     directory = Path(directory)
     snapshot = loginsso.read_snapshot(repo, sha)[0].decode()
     compose = loginsso._git(repo, "show", f"{sha}:docker-compose.yml")
@@ -303,6 +305,7 @@ def from_repository(repo, sha, base, bootstrap, artifact, digest, migrations, di
     rebuilt = base != bootstrap
     previous = loginsso.build_image(repo, base, directory) if rebuilt else stand_in(sha, base, directory)
     rehearsal = Rehearsal(directory / "rehearsal")
+    rehearsal.files = loginsso.read_rehearsal_files(repo, sha)
     try:
         return rehearsal.run(sha, base, artifact, digest, snapshot, compose, previous, migrations, rebuilt)
     finally:

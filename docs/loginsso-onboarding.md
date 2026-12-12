@@ -14,9 +14,9 @@ Nothing is stored if any rehearsal step fails:
 
 | Step | What must hold |
 |---|---|
-| Load the schema snapshot and synthetic rows | The loaded schema has the fingerprint taken from production |
+| Load the schema snapshot and the pinned synthetic rows | The loaded schema has the fingerprint taken from production |
 | Install with `loginsso.sh` | The three June migrations are recorded without running; each other migration runs on its own; nothing is left unrecorded |
-| Compare schema before and after | Only additions: nothing removed or changed; no new column, unique index, constraint or trigger that could reject what the previous code writes |
+| Compare schema before and after | Only additions: nothing removed or changed; no new column, unique index, constraint or trigger that could reject what the previous code writes (a new unique index must hold a new column the old code leaves NULL); no new `RESTRICT` or `NO ACTION` foreign key to an earlier table |
 | Compare the earlier rows | Count and checksum of the earlier columns of every earlier table are unchanged |
 | Data-dependent steps | `users.blocked_at` gets its June index; the hand-registered project gets its audit row |
 | New release | The sign-in page answers, no fatal error, the application reads and writes through its own models; a row written with only the old columns is accepted |
@@ -24,12 +24,16 @@ Nothing is stored if any rehearsal step fails:
 
 **What the rollback step does and does not prove.** The image running before the first release (`91ddb83`) was built by hand on the host. The rehearsal job has no AWS access, so it cannot read the preserved copy, and a rebuild would not be the same bytes. **Rollback to that image is not rehearsed.** The restore steps are run with a stand-in made from the new image, and compatibility of the old code rests on the schema rules above. From the second release on, the previous commit is rebuilt from source and run on the migrated schema; that is still not the running bytes. The record says which applies, and the approval window shows it.
 
-The record (`rehearsal` in the deployment record) binds the commit, the base commit, the bundle SHA-256, the snapshot SHA-256, the MySQL digest and every migration name and file SHA-256. Production counts only a passed rehearsal of exactly the approved bytes. Running a job again keeps the release already stored for that commit, so it cannot replace or hide what is waiting for approval. A rehearsal waived by a signed Executive Override is still subject to the schema check on the host.
+The record (`rehearsal` in the deployment record) binds the commit, the base commit, the bundle SHA-256, the snapshot SHA-256, the MySQL digest and every migration name and file SHA-256. Production counts only a passed rehearsal of exactly the approved bytes, and refuses when the running commit is not the one the rehearsal was made against. Running a job again keeps the release already stored for that commit, so it cannot replace or hide what is waiting for approval. A rehearsal waived by a signed Executive Override is still subject to the schema check on the host.
+
+## The rehearsal inputs
+
+The synthetic rows (`seed.sql`), the old-code write (`old-write.sql`) and the application probe (`probe.php`) name the schema, so they live in the private LoginSSO repository under `database/release/rehearsal/`, not here. Their SHA-256 values are pinned in `loginsso.py`: absent or changed files stop the rehearsal, and changing one needs a central review. The host script and checks here still name the few tables and columns they act on.
 
 ## The production schema snapshot
 
 - **Path:** `database/release/schema-snapshot.sql` in the private LoginSSO repository. Never in this repository. It is left out of the image.
-- **Format:** first line `-- loginsso-schema-snapshot v1`; then header lines `fingerprint`, `exported_at`, `server_version` (5.7.42), `database_charset`, `database_collation`, `sql_mode`, `explicit_defaults_for_timestamp`, each `-- key: value`; then a structure-only dump and the rows of `migrations`. A file with any other `INSERT`, `UPDATE`, `REPLACE`, `DELETE` or `LOAD`, a definer or a `USE` statement is refused.
+- **Format:** first line `-- loginsso-schema-snapshot v1`; then header lines `fingerprint`, `exported_at`, `server_version` (5.7.42), `database_charset`, `database_collation`, `sql_mode`, `explicit_defaults_for_timestamp`, each `-- key: value`; then a structure-only dump and the rows of `migrations`. The file is split into statements as the client would split it: each must be structure, a session setting or a `migrations` insert of plain values. Other data statements wherever they start, comments after the header, a definer or a `USE` statement are refused.
 - **Fingerprint:** SHA-256 of the sorted result of the schema queries in `loginsso.sh` (database defaults, tables, columns, indexes, foreign keys, triggers, routines and recorded migration names).
 - **Export:** by the reviewed read-only script, run on the production host with the owner's approval.
 - **Fails closed:** without the file nothing is built. Production compares the live fingerprint when it fetches the release, before the merge and before the approval is used, and again under the lock before installing.
@@ -57,7 +61,7 @@ Each is created only after the owner approves its exact text.
 | One fixed SSM document, `Synergie-Release-Loginsso-Production` | the command below |
 | Artifact and backup prefix `applications/loginsso` | the existing private, versioned backup bucket |
 | Lifecycle rule and bucket policy statement for that prefix | as in the pilot page, naming these two roles |
-| Retained-copy bucket `synergie-release-retained-<ACCOUNT>-ap-south-1`: public access blocked, versioned, encrypted, TLS only, **no lifecycle rule**, no release or instance role granted access | a new bucket, for copies that must not expire |
+| Retained-copy bucket `synergie-release-retained-<ACCOUNT>-ap-south-1`: **Object Lock enabled at creation**, public access blocked, versioned, encrypted, TLS only, **no lifecycle rule**, no release or instance role granted access | a new bucket, for copies that must not expire |
 | GitHub environments `loginsso-staging` (branch `staging`) and `loginsso-production` (branch `main`) | repository settings |
 | The `RELEASE_*` variables the caller names, as **repository** variables | repository settings; the calling job cannot read environment variables |
 
@@ -73,9 +77,9 @@ python3 tools/release_aws.py --adapter loginsso --environment production --owner
 
 1. Create the work directory on the production host, owned by the user who runs Docker.
 2. The running image was built on the host and has no commit label. **Before copying it anywhere, check that it holds no secret.** Its build copied the whole checkout directory and its ignore rules excluded settings files only at the top level. Every layer is inspected; a file that is or could be a secret or production data stops the copy.
-3. Copy it to the retained bucket, not the backup bucket, which expires objects. Verify the stored bytes against the file's SHA-256, and write one line to `<work directory>/unlabelled-image`: the image ID, the commit, and the SHA-256 of the saved copy. Without that line `live` fails and nothing is released.
+3. Copy it to the retained bucket, not the backup bucket, which expires objects. Read the stored version back, compare its SHA-256, and put a legal hold on that version. Only then write one line to `<work directory>/unlabelled-image`: the image ID, the commit, and the SHA-256 of the saved copy. Without that line `live` fails and nothing is released, so an unverified copy never enables a release.
 4. Apply the approved configuration change as its own step, recreate the container on the current image, and verify it.
-5. Export the schema snapshot and commit it to LoginSSO.
+5. Export the schema snapshot and commit it to LoginSSO with the rehearsal inputs.
 
 ## Before the first production approval
 

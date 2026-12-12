@@ -50,6 +50,11 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+# Stand-ins for the rehearsal inputs; the real ones name the schema and stay in the private repository.
+REHEARSAL_INPUTS = {"seed.sql": "-- rehearsal.admin rows\n", "old-write.sql": "-- the previous code writes\n",
+                    "probe.php": "<?php echo 'probe-ok';\n"}
+
+
 # The stand-in database's schema, as the host script's listing query would return it.
 LISTING = '''
 def listing(db):
@@ -82,7 +87,7 @@ def database():
     path = state / "db.json"
     return path, json.loads(path.read_text())
 if args[0] == "info":
-    print(os.environ.get("ARCH", "x86_64")); done()
+    print("/var/lib/docker" if "DockerRootDir" in args[-1] else os.environ.get("ARCH", "x86_64")); done()
 if args[:2] == ["compose", "version"]: done()
 if args[0] == "rm": done()
 if args[0] == "build":
@@ -169,6 +174,8 @@ import json, os, re, stat, sys
 from pathlib import Path
 path = Path(os.environ["DOCKER_STATE"]) / "db.json"
 db = json.loads(path.read_text()) if path.exists() else {}
+assert sys.argv[1].startswith("--defaults-file=")  # no other option file is read
+assert not Path(os.environ["MYSQL_TEST_LOGIN_FILE"]).exists()
 options = Path(sys.argv[1].split("=", 1)[1])
 assert stat.S_IMODE(options.stat().st_mode) == 0o600
 assert not any("password" in a.lower() and "=" in a and "defaults" not in a for a in sys.argv)
@@ -177,7 +184,7 @@ def save():
 if "-e" not in sys.argv:  # a script on standard input
     script = sys.stdin.read()
     if script.startswith("-- loginsso-schema-snapshot"):
-        columns = re.search(r"^-- test-columns: (.*)$", script, re.M).group(1).split()
+        columns = re.search(r"/\* test-columns: (.*?) \*/", script).group(1).split()
         applied = re.findall(r"\(\d+,'(\w+)',\d+\)", script)
         db = {"applied": applied, "columns": columns, "runs": [], "converted": 0}
     elif "rehearsal.admin" in script:
@@ -221,8 +228,10 @@ sys.exit(22 if broken.exists() and broken.read_text() == commit else 0)
 '''
 
 STUB_SHELL = {
-    "mysqldump": "echo 'CREATE TABLE `users` ('; echo '-- Dump completed'",
-    "df": "echo header; echo \"disk 1 1 ${FREE_KB:-99999999} 1% /\"",
+    "mysqldump": ("case \"$1\" in --help|--defaults-file=*) ;; *) exit 9 ;; esac\n"
+                  "echo 'CREATE TABLE `users` ('; echo '-- Dump completed'"),
+    "df": ("free=${FREE_KB:-99999999}; [ \"$2\" != /var/lib/docker ] || free=${DOCKER_FREE_KB:-$free}\n"
+           "echo header; echo \"disk 1 1 $free 1% /\""),
     "flock": "exit 0",
     "runuser": "shift 3; exec \"$@\"",
 }
@@ -251,8 +260,8 @@ def snapshot_text(applied, columns=COLUMNS, fingerprint=None):
             "-- database_collation: latin1_swedish_ci\n"
             "-- sql_mode: NO_ENGINE_SUBSTITUTION\n"
             "-- explicit_defaults_for_timestamp: 0\n"
-            f"-- test-columns: {' '.join(columns)}\n\n"
-            "CREATE TABLE `users` (`id` int);\n"
+            "\n"
+            f"CREATE TABLE `users` (`id` int /* test-columns: {' '.join(columns)} */);\n"
             f"INSERT INTO `migrations` VALUES {rows};\n")
 
 
@@ -296,7 +305,6 @@ class LoginSsoCase(unittest.TestCase):
         tooling = self.top / "tooling" / "adapters"
         tooling.mkdir(parents=True)
         (tooling / "loginsso.sh").write_text(script)
-        shutil.copy(ROOT / "tools" / "adapters" / "loginsso-seed.sql", tooling / "loginsso-seed.sql")
         stubs(self.top / "bin")
 
         path = f"{self.top / 'bin'}:{os.environ['PATH']}"
@@ -304,6 +312,8 @@ class LoginSsoCase(unittest.TestCase):
         for patcher in (mock.patch.object(release_aws, "HERE", self.top / "tooling"),
                         mock.patch.object(rehearsals, "HERE", tooling),
                         mock.patch.object(loginsso, "RECORD_ONLY", pins),
+                        mock.patch.object(loginsso, "REHEARSAL_FILES",
+                                          {name: digest(text) for name, text in REHEARSAL_INPUTS.items()}),
                         mock.patch.object(loginsso, "COMPOSE_SHA256", digest(COMPOSE)),
                         mock.patch.object(run, "RETRY_SECONDS", 0), mock.patch.object(release_aws, "RETRY_SECONDS", 0),
                         mock.patch.dict(os.environ, {"PATH": path, "DOCKER_STATE": str(self.ci),
@@ -360,6 +370,7 @@ class LoginSsoCase(unittest.TestCase):
     def candidate(self, extra=None, promoted=True, snapshot=True):
         files = {f"{M}{name}.php": f"<?php // {name} v2\n" for name in JUNE}
         files[f"{M}{AWARE}.php"] = "<?php // admin fields\n"
+        files.update({loginsso.REHEARSAL + name: text for name, text in REHEARSAL_INPUTS.items()})
         if snapshot:  # exported from what production has now
             db = self.db()
             files[loginsso.SNAPSHOT] = snapshot_text(db["applied"], db["columns"])
@@ -483,6 +494,24 @@ class ReleaseFlowTests(LoginSsoCase):
         sha = self.candidate({loginsso.SNAPSHOT: snapshot_text([FIRST], fingerprint="1" * 64)})
         with self.assertRaisesRegex(RuntimeError, "fingerprint taken from production"):
             self.rehearse(sha)
+
+    def test_rehearsal_inputs_must_be_present_and_as_reviewed(self):
+        for name in REHEARSAL_INPUTS:
+            path = loginsso.REHEARSAL + name
+            for files, message in (({path: "-- weakened\n"}, "differs from the reviewed file"), (None, "is absent")):
+                with self.subTest(name=name, message=message):
+                    sh(self.work, "reset", "-q", "--hard", self.old)
+                    sh(self.work, "push", "-q", "-f", "origin", "HEAD:staging", "HEAD:main")
+                    sha = self.candidate(files or {}, promoted=False)
+                    if files is None:
+                        sh(self.work, "rm", "-q", path)
+                        sh(self.work, "commit", "-q", "-m", "remove")
+                        sh(self.work, "push", "-q", "origin", "HEAD:staging")
+                        sh(self.runner, "fetch", "-q", "origin")
+                        sha = sh(self.work, "rev-parse", "HEAD")
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        self.rehearse(sha)
+        self.assertEqual((self.records(), self.store.exists()), ([], False))
 
     def test_a_failed_rehearsal_stores_nothing(self):
         sha = self.candidate()
@@ -613,6 +642,13 @@ class ReleaseFlowTests(LoginSsoCase):
             self.approve(candidate, live_base="1" * 40)
         self.assertEqual((self.live(), self.api.merged, self.records(run.PRODUCTION_ENV)), (self.old, [], []))
 
+    def test_production_must_run_the_commit_the_rehearsal_was_made_against(self):
+        candidate = self.built(self.candidate())
+        self.records()[-1]["payload"]["rehearsal"]["base"] = "1" * 40
+        with self.assertRaisesRegex(run.Refused, "rehearsal was made against"):
+            self.approve(candidate)
+        self.assertEqual((self.live(), self.api.merged, self.records(run.PRODUCTION_ENV)), (self.old, [], []))
+
     def test_unhealthy_release_rolls_back_and_keeps_deactivated_accounts_out(self):
         sha = self.candidate()
         candidate = self.built(sha)
@@ -716,7 +752,8 @@ class HostScriptTests(LoginSsoCase):
         (Path(self.settings["APP_DIR"]) / ".env.production").chmod(0o664)
         self.assertIn("mode 600", self.host("preflight").stderr)
         self.configure()
-        for extra, text in (({"ARCH": "aarch64"}, "x86_64"), ({"FREE_KB": "100"}, "disk")):
+        for extra, text in (({"ARCH": "aarch64"}, "x86_64"), ({"FREE_KB": "100"}, "disk"),
+                            ({"DOCKER_FREE_KB": "100"}, "Docker data directory")):
             self.assertIn(text, self.host("preflight", **extra).stderr)
 
     def test_health_fails_on_new_fatal_errors_only(self):
@@ -765,6 +802,26 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertIn(text, "; ".join(rehearsals.incompatibilities(BEFORE, after)))
 
 
+    def test_unique_indexes_and_foreign_keys_the_previous_code_can_hit(self):
+        new = lambda nullable, default, extra="": f"C\tusers\ttenant\t3\tint\t{nullable}\t{default}\t{extra}\t~\n"
+        both = rows("I users u 1 email 0 ~ BTREE", "I users u 2 tenant 0 ~ BTREE")
+        alone = rows("I users u 1 tenant 0 ~ BTREE")
+        collide = "rows of the previous code can collide in: users.u"
+        for added in (new("NO", "0") + both, new("YES", "0") + both, new("NO", "0") + alone,
+                      new("YES", "x") + alone, new("YES", "~", "VIRTUAL GENERATED") + alone):
+            with self.subTest(added=added):
+                self.assertIn(collide, "; ".join(rehearsals.incompatibilities(BEFORE, BEFORE + added)))
+        for added in (new("YES", "~") + both, new("YES", "~") + alone):
+            with self.subTest(added=added):
+                self.assertEqual(rehearsals.incompatibilities(BEFORE, BEFORE + added), [])
+        child = "T\tnotes\tBASE TABLE\tInnoDB\tc\nF\tnotes\tfk\tuser_id\tusers\tid\tRESTRICT\t{}\n"
+        for rule in ("RESTRICT", "NO ACTION"):
+            self.assertIn("deleting from users: notes.user_id",
+                          "; ".join(rehearsals.incompatibilities(BEFORE, BEFORE + child.format(rule))))
+        for rule in ("CASCADE", "SET NULL"):
+            self.assertEqual(rehearsals.incompatibilities(BEFORE, BEFORE + child.format(rule)), [])
+
+
 class SnapshotTests(unittest.TestCase):
     def test_structure_and_migration_rows_only(self):
         good = snapshot_text([FIRST])
@@ -776,10 +833,38 @@ class SnapshotTests(unittest.TestCase):
                           (good + "USE `login_sso`;\n", "not sanitised"),
                           (good.replace("5.7.42-log", "8.0.1"), "server_version"),
                           (good.replace("-- fingerprint: ", "-- finger: "), "fingerprint"),
-                          (good.split("\n", 1)[1], "expected format")):
+                          (good.split("\n", 1)[1], "expected format"),
+                          # data that does not start a line
+                          (good + "SET @a=1; INSERT INTO `users` VALUES (1);\n", "data besides migration rows"),
+                          (good + "CREATE TABLE `t` (`id` int); /*!40000 INSERT INTO `users` VALUES (1) */;\n",
+                           "data besides"),
+                          (good + "INSERT INTO `migrations` VALUES (1,'a',1); REPLACE INTO `users` VALUES (1);\n",
+                           "data besides"),
+                          (good + "INSERT INTO `migrations` VALUES (1,(SELECT `email` FROM `users`),1);\n",
+                           "data besides"),
+                          (good + "CREATE TABLE `copy` AS SELECT * FROM `users`;\n", "data besides"),
+                          (good + "-- 1,person,secret\n", "data besides"),
+                          (good + "/* 1,person,secret */\n", "data besides"),
+                          (good + "SET @a='person at example';\n", "data besides"),
+                          (good + "SELECT 'x';\n", "data besides"),
+                          (good + "CREATE TABLE `t` (`a` varchar(9) DEFAULT 'open);\n", "unterminated")):
             with self.subTest(text):
                 with self.assertRaisesRegex(RuntimeError, text):
                     loginsso.parse_snapshot(bad)
+
+    def test_what_mysqldump_writes_is_accepted(self):
+        dump = ("/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;\n"
+                "/*!40103 SET TIME_ZONE='+00:00' */;\n"
+                "CREATE TABLE `t` (\n  `a` varchar(9) DEFAULT '; INSERT' COMMENT 'it''s -- text',\n"
+                "  PRIMARY KEY (`a`)\n) ENGINE=InnoDB;\n"
+                "/*!50001 DROP VIEW IF EXISTS `v`*/;\n"
+                "/*!50001 CREATE ALGORITHM=UNDEFINED */\n/*!50013  SQL SECURITY DEFINER */\n"
+                "/*!50001 VIEW `v` AS select `t`.`a` AS `a` from `t` */;\n"
+                "DELIMITER ;;\n/*!50003 CREATE*/  /*!50003 TRIGGER `g` BEFORE INSERT ON `t` FOR EACH ROW\n"
+                "BEGIN SET NEW.a = 'x'; END */;;\nDELIMITER ;\n"
+                "/*!40000 ALTER TABLE `migrations` DISABLE KEYS */;\n"
+                "INSERT INTO `migrations` VALUES (2,'b',1),(3,'c',2);\n")
+        loginsso.parse_snapshot(snapshot_text([FIRST]) + dump)
 
 
 class BuildAndChangeTests(LoginSsoCase):

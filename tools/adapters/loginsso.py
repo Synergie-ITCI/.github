@@ -52,6 +52,15 @@ SNAPSHOT_HEADER = {
     "sql_mode": r"[A-Z0-9_,]*",
     "explicit_defaults_for_timestamp": r"[01]",
 }
+# The rehearsal's synthetic rows, old-code write and application probe name the schema,
+# so they live in the private application repository. Pinned here: they decide what a
+# rehearsal proves, so changing one needs a central review.
+REHEARSAL = "database/release/rehearsal/"
+REHEARSAL_FILES = {
+    "seed.sql": "83f22e189fd13c874e4163f5c360d6dbeefc3412986a2ab73ec3206413c444cb",
+    "old-write.sql": "cf5731d0774b2e834d206ddacc89325efdb2abad09d03f0cdea53c41ed73dabe",
+    "probe.php": "8a15cc51ca02e21e4fc8b06b99ec83bfeebcb6622b9ca34676b8e5ff56322bcf",
+}
 ROWS = re.compile(r"\s*(INSERT|REPLACE|UPDATE|DELETE|LOAD)\b", re.IGNORECASE)
 MIGRATION_ROWS = re.compile(r"INSERT INTO `migrations` (\([^)]*\) )?VALUES ")
 
@@ -121,17 +130,98 @@ def _docker(*args):
     return subprocess.run(["docker", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
+TOKEN = re.compile(r"""(?P<string>'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*")
+                       |(?P<name>`(?:``|[^`])*`)
+                       |(?P<line>\#[^\n]*|--(?=\s|$)[^\n]*)
+                       |(?P<run>/\*!\d*|\*/)
+                       |(?P<block>/\*.*?\*/)""", re.S | re.X)
+
+
+def statements(text):
+    """Split a dump the way the client does: (statement, its string literals) pairs.
+
+    Literals become '?'. Contents of /*! */ are code. A comment outside a statement
+    is returned as a statement of its own, so that it cannot carry anything unseen.
+    """
+    found, buffer, literals, delimiter, position = [], [], [], ";", 0
+
+    def finish():
+        statement = " ".join("".join(buffer).split())
+        if statement:
+            found.append((statement, list(literals)))
+        buffer.clear()
+        literals.clear()
+
+    while position < len(text):
+        empty = not "".join(buffer).strip()
+        if empty and (position == 0 or text[position - 1] == "\n"):
+            command = re.compile(r"DELIMITER[ \t]+(\S+)[^\n]*").match(text, position)
+            if command:
+                delimiter, position = command.group(1), command.end()
+                continue
+        if text.startswith(delimiter, position):
+            finish()
+            position += len(delimiter)
+            continue
+        token = TOKEN.match(text, position)
+        if not token:
+            if text[position] in "'\"`" or text.startswith("/*", position):
+                raise RuntimeError("the schema snapshot has an unterminated string or comment")
+            buffer.append(text[position])
+            position += 1
+            continue
+        if token.group("string") is not None:
+            literals.append(token.group("string")[1:-1])
+            buffer.append("?")
+        elif token.group("name") is not None:
+            buffer.append(token.group("name"))
+        elif token.group("run") is not None:
+            buffer.append(" ")
+        elif empty:
+            found.append(("COMMENT", []))
+        else:
+            buffer.append(" ")
+        position = token.end()
+    finish()
+    return found
+
+
+ROW = r"\( ?(?:\?|NULL|-?\d+)(?: ?, ?(?:\?|NULL|-?\d+))* ?\)"
+STRUCTURE = re.compile(
+    r"(?:CREATE TABLE (?!.*\bSELECT\b)"
+    r"|CREATE(?: ALGORITHM ?= ?\w+)?(?: SQL SECURITY (?:DEFINER|INVOKER))? (?:VIEW|TRIGGER|PROCEDURE|FUNCTION)\b"
+    r"|DROP (?:TABLE|VIEW|TRIGGER|PROCEDURE|FUNCTION)\b"
+    r"|ALTER TABLE `\w+` (?:DISABLE|ENABLE) KEYS$"
+    r"|(?:UN)?LOCK TABLES\b"
+    r"|SET ).*", re.IGNORECASE)
+MIGRATION_INSERT = re.compile(
+    r"INSERT INTO `migrations`(?: \([`\w, ]*\))? VALUES " + ROW + r"(?: ?, ?" + ROW + r")*")
+
+
+def require_structure(body):
+    """Every statement is structure, a session setting, or the rows of `migrations`."""
+    for statement, literals in statements(body):
+        if MIGRATION_INSERT.fullmatch(statement):
+            continue
+        setting = statement[:4].upper() == "SET "
+        if (not STRUCTURE.fullmatch(statement)
+                or (setting and not all(re.fullmatch(r"[\w,+:.-]*", value) for value in literals))):
+            raise RuntimeError("the schema snapshot holds data besides migration rows or a statement "
+                               "that is not structure: " + statement.split(" ")[0][:20])
+
+
 def parse_snapshot(text):
     """Return the header of a schema snapshot; refuse anything but structure and migration rows."""
     lines = text.splitlines()
     if not lines or lines[0] != SNAPSHOT_FORMAT:
         raise RuntimeError("the schema snapshot is not in the expected format")
-    header = {}
+    header, start = {}, 1
     for line in lines[1:]:
         found = re.fullmatch(r"-- ([a-z_]+): ?(.*)", line)
-        if not found:
+        if not found or found[1] not in SNAPSHOT_HEADER:
             break
         header[found[1]] = found[2]
+        start += 1
     for key, pattern in SNAPSHOT_HEADER.items():
         if not re.fullmatch(pattern, header.get(key, "\n")):
             raise RuntimeError(f"the schema snapshot header is missing or unsupported: {key}")
@@ -140,6 +230,7 @@ def parse_snapshot(text):
             raise RuntimeError(f"the schema snapshot holds data besides migration rows (line {number})")
         if "DEFINER=" in line or re.match(r"\s*(CREATE DATABASE|USE )", line, re.IGNORECASE):
             raise RuntimeError(f"the schema snapshot was not sanitised (line {number})")
+    require_structure("\n".join(lines[start:]) + "\n")
     return header
 
 
@@ -149,6 +240,20 @@ def read_snapshot(repo, sha):
         raise RuntimeError(f"the production schema snapshot is absent ({SNAPSHOT}); nothing is released without it")
     raw = _git(repo, "show", f"{sha}:{SNAPSHOT}")
     return raw, parse_snapshot(raw.decode())
+
+
+def read_rehearsal_files(repo, sha):
+    """The rehearsal's inputs as committed at sha; fails closed if absent or not as reviewed."""
+    files = {}
+    for name, pin in REHEARSAL_FILES.items():
+        path = REHEARSAL + name
+        if not _git(repo, "ls-tree", "--name-only", sha, "--", path).strip():
+            raise RuntimeError(f"the rehearsal input is absent ({path}); nothing is released without it")
+        raw = _git(repo, "show", f"{sha}:{path}")
+        if hashlib.sha256(raw).hexdigest() != pin:
+            raise RuntimeError(f"{path} differs from the reviewed file; it needs a central review")
+        files[name] = raw.decode()
+    return files
 
 
 def build_image(repo, sha, directory):
