@@ -208,13 +208,17 @@ case "$cmd" in
     [ -f "$WORK_DIR/releases/$sha/image-id" ] || fail "the release was not fetched"
     image="$(cat "$WORK_DIR/releases/$sha/image-id")"
     file="$(compose_for "$sha")"
+    # A second build of the running commit would leave no rollback to tell apart. This is
+    # checked on every send: re-running a failed job repeats the attempt name.
+    previous="$(running_image 2>/dev/null || true)"
+    if [ -n "$previous" ] && [ "$previous" != "$image" ] && [ "$(live_sha)" = "$sha" ]; then
+      fail "this commit already runs from a different build"
+    fi
     if [ ! -e "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt" ]; then
       # Keep what is running, findable by its commit, before anything changes.
       old="$(live_sha)"
       previous="$(running_image)"
       if [ "$previous" != "$image" ]; then
-        # A second build of the running commit would leave no rollback to tell apart.
-        [ "$old" != "$sha" ] || fail "this commit already runs from a different build"
         current="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$APP")"
         [ -f "$current" ] || fail "the running compose file was not found"
         back="$WORK_DIR/rollback/$old"

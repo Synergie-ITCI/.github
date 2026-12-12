@@ -429,9 +429,11 @@ class HostScriptTests(LoginSsoCase):
         state.write_text(json.dumps(data))
         running = data["container"]["image"]
         image_id.write_text("sha256:" + "9" * 64 + "\n")
-        done = self.install(attempt="a2")
-        self.assertIn("different build", done.stderr)
-        self.assertEqual(self.docker()["container"]["image"], running)
+        for attempt in ("a2", "a1"):  # "Re-run jobs" sends the first attempt name again
+            done = self.install(attempt=attempt)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("different build", done.stderr)
+            self.assertEqual(self.docker()["container"]["image"], running)
 
     def test_a_partial_migration_is_never_run_again(self):
         (self.top / "state-production" / "fail-migration").write_text("")
