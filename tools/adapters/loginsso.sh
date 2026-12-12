@@ -54,7 +54,8 @@ connect() {  # database credentials reach the client only through a private file
   DEFAULTS="$(mktemp "$WORK_DIR/client.XXXXXX")"
   printf '[client]\nhost=127.0.0.1\nport=%s\nuser="%s"\npassword="%s"\n' "$port" "$user" "$password" > "$DEFAULTS"
 }
-sql() { mysql --defaults-file="$DEFAULTS" --batch --skip-column-names "$DB" -e "$1"; }
+# utf8mb4 wherever rows pass: the client's own default turns 4-byte characters into "?".
+sql() { mysql --defaults-file="$DEFAULTS" --default-character-set=utf8mb4 --batch --skip-column-names "$DB" -e "$1"; }
 schema_has() {  # <table> or <table.column>
   local table="${1%%.*}" column="" count
   [ "$table" = "$1" ] || column="${1#*.}"
@@ -217,7 +218,7 @@ case "$cmd" in
     stats=()  # an 8.0 client cannot dump a 5.7 server without this
     help="$(mysqldump --help 2>/dev/null || true)"
     [[ "$help" != *column-statistics* ]] || stats=(--column-statistics=0)
-    mysqldump --defaults-file="$DEFAULTS" ${stats[@]+"${stats[@]}"} --single-transaction --quick --routines \
+    mysqldump --defaults-file="$DEFAULTS" --default-character-set=utf8mb4 ${stats[@]+"${stats[@]}"} --single-transaction --quick --routines \
       --triggers --no-tablespaces "$DB" | gzip -c > "$out"
     gzip -t "$out"
     gzip -dc "$out" | tail -n 1 | grep -q 'Dump completed' || fail "backup is incomplete"

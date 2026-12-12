@@ -4,6 +4,7 @@ End to end: real runner, real rehearsal, real SSM document and host script,
 throwaway repositories. Docker, MySQL and the health page are stand-ins with state.
 """
 
+import gzip
 import hashlib
 import json
 import os
@@ -175,6 +176,7 @@ from pathlib import Path
 path = Path(os.environ["DOCKER_STATE"]) / "db.json"
 db = json.loads(path.read_text()) if path.exists() else {}
 assert sys.argv[1].startswith("--defaults-file=")  # no other option file is read
+assert "--default-character-set=utf8mb4" in sys.argv
 assert not Path(os.environ["MYSQL_TEST_LOGIN_FILE"]).exists()
 options = Path(sys.argv[1].split("=", 1)[1])
 assert stat.S_IMODE(options.stat().st_mode) == 0o600
@@ -229,7 +231,9 @@ sys.exit(22 if broken.exists() and broken.read_text() == commit else 0)
 
 STUB_SHELL = {
     "mysqldump": ("case \"$1\" in --help|--defaults-file=*) ;; *) exit 9 ;; esac\n"
-                  "echo 'CREATE TABLE `users` ('; echo '-- Dump completed'"),
+                  "echo 'CREATE TABLE `users` ('\n"
+                  "case \"$*\" in *--default-character-set=utf8mb4*) printf '\\360\\237\\230\\200\\n' ;; *) echo '?' ;; esac\n"
+                  "echo '-- Dump completed'"),
     "df": ("free=${FREE_KB:-99999999}; [ \"$2\" != /var/lib/docker ] || free=${DOCKER_FREE_KB:-$free}\n"
            "echo header; echo \"disk 1 1 $free 1% /\""),
     "flock": "exit 0",
@@ -755,6 +759,12 @@ class HostScriptTests(LoginSsoCase):
         for extra, text in (({"ARCH": "aarch64"}, "x86_64"), ({"FREE_KB": "100"}, "disk"),
                             ({"DOCKER_FREE_KB": "100"}, "Docker data directory")):
             self.assertIn(text, self.host("preflight", **extra).stderr)
+
+    def test_the_backup_keeps_four_byte_characters(self):
+        copy = self.top / "backup.sql.gz"
+        done = self.host("backup", copy.as_uri())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("\U0001F600", gzip.decompress(copy.read_bytes()).decode("utf-8"))
 
     def test_health_fails_on_new_fatal_errors_only(self):
         log = self.top / "state" / "laravel.log"
