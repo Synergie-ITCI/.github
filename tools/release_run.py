@@ -355,7 +355,7 @@ def rehearse(api, repo, adapter, entry, sha, base, directory):
     (directory / "rehearsal.json").write_text(json.dumps(record_, indent=2, sort_keys=True))
     summary("\n".join([
         "## Database rehearsal passed",
-        f"MySQL from the production schema snapshot, synthetic rows. Rollback: {record_['rollback']}.",
+        f"A throwaway database from the production schema snapshot, synthetic rows. Rollback: {record_['rollback']}.",
         *[f"- `{m['name']}`: {m['step']}" for m in record_["migrations"]],
         f"commit `{sha}`; artifact `{digest}`"]))
 
