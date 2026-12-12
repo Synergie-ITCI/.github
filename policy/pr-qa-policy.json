@@ -388,6 +388,61 @@
           "fresh-backup-and-rollback"
         ],
         "risk": "critical"
+      },
+      {
+        "repository": "Synergie-ITCI/scholarship-ops-intelligence",
+        "pr_number": 10,
+        "expected_base_sha": "ff6d04c90b867a5e264e72a4f4410ca189dc5770",
+        "expected_head_sha": "96f9eafe0ee8126089340841922a5a18ea8dd414",
+        "paths": [
+          "README.md",
+          "deploy/host/scholarship-ops-intelligence.cron",
+          "deploy/host/soi-host.sh",
+          "deploy/host/soi-isolation-check.sh",
+          "deploy/host/soi-refresh.sh",
+          "docs/RELEASE-V1.md",
+          "extraction/source-host/grants-muskaan.sql",
+          "extraction/source-host/grants-saksham.sql",
+          "extraction/source-host/muskaan.sql",
+          "extraction/source-host/saksham.sql",
+          "extraction/source-host/soi-extract.sh",
+          "soi/build.py",
+          "soi/refresh.py",
+          "soi/registers.py",
+          "tests/test_live.py",
+          "tests/test_refresh_job.py",
+          "ui/template.html"
+        ],
+        "file_sha256": {
+          "README.md": "c501c8647181e26650eeee2e5cec66a4c322028b4d396a23b838fdd1b31a8172",
+          "deploy/host/scholarship-ops-intelligence.cron": "20b27f2b58875bea58ef17640f295336db127e7086088d68c314884b74de61c7",
+          "deploy/host/soi-host.sh": "94e62b2ed5ec612ccf12b711d6e090e85f1da10ba536fb2ee2458e7d497b17f3",
+          "deploy/host/soi-isolation-check.sh": "0221a7aae834f02f0114652b5c7ec2a67220f43253436d05e84e3c027fb4127c",
+          "deploy/host/soi-refresh.sh": "0691b0259accad9c020c031129f7b254752896a43aeb0e2238af66971fa45d1b",
+          "docs/RELEASE-V1.md": "0922915c67a194e7e39d5727be05e21b08ca67188b4cdc081043555747fa81ad",
+          "extraction/source-host/grants-muskaan.sql": "9ed63f8eeef5449e74d26b59e10c24efadfc1826263b0447b16745ab127a88a5",
+          "extraction/source-host/grants-saksham.sql": "1200f7298fed2c86908830b0b318268b2f01629de10ebbcce63e24038d0b4633",
+          "extraction/source-host/muskaan.sql": "cd93f2fdb33a04faea7689b820203198034965a644e74eb75a51ff0ce5d58310",
+          "extraction/source-host/saksham.sql": "3c7a3088006e1d6ebc85217d462c9c2dc2d964392f2799c3709a7007dc84aa67",
+          "extraction/source-host/soi-extract.sh": "7f91d3b720a2155eccd929a3ed57878e3334839212e1d84cc49df73bafff72a5",
+          "soi/build.py": "4b18828a8acff261ab945fb5a0c0df15e8a7282bd2e9b56371ac1a7a94583268",
+          "soi/refresh.py": "17a442763343ac52f60f3091fdb2d89ffa301ccbd229a8baf038072d815750aa",
+          "soi/registers.py": "a9cde6c13fa970a975926b299b92d4b52ad8b50e1006c536847f01bb8d8052ba",
+          "tests/test_live.py": "13e225ed8e47ee1bc730f3f5ac8c2166ad47298a8b8b67b9490cedc881fa204e",
+          "tests/test_refresh_job.py": "9715f2269f17e012f49fc0446061e482c73d27b41507c95bff94efd312f317ff",
+          "ui/template.html": "a96b4809ffb69556fbbcb11803d80b14d0a90bbfd142c8340289f154093486d2"
+        },
+        "required_reviewers": [
+          "SaurabhVermaIN"
+        ],
+        "required_controls": [
+          "exact-head-and-file-sha256",
+          "no-apply-from-pull-request",
+          "plan-apply-separation",
+          "owner-gate-d-before-install",
+          "previous-dataset-preserved-on-failure"
+        ],
+        "risk": "critical"
       }
     ],
     "pr_consolidation_policy": {
