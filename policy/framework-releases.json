@@ -14,7 +14,8 @@
       "Synergie-ITCI/scholarships": {"release": "pr-qa-v1-rc543", "commit": "8d8e807690088736add8f75ec9c7951cd57d8e6c"},
       "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc552", "commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"},
       "Synergie-ITCI/muskaan": {"release": "pr-qa-v1-rc549", "commit": "f122b448fd3173fc4b3354b568013e22bddd06d6"},
-      "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"}
+      "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"},
+      "Synergie-ITCI/LoginSSO": {"release": "pr-qa-v1-rc553", "commit": "bc5189fe3d6513975a2c0260341d395211164b27"}
     }
   },
   "gate_d_workflow_releases": {
