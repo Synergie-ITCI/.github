@@ -1,0 +1,37 @@
+# LoginSSO release caller, installed as .github/workflows/deploy.yml only at
+# activation. PR-QA accepts it byte for byte, with the pinned commit equal to the
+# central QA release that checks it. The AWS role trust names the same commit.
+# LoginSSO has no staging server: a push to staging builds the image once,
+# rehearses its database change in CI and only stores it. Production installs
+# those same bytes and starts only with a signed authorization.
+name: Deploy LoginSSO
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: 'Signed Approve for Production or Executive Override'
+        required: true
+
+permissions:
+  checks: read
+  contents: write
+  deployments: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  release:
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-release.yml@<commit>
+    with:
+      application: loginsso
+      database_rehearsal: true
+      authorization: ${{ inputs.authorization }}
+      aws_region: ap-south-1
+      staging_role_arn: ${{ vars.RELEASE_STAGING_ROLE_ARN }}
+      staging_target: ${{ vars.RELEASE_STAGING_TARGET }}
+      staging_url: ''
+      production_role_arn: ${{ vars.RELEASE_PRODUCTION_ROLE_ARN }}
+      production_target: ${{ vars.RELEASE_PRODUCTION_TARGET }}

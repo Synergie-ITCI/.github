@@ -106,12 +106,14 @@ class NoStagingServerTests(Repository):
         self.git("remote", "add", "origin", str(self.repo))
         self.git("checkout", "-qb", "staging")
 
-    def test_only_vlsipl_has_no_staging_server(self):
+    def test_only_the_registered_two_have_no_staging_server(self):
         registry = json.loads(run.APPLICATIONS.read_text())
         without = [name for name, entry in registry.items()
                    for item in (entry if isinstance(entry, list) else [entry])
                    if not run.has_staging_server(item)]
-        self.assertEqual(without, [REPOSITORY])
+        self.assertEqual(without, [REPOSITORY, "Synergie-ITCI/LoginSSO"])
+        # Only LoginSSO may release a database change that way; VLS IPL is still refused.
+        self.assertFalse(run.rehearses_database(run.application(REPOSITORY, "vlsipl")))
         for value in (None, 0, "false"):
             self.assertTrue(run.has_staging_server({"staging_server": value}))
 

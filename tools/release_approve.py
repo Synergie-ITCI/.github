@@ -157,6 +157,8 @@ def waiting(api, repository, name):
     else:
         head = current
         staged = [r for r in staged if r["sha"] == head]
+        # A later unfinished record must not hide a release that was built and rehearsed.
+        staged = [r for r in staged if r["state"] == "success" and run.rehearsal_of(r)] or staged
     if not staged or any(r["sha"] == head and r["state"] == "success"
                          for r in run.records(api, production_environment)):
         return None
@@ -170,6 +172,8 @@ def waiting(api, repository, name):
                "healthy": staged[0]["state"] == "success", "changes": changes, "problems": [],
                "staging_server": run.has_staging_server(entry),
                "component": isinstance(json.loads(run.APPLICATIONS.read_text())[repository], list)}
+    if run.rehearsal_of(staged[0]):
+        release["rollback"] = run.rehearsal_of(staged[0])["rollback"]
     if not release["healthy"]:
         release["problems"].append("staging did not pass its health check" if release["staging_server"]
                                    else "the release build did not finish")
@@ -226,6 +230,8 @@ def describe(release):
     else:
         lines += ["", "No staging server: this version has NOT run on any server.",
                   "Production is health-checked and rolled back if the check fails."]
+    if release.get("rollback"):
+        lines += ["", "Database change: rehearsed in CI on synthetic rows.", f"Rollback: {release['rollback']}."]
     if release["problems"]:
         lines += ["", "Not ready:"] + [f"  • {p}" for p in release["problems"]]
     lines += ["", f"Version {release['sha'][:8]}"]

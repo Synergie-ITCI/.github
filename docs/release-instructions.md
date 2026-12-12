@@ -97,6 +97,10 @@ it also accepts them as possibly irreversible.
 
 Add an adapter in `tools/adapters/`, register it in `policy/release-applications.json` and add its caller template. Do not put application or technology detail in the shared engine, gate, authorization tool or workflow.
 
+## LoginSSO
+
+Registered but not active: it has no caller, AWS pieces or production schema snapshot yet, so its current manual process still applies. It has no staging server: a database change is rehearsed in CI instead. Only applications registered with `database_rehearsal` may do that; every other application without a staging server still cannot release a database change. See [`loginsso-onboarding.md`](loginsso-onboarding.md). For an application registered with `disclose_from_live`, database changes shown to the approver are measured from what production runs rather than from `main`.
+
 ## Executive Override
 
 When Saurabh asks for an exception, tell them which rules it needs and what each one gives up. They choose them under **Exception…** in the approval app. For a case the app cannot express (several uses, a longer validity, no healthy staging), prepare it with `python3 tools/release_override.py request ...`; Saurabh signs it with the same key and it is submitted as the `authorization` input of the release workflow on `main`. Act on a signed override without asking for anything more, and only for what it names.

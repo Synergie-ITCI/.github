@@ -17,6 +17,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ STAGING_ENV = "release-staging"
 PRODUCTION_ENV = "release-production"
 OVERRIDE_ENV = "release-overrides"
 RETRY_SECONDS = 5
+# The rehearsal job runs application code and must hold none of these.
+CLOUD_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE",
+                     "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -65,6 +69,16 @@ def application(repository, name=None):
 def has_staging_server(entry):
     """Only an explicit `"staging_server": false` registers an application without one."""
     return entry.get("staging_server", True) is not False
+
+
+def rehearses_database(entry):
+    """Only an explicit `"database_rehearsal": true` opts an application in. It replaces the
+    staging server for database changes, so the registration must not also have one."""
+    if entry.get("database_rehearsal") is not True:
+        return False
+    if has_staging_server(entry):
+        raise Refused("a database rehearsal in CI is only for an application without a staging server")
+    return True
 
 
 def deployment_environments(entry):
@@ -165,11 +179,11 @@ def reviewed_head(adapter, repo, sha):
     return head
 
 
-def disclosed_changes(adapter, repo, new):
-    """Data changes main does not yet have, as the approver sees them."""
+def disclosed_changes(adapter, repo, new, base="origin/main"):
+    """Data changes base (normally main) does not yet have, as the approver sees them."""
     git(repo, "fetch", "-q", "origin", "main")
     return [{k: m[k] for k in ("name", "sha256", "risk")}
-            for m in adapter.data_changes(repo, "origin/main", new)[0]]
+            for m in adapter.data_changes(repo, base, new)[0]]
 
 
 def check_results(api, sha):
@@ -217,6 +231,23 @@ def record(api, environment, sha, payload):
 
 def set_state(api, deployment, state):
     api.call(f"deployments/{deployment}/statuses", {"state": state, "auto_inactive": False})
+
+
+def disclosure_base(api, entry, production_environment):
+    """The commit production runs, for an application registered with `"disclose_from_live": true`.
+
+    Its main can already contain the candidate, so comparing with main would disclose
+    nothing. Read from this repository's production records, or the registered first
+    value, so the staging job needs no access to production. None for everyone else.
+    """
+    if entry.get("disclose_from_live") is not True:
+        return None
+    last_good = next((r for r in records(api, production_environment) if r["state"] == "success"), None)
+    sha = (last_good["payload"].get("candidate", {}).get("sha") if last_good
+           else entry.get("bootstrap_live_sha"))
+    if not SHA.fullmatch(str(sha)):
+        raise Refused("the commit production runs is not known from the release records")
+    return sha
 
 
 def disclose(migrations):
@@ -279,7 +310,109 @@ def build_only(api, repo, host, adapter, sha, staging_environment=STAGING_ENV):
         f"commit `{sha}`; artifact `{digest}`"]))
 
 
-def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV):
+# ---------- stage 2 for an application that rehearses its database change in CI ----------
+
+def planned_migrations(adapter, repo, base, sha):
+    """The disclosed migrations from base to sha; refuse any that cannot be run safely."""
+    added, edited = adapter.data_changes(repo, base, sha)
+    blocked = edited + [m["name"] for m in added if not m["runnable"]]
+    if blocked:
+        raise Refused("these migrations cannot be run safely: " + ", ".join(blocked))
+    return [{k: m[k] for k in ("name", "sha256", "risk")} for m in added]
+
+
+def require_rehearsable(api, sha, base):
+    if api.call("branches/staging")["commit"]["sha"] != sha:
+        raise Refused("staging has already moved past this commit")
+    if not base:
+        raise Refused("a database rehearsal needs the commit production runs; register disclose_from_live")
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def rehearse(api, repo, adapter, entry, sha, base, directory):
+    """Build once and rehearse the database change from those bytes. No cloud access.
+
+    Leaves release.tar and rehearsal.json in directory for the job that stores them.
+    """
+    held = [name for name in CLOUD_CREDENTIALS if os.environ.get(name)]
+    if held:
+        raise Refused("the rehearsal must not hold cloud credentials: " + ", ".join(held))
+    require_rehearsable(api, sha, base)
+    planned = planned_migrations(adapter, repo, base, sha)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        artifact, digest = adapter.build_artifact(repo, sha, temp)
+        record_ = adapter.rehearse(repo, sha, base, entry.get("bootstrap_live_sha"), artifact, digest, planned, temp)
+        shutil.copyfile(artifact, directory / "release.tar")
+    (directory / "rehearsal.json").write_text(json.dumps(record_, indent=2, sort_keys=True))
+    summary("\n".join([
+        "## Database rehearsal passed",
+        f"A throwaway database from the production schema snapshot, synthetic rows. Rollback: {record_['rollback']}.",
+        *[f"- `{m['name']}`: {m['step']}" for m in record_["migrations"]],
+        f"commit `{sha}`; artifact `{digest}`"]))
+
+
+def rehearsal_of(item):
+    """The passed rehearsal of exactly the artifact a deployment record names, or None."""
+    found = item["payload"].get("rehearsal") or {}
+    digest = item["payload"].get("candidate", {}).get("artifact_sha256")
+    return found if found.get("result") == "passed" and found.get("artifact_sha256") == digest else None
+
+
+def ready(sha, digest, rollback):
+    summary("\n".join([
+        "## Release built and rehearsed: ready for your approval",
+        "This application has no staging server: this version has not run on any server.",
+        f"Its database change was rehearsed in CI on synthetic rows. Rollback: {rollback}.",
+        "**To release:** the Executive Release Authority opens the Approve for Production app "
+        "(one button and a fingerprint). Open the staging -> main pull request now so its checks finish.",
+        f"commit `{sha}`; artifact `{digest}`"]))
+
+
+def store_rehearsed(api, repo, host, adapter, sha, base, directory, staging_environment=STAGING_ENV):
+    """Keep the rehearsed release. Nothing is deployed and no server is contacted."""
+    require_rehearsable(api, sha, base)
+    for item in records(api, staging_environment):
+        earlier = rehearsal_of(item)
+        if (item["state"] == "success" and earlier and earlier.get("base") == base
+                and item["payload"]["candidate"].get("sha") == sha):
+            # Running the job again must not replace what may already be approved.
+            ready(sha, earlier["artifact_sha256"], earlier["rollback"])
+            return
+    artifact, note = Path(directory) / "release.tar", Path(directory) / "rehearsal.json"
+    if not artifact.is_file() or not note.is_file():
+        raise Refused("there is no rehearsal of this commit; nothing was stored")
+    rehearsal = json.loads(note.read_text())
+    digest = file_digest(artifact)
+    planned = planned_migrations(adapter, repo, base, sha)
+    pairs = [(m["name"], m["sha256"]) for m in planned]
+    if ((rehearsal.get("result"), rehearsal.get("sha"), rehearsal.get("base"), rehearsal.get("artifact_sha256"))
+            != ("passed", sha, base, digest)
+            or [(m.get("name"), m.get("sha256")) for m in rehearsal.get("migrations", [])] != pairs):
+        raise Refused("the rehearsal record does not match this commit, artifact and migrations")
+    try:
+        host.store(sha, digest, artifact)
+    except Exception as exc:  # the key names the content, and the host checks the digest before use
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") != "PreconditionFailed":
+            raise
+    candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
+                 "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest, "migrations": planned}
+    deployment = record(api, staging_environment, sha, {
+        "candidate": candidate, "applied": [{"name": n, "sha256": h} for n, h in pairs],
+        "rehearsal": rehearsal, "deployed_to_staging": False})
+    set_state(api, deployment, "success")
+    ready(sha, digest, rehearsal["rollback"])
+
+
+def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV, live_base=None):
     branch = source_branch(adapter)
     if api.call(f"branches/{branch}")["commit"]["sha"] != sha:
         raise Refused(f"{branch} has already moved past this commit")
@@ -293,6 +426,7 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
     host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
     # A target may measure data changes from what production runs, not what staging ran.
     base = host.data_base(previous) if hasattr(host, "data_base") else previous
+    base = live_base or base
     added, edited = adapter.data_changes(repo, base, sha)
     done = applied_to(host, added)
     pending = [m for m in added if m["name"] not in done]
@@ -301,7 +435,8 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
         raise Refused("staging cannot run these migrations safely: " + ", ".join(blocked))
     # A component candidate is already on main, so comparing with main would disclose nothing.
     disclosed = ([{k: m[k] for k in ("name", "sha256", "risk")} for m in added]
-                 if source_branch(adapter) == "main" else disclosed_changes(adapter, repo, sha))
+                 if source_branch(adapter) == "main" else
+                 disclosed_changes(adapter, repo, sha, live_base or "origin/main"))
     candidate = {"repository": os.environ.get("GITHUB_REPOSITORY", ""), "sha": sha,
                  "tree": release_tree(adapter, repo, sha), "artifact_sha256": digest,
                  "migrations": disclosed}
@@ -358,16 +493,18 @@ def authorization(api, env, now=None, override_environment=OVERRIDE_ENV):
 
 
 def gather(api, repo, host, adapter, sha, approval, env,
-           staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV):
+           staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV, live_base=None,
+           rehearsal=False):
     staged = [r for r in records(api, staging_environment)
-              if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha]
+              if r["state"] == "success" and r["payload"].get("candidate", {}).get("sha") == sha
+              and (not rehearsal or rehearsal_of(r))]
     waived = set(approval.get("waive", ()))
     if staged:
         candidate = staged[0]["payload"]["candidate"]
     elif "staging" in waived:
         candidate = {"repository": env.get("GITHUB_REPOSITORY", ""), "sha": sha, "tree": release_tree(adapter, repo, sha),
                      "artifact_sha256": approval["candidate_artifact_sha256"],
-                     "migrations": disclosed_changes(adapter, repo, sha)}
+                     "migrations": disclosed_changes(adapter, repo, sha, live_base or "origin/main")}
     else:
         raise Refused("this commit has no healthy staging deployment")
     if candidate["tree"] != release_tree(adapter, repo, sha):
@@ -379,6 +516,14 @@ def gather(api, repo, host, adapter, sha, approval, env,
     expected = last_good["payload"]["candidate"]["sha"] if recorded else live
     if not SHA.fullmatch(live):
         raise Refused("live production commit is unknown")
+    # Only the owner's signed waiver of an unrecorded live version may pass this.
+    if live_base and live != live_base and "unrecorded-live" not in waived:
+        raise Refused(f"production runs {live}, but database changes were measured from {live_base}; "
+                      "the list shown to the approver may be wrong. Nothing was changed.")
+    # Compatibility and rollback were proven against one commit only.
+    if rehearsal and staged and "staging" not in waived and rehearsal_of(staged[0]).get("base") != live:
+        raise Refused(f"the rehearsal was made against {rehearsal_of(staged[0]).get('base')}, but production runs "
+                      f"{live}; run the release build again. Nothing was changed.")
     host.fetch(sha, candidate["artifact_sha256"])
     git(repo, "fetch", "-q", "origin", "main")
     added, edited = adapter.data_changes(repo, live, sha)
@@ -396,6 +541,13 @@ def gather(api, repo, host, adapter, sha, approval, env,
         merged_tree = release_tree(adapter, repo, "origin/main")
     else:
         merged_tree = git(repo, "merge-tree", "--write-tree", "origin/main", sha).decode().split()[0]
+    # Every attempt counts: this candidate is healthy on staging, so what it
+    # needed has run there, possibly during an attempt that failed later.
+    tried = records(api, staging_environment)
+    if rehearsal:  # only a passed rehearsal of exactly these bytes counts
+        tried = [r for r in tried if r["state"] == "success" and rehearsal_of(r)
+                 and rehearsal_of(r).get("base") == live
+                 and r["payload"]["candidate"]["artifact_sha256"] == candidate["artifact_sha256"]]
     return {
         "candidate": candidate,
         "staging_branch_sha": (sha if source_branch(adapter) == "main" else
@@ -411,10 +563,7 @@ def gather(api, repo, host, adapter, sha, approval, env,
                                                     else content_digest(repo, live))},
         "data": {
             "pending": [m for m in added if m["name"] not in done],
-            # Every attempt counts: this candidate is healthy on staging, so what it
-            # needed has run there, possibly during an attempt that failed later.
-            "rehearsed": [m for r in records(api, staging_environment)
-                          for m in r["payload"].get("applied", [])],
+            "rehearsed": [m for r in tried for m in r["payload"].get("applied", [])],
             "dependency_changes": adapter.dependencies_changed(repo, live, sha),
             "edited_applied": edited},
     }
@@ -443,11 +592,11 @@ def promote(api, repo, sha, candidate, adapter=None):
 
 def produce(api, repo, host, adapter, env, now=None,
             staging_environment=STAGING_ENV, production_environment=PRODUCTION_ENV,
-            override_environment=OVERRIDE_ENV):
+            override_environment=OVERRIDE_ENV, live_base=None, rehearsal=False):
     sha, approval = authorization(api, env, now, override_environment)
     host.preflight()
     facts = gather(api, repo, host, adapter, sha, approval, env,
-                   staging_environment, production_environment)
+                   staging_environment, production_environment, live_base, rehearsal)
     errors = release_gate.authorize(facts, now or datetime.now(timezone.utc))
     if errors:
         raise Refused("not authorized:\n- " + "\n- ".join(errors))
@@ -495,20 +644,32 @@ def main():
         entry = application(env["GITHUB_REPOSITORY"], env["APPLICATION"])
         staging_environment, production_environment, override_environment = deployment_environments(entry)
         adapter = load_adapter(entry)
+        if stage_name == "rehearse":
+            if not rehearses_database(entry):
+                raise Refused("this application is not registered for a database rehearsal")
+            rehearse(api, repo, adapter, entry, env["GITHUB_SHA"],
+                     disclosure_base(api, entry, production_environment), env["REHEARSAL_DIR"])
+            return 0
         target = importlib.import_module(TARGETS[entry["target"]])
         environment = "staging" if stage_name == "staging" else "production"
         host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
+        live_base = disclosure_base(api, entry, production_environment)
         if stage_name == "staging":
+            if rehearses_database(entry):
+                store_rehearsed(api, repo, host, adapter, env["GITHUB_SHA"], live_base, env["REHEARSAL_DIR"],
+                                staging_environment)
+                return 0
             if not has_staging_server(entry):
                 build_only(api, repo, host, adapter, env["GITHUB_SHA"], staging_environment)
                 return 0
             stage(api, repo, host, adapter, env["GITHUB_SHA"], env.get("STAGING_URL", ""),
-                  staging_environment)
+                  staging_environment, live_base)
             return 0
         outcome = produce(api, repo, host, adapter, env,
                           staging_environment=staging_environment,
                           production_environment=production_environment,
-                          override_environment=override_environment)
+                          override_environment=override_environment, live_base=live_base,
+                          rehearsal=rehearses_database(entry))
         return {"deployed": 0, "refused": 1, "rolled_back": 1}.get(outcome, 2)
     except (Refused, RuntimeError, KeyError, ValueError, urllib.error.URLError, subprocess.SubprocessError) as exc:
         summary(f"## Stopped\n{exc}")
