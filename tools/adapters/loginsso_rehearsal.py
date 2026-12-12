@@ -31,6 +31,19 @@ RECONCILE = "2026_12_11_000004_reconcile_june_users_blocked_at_index"
 OLD_WRITE = ("INSERT INTO users (name, email, password, created_at, updated_at) "
              "VALUES ('Rehearsal After', 'rehearsal.after@example.invalid', '!', NOW(), NOW())")
 DB_WAIT_SECONDS = 180
+# Reads and writes the database through the running application's own models.
+PROBE = r'''<?php
+// Read and write the database through the running application's own models.
+require '/var/www/html/vendor/autoload.php';
+$app = require '/var/www/html/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$user = App\Models\User::where('email', 'rehearsal.one@example.invalid')->firstOrFail();
+App\Models\SsoProject::where('project_key', 'scholarship-ops-intelligence')->firstOrFail();
+$user->forceFill(['name' => 'Rehearsal One'])->save();
+(new App\Models\LoginLog())->forceFill(['user_id' => $user->id, 'email' => $user->email, 'status' => 'success'])->save();
+echo "probe-ok\n";
+'''
 
 
 def _run(args, stdin=None, env=None):
@@ -161,7 +174,7 @@ class Rehearsal:
 
     def probe(self):
         out = _run(["docker", "exec", "-i", "-u", "www-data", APP, "php"],
-                   stdin=(HERE / "loginsso-probe.php").read_text())
+                   stdin=PROBE)
         if "probe-ok" not in out:
             raise RuntimeError("the application could not read and write the database: " + out[-400:])
 

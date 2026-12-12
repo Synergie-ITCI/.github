@@ -296,8 +296,7 @@ class LoginSsoCase(unittest.TestCase):
         tooling = self.top / "tooling" / "adapters"
         tooling.mkdir(parents=True)
         (tooling / "loginsso.sh").write_text(script)
-        for name in ("loginsso-seed.sql", "loginsso-probe.php"):
-            shutil.copy(ROOT / "tools" / "adapters" / name, tooling / name)
+        shutil.copy(ROOT / "tools" / "adapters" / "loginsso-seed.sql", tooling / "loginsso-seed.sql")
         stubs(self.top / "bin")
 
         path = f"{self.top / 'bin'}:{os.environ['PATH']}"
