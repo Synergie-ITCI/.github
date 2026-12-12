@@ -60,6 +60,7 @@ Each is created only after the owner approves its exact text.
 | One fixed SSM document per environment, `Synergie-Release-Loginsso-Staging` and `-Production` | the command below |
 | Artifact and backup prefix `applications/loginsso` | the existing private, versioned backup bucket |
 | Lifecycle rule and bucket policy statement for that prefix | as in the pilot page |
+| Retained-copy bucket `synergie-release-retained-<ACCOUNT>-ap-south-1`: public access blocked, versioned, encrypted, TLS only, **no lifecycle rule**, no release or instance role granted access | a new bucket, for copies that must not expire |
 | GitHub environments `loginsso-staging` (branch `staging`) and `loginsso-production` (branch `main`) | repository settings |
 | The `RELEASE_*` variables the caller names, as **repository** variables | repository settings; the calling job cannot read environment variables |
 
@@ -75,7 +76,7 @@ python3 tools/release_aws.py --adapter loginsso --environment <staging|productio
 
 1. Create the work directory, owned by the user who runs Docker.
 2. The running image was built on the host and has no commit label. **Before copying it anywhere, check that it holds no secret.** Its build copied the whole checkout directory and its ignore rules excluded settings files only at the top level. List the file names in **every layer** of `docker save`, not only the final filesystem, and compare them with `git ls-tree -r <commit>`. A file that is or could be a secret or production data stops the copy.
-3. Save it off the host (`docker save <image id> | gzip`), upload it with the operator's own access to `applications/loginsso/releases/<commit>/unlabelled-image.tar.gz`, and write one line to `<work directory>/unlabelled-image`: the image ID, the commit, and the SHA-256 of the saved copy. Without that line `live` fails and nothing is released.
+3. Save it off the host (`docker save <image id> | gzip`) and upload it with the operator's own access to the retained bucket, `s3://synergie-release-retained-<ACCOUNT>-ap-south-1/loginsso/<commit>/unlabelled-image.tar.gz`. Do not use the backup bucket, which expires objects. Verify the stored bytes against the file's SHA-256, then write one line to `<work directory>/unlabelled-image`: the image ID, the commit, and the SHA-256 of the saved copy. Without that line `live` fails and nothing is released.
 4. On staging, load that copy, tag it `loginsso-app:latest`, start it, and record **staging's** image ID the same way. This is what the staging rollback rehearsal restores.
 5. On production, apply the approved configuration change as its own step, recreate the container on the current image, and verify it.
 
@@ -92,6 +93,7 @@ python3 tools/release_aws.py --adapter loginsso --environment <staging|productio
 - Rollback restores the previous image, compose file and settings copy saved by the release. Migrations are never reversed and the database is never restored automatically.
 - The server checkout no longer shows what is running, and nothing must be built on the host.
 - **What rollback needs is on the host only:** the saved compose file and settings copy under the work directory and the `loginsso-app:rollback-*` image. No restore reads from S3, so an expired object cannot stop one.
-- **S3 objects expire.** The backup bucket's catch-all rule removes objects under `releases/` after 45 days, including the copy of the image built before this pipeline, which nothing else can rebuild exactly. If that copy must outlive 45 days, keep a second copy that the rule does not reach. A release whose bundle has expired is refused before production changes; push a new commit to build it again.
+- **The backup bucket expires objects.** Its catch-all rule removes everything, including `releases/`, after 45 days. A release whose bundle has expired is refused before production changes; push a new commit to build it again. The image built before this pipeline cannot be rebuilt exactly, so its off-host copy lives in the retained bucket and is deleted only with the owner's separate approval, not before the first release has been stable for 14 days.
+- **After each production release,** the operator copies that release's bundle from `applications/loginsso/releases/<commit>/` to `loginsso/<commit>/` in the retained bucket.
 - Old images are not pruned automatically. Keep the three newest `loginsso-app:rollback-*` tags; remove older rollback tags and old `loginsso-release:*` tags by exact name, never by a global prune.
 - A commit that is already running is not installed again from a new build. To redeploy staging, push a new commit; do not re-run the job.
