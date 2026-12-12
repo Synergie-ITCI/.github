@@ -99,7 +99,7 @@ Add an adapter in `tools/adapters/`, register it in `policy/release-applications
 
 ## LoginSSO
 
-Registered but not active: it has no caller, AWS pieces or staging host yet, so its current manual process still applies. See [`loginsso-onboarding.md`](loginsso-onboarding.md). For an application registered with `disclose_from_live`, database changes shown to the approver are measured from what production runs rather than from `main`.
+Registered but not active: it has no caller, AWS pieces or production schema snapshot yet, so its current manual process still applies. It has no staging server: a database change is rehearsed in CI instead. Only applications registered with `database_rehearsal` may do that; every other application without a staging server still cannot release a database change. See [`loginsso-onboarding.md`](loginsso-onboarding.md). For an application registered with `disclose_from_live`, database changes shown to the approver are measured from what production runs rather than from `main`.
 
 ## Executive Override
 

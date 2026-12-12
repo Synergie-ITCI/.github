@@ -2,37 +2,10 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "RunOnlyThisDocumentOnThisHost",
+      "Sid": "StoreTheBuiltReleaseOnly",
       "Effect": "Allow",
-      "Action": "ssm:SendCommand",
-      "Resource": [
-        "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Synergie-Release-Loginsso-Staging",
-        "arn:aws:ec2:ap-south-1:<ACCOUNT>:instance/<LOGINSSO_STAGING_INSTANCE_ID_NOT_YET_CREATED>"
-      ]
-    },
-    {
-      "Sid": "ReadCommandResult",
-      "Effect": "Allow",
-      "Action": "ssm:GetCommandInvocation",
-      "Resource": "*"
-    },
-    {
-      "Sid": "Artifacts",
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject"
-      ],
+      "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::<BUCKET>/<PREFIX>/releases/*"
-    },
-    {
-      "Sid": "DatabaseBackups",
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject"
-      ],
-      "Resource": "arn:aws:s3:::<BUCKET>/<PREFIX>/db/staging/*"
     }
   ]
 }

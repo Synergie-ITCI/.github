@@ -16,6 +16,11 @@ on:
         required: false
         type: boolean
         default: false
+      database_rehearsal:
+        description: 'Rehearse the database change in CI, for an application registered without a staging server'
+        required: false
+        type: boolean
+        default: false
       authorization:
         description: 'Signed Approve for Production or Executive Override'
         required: false
@@ -32,12 +37,60 @@ permissions:
   contents: read
 
 jobs:
+  # Runs application code, so it has no environment, no id-token and no cloud credentials.
+  rehearsal:
+    name: Build and rehearse the database change
+    if: >-
+      inputs.database_rehearsal && !inputs.stage_component &&
+      github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      deployments: read
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout release tooling at this workflow's commit
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ job.workflow_sha }}
+          path: .release-tooling
+          persist-credentials: false
+      - name: Build once and rehearse from those bytes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APPLICATION: ${{ inputs.application }}
+          REHEARSAL_DIR: ${{ runner.temp }}/rehearsal
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test -n "$TOOLING_SHA"
+          python3 -B .release-tooling/tools/release_run.py rehearse
+      - name: Hand the rehearsed bytes to the storing job
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-${{ inputs.application }}
+          path: ${{ runner.temp }}/rehearsal
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
   staging:
     name: Staging and acceptance
+    needs: rehearsal
+    # The rehearsal is skipped for every application that does not ask for it.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/staging' && !inputs.stage_component) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-       inputs.stage_component && inputs.authorization == '')
+      !cancelled() &&
+      (needs.rehearsal.result == 'success' || (needs.rehearsal.result == 'skipped' && !inputs.database_rehearsal)) &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/staging' && !inputs.stage_component) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        inputs.stage_component && inputs.authorization == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: ${{ inputs.application }}-staging
@@ -72,12 +125,19 @@ jobs:
       - name: Enable Docker buildx
         if: startsWith(inputs.application, 'fieldzilla-')
         uses: docker/setup-buildx-action@v3
+      - name: Take the rehearsed release
+        if: inputs.database_rehearsal
+        uses: actions/download-artifact@v4
+        with:
+          name: rehearsal-${{ inputs.application }}
+          path: ${{ runner.temp }}/rehearsal
       - name: Deploy to staging and verify
         env:
           GITHUB_TOKEN: ${{ github.token }}
           APPLICATION: ${{ inputs.application }}
           TARGET_SETTINGS: ${{ inputs.staging_target }}
           STAGING_URL: ${{ inputs.staging_url }}
+          REHEARSAL_DIR: ${{ runner.temp }}/rehearsal
           TOOLING_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail

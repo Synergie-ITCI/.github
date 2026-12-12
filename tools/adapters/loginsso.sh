@@ -1,7 +1,8 @@
 # LoginSSO host operations for the Synergie release. Delivered inside a fixed SSM
-# document and run as the checkout owner, who must be able to use Docker.
+# document and run as the checkout owner, who must be able to use Docker. The CI
+# database rehearsal runs this same file against a throwaway database.
 # Requires: APP_DIR WORK_DIR HEALTH_URL LOG_DIR DEPLOY_ENV. Secrets stay on the host.
-# The host never builds: it loads the image built once for staging and production.
+# The host never builds: it loads the image built once in CI and rehearsed there.
 # Anything the image or the database prints is untrusted: it is parsed, never evaluated.
 set -euo pipefail
 umask 077
@@ -57,6 +58,33 @@ schema_has() {  # <table> or <table.column>
   count="$(sql "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '$table'${column:+ AND column_name = '$column'}")"
   [ "$count" -gt 0 ]
 }
+# What the schema snapshot and this database are compared by: structure and the
+# names of recorded migrations. No other row and no counter.
+read -r -d '' SCHEMA_SQL <<'SQL' || true
+SELECT 'D', default_character_set_name, default_collation_name FROM information_schema.schemata WHERE schema_name = DATABASE();
+SELECT 'T', table_name, table_type, IFNULL(engine, '~'), IFNULL(table_collation, '~') FROM information_schema.tables WHERE table_schema = DATABASE();
+SELECT 'C', table_name, column_name, ordinal_position, column_type, is_nullable, IFNULL(column_default, '~'), IFNULL(extra, ''), IFNULL(collation_name, '~') FROM information_schema.columns WHERE table_schema = DATABASE();
+SELECT 'I', table_name, index_name, seq_in_index, column_name, non_unique, IFNULL(sub_part, '~'), index_type FROM information_schema.statistics WHERE table_schema = DATABASE();
+SELECT 'F', k.table_name, k.constraint_name, k.column_name, k.referenced_table_name, k.referenced_column_name, r.update_rule, r.delete_rule FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema = k.constraint_schema AND r.constraint_name = k.constraint_name AND r.table_name = k.table_name WHERE k.table_schema = DATABASE();
+SELECT 'G', event_object_table, trigger_name, action_timing, event_manipulation, SHA2(action_statement, 256) FROM information_schema.triggers WHERE trigger_schema = DATABASE();
+SELECT 'R', routine_type, routine_name, IFNULL(SHA2(routine_definition, 256), '~') FROM information_schema.routines WHERE routine_schema = DATABASE();
+SELECT 'M', migration FROM migrations;
+SQL
+schema_listing() { sql "$SCHEMA_SQL" | LC_ALL=C sort; }
+fingerprint() {
+  local listing
+  listing="$(schema_listing)" || return 1
+  printf '%s\n' "$listing" | digest_of
+}
+match_schema() {  # <file holding the fingerprint the release was rehearsed from>
+  local want="" found
+  [ -f "$1" ] || fail "the release has no schema fingerprint"
+  read -r want < "$1" || true
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "the release has no schema fingerprint"
+  found="$(fingerprint)" || fail "the database schema could not be read"
+  [ "$found" = "$want" ] \
+    || fail "the database schema differs from the snapshot this release was rehearsed on; export a new snapshot"
+}
 columns() { sql "SELECT CONCAT(table_name, '.', column_name) FROM information_schema.columns WHERE table_schema = DATABASE()" | LC_ALL=C sort; }
 image_sh() {  # <image> <script>: read the image's files without network or settings
   docker run --rm --network none --entrypoint sh "$1" -c "$2"
@@ -78,13 +106,6 @@ live_sha() {  # the commit the running image was built from
   fi
   echo "the running image has no commit label and is not recorded" >&2
   return 1
-}
-compose_for() {  # <sha>: staging may use its own host-owned file; production never does
-  if [ "$DEPLOY_ENV" = staging ] && [ -f "$APP_DIR/docker-compose.host.yml" ]; then
-    echo "$APP_DIR/docker-compose.host.yml"
-  else
-    echo "$WORK_DIR/releases/$1/docker-compose.yml"
-  fi
 }
 compose() {  # <file> <arguments>: the same project name keeps the container and volume
   local file="$1"; shift
@@ -110,20 +131,12 @@ required_settings() {  # configuration is changed by its own approved step; only
   for key in ADMIN_MFA_MODE ADMIN_MFA_ALLOW_REAUTH; do
     [ -z "$(env_value "$key")" ] || fail "setting must not be set: $key"
   done
-  if [ "$DEPLOY_ENV" = production ]; then
-    [ "$(env_value APP_ENV)" = production ] || fail "setting APP_ENV must be production"
-    [ "$(printf '%s' "$(env_value SSO_EMERGENCY_ADMINS)" | digest_of)" = "$EMERGENCY_ADMINS_SHA256" ] \
-      || fail "setting SSO_EMERGENCY_ADMINS is not the approved value"
-    [ "$(printf '%s' "$(env_value SSO_SUPER_ADMINS)" | digest_of)" = "$SUPER_ADMINS_SHA256" ] \
-      || fail "setting SSO_SUPER_ADMINS is not the approved value"
-    case "$(env_value SSO_INVITE_DOMAINS)" in ""|synergie.in) ;; *) fail "setting SSO_INVITE_DOMAINS is not the approved value" ;; esac
-  else
-    # Staging must not carry production's sign-in settings.
-    case "$(env_value MICROSOFT_REDIRECT_URI)" in
-      http://localhost:*) ;;
-      *) fail "setting MICROSOFT_REDIRECT_URI must be a localhost address on staging" ;;
-    esac
-  fi
+  [ "$(env_value APP_ENV)" = production ] || fail "setting APP_ENV must be production"
+  [ "$(printf '%s' "$(env_value SSO_EMERGENCY_ADMINS)" | digest_of)" = "$EMERGENCY_ADMINS_SHA256" ] \
+    || fail "setting SSO_EMERGENCY_ADMINS is not the approved value"
+  [ "$(printf '%s' "$(env_value SSO_SUPER_ADMINS)" | digest_of)" = "$SUPER_ADMINS_SHA256" ] \
+    || fail "setting SSO_SUPER_ADMINS is not the approved value"
+  case "$(env_value SSO_INVITE_DOMAINS)" in ""|synergie.in) ;; *) fail "setting SSO_INVITE_DOMAINS is not the approved value" ;; esac
 }
 
 record_or_run() {  # <image> <compose> <attempt> <migrations>: exactly the disclosed ones
@@ -163,6 +176,8 @@ record_or_run() {  # <image> <compose> <attempt> <migrations>: exactly the discl
 
 case "$cmd" in
   live) live_sha ;;
+  listing) connect; schema_listing ;;  # not an action of the fixed document
+  fingerprint) connect; fingerprint ;;  # not an action of the fixed document
   preflight)
     [ "$(docker info -f '{{.Architecture}}')" = x86_64 ] || fail "host is not x86_64 like the build runner"
     docker compose version > /dev/null
@@ -175,12 +190,15 @@ case "$cmd" in
     TMP="$(mktemp -d "$WORK_DIR/fetch.XXXXXX")"
     fetch_url --max-time 600 -o "$TMP/release.tar" "$2"
     [ "$(sha256sum "$TMP/release.tar" | cut -d' ' -f1)" = "$3" ] || fail "artifact digest mismatch"
-    tar -xf "$TMP/release.tar" -C "$TMP" image.tar.gz docker-compose.yml release.json
+    tar -xf "$TMP/release.tar" -C "$TMP" image.tar.gz docker-compose.yml release.json schema-fingerprint
+    # Before anything on the host changes, and before the approval is used.
+    connect
+    match_schema "$TMP/schema-fingerprint"
     docker load -q -i "$TMP/image.tar.gz" >&2
     label="$(docker image inspect -f '{{index .Config.Labels "org.synergie.commit"}}' "loginsso-release:$1")"
     [ "$label" = "$1" ] || fail "loaded image was not built from this commit"
     mkdir -p "$WORK_DIR/releases/$1"
-    cp "$TMP/docker-compose.yml" "$TMP/release.json" "$WORK_DIR/releases/$1/"
+    cp "$TMP/docker-compose.yml" "$TMP/release.json" "$TMP/schema-fingerprint" "$WORK_DIR/releases/$1/"
     docker image inspect -f '{{.Id}}' "loginsso-release:$1" > "$WORK_DIR/releases/$1/image-id" ;;
   applied) connect; sql "SELECT migration FROM migrations" ;;
   backup)  # <upload url>: dump, check, copy off the host, keep nothing here
@@ -191,8 +209,11 @@ case "$cmd" in
     [[ "$bytes" =~ ^[0-9]{1,15}$ ]] || fail "database size could not be read"
     [ "$(( $(free_kb "$WORK_DIR") * 1024 ))" -gt "$((bytes / 2))" ] || fail "not enough free disk for a backup"
     tables="$(sql "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")"
-    mysqldump --defaults-extra-file="$DEFAULTS" --single-transaction --quick --routines --triggers \
-      --no-tablespaces "$DB" | gzip -c > "$out"
+    stats=()  # an 8.0 client cannot dump a 5.7 server without this
+    help="$(mysqldump --help 2>/dev/null || true)"
+    [[ "$help" != *column-statistics* ]] || stats=(--column-statistics=0)
+    mysqldump --defaults-extra-file="$DEFAULTS" ${stats[@]+"${stats[@]}"} --single-transaction --quick --routines \
+      --triggers --no-tablespaces "$DB" | gzip -c > "$out"
     gzip -t "$out"
     gzip -dc "$out" | tail -n 1 | grep -q 'Dump completed' || fail "backup is incomplete"
     dumped="$(gzip -dc "$out" | sed -n 's/^CREATE TABLE `\([^`]*\)`.*/\1/p')"
@@ -207,14 +228,17 @@ case "$cmd" in
     lock
     [ -f "$WORK_DIR/releases/$sha/image-id" ] || fail "the release was not fetched"
     image="$(cat "$WORK_DIR/releases/$sha/image-id")"
-    file="$(compose_for "$sha")"
+    file="$WORK_DIR/releases/$sha/docker-compose.yml"
     # A second build of the running commit would leave no rollback to tell apart. This is
     # checked on every send: re-running a failed job repeats the attempt name.
     previous="$(running_image 2>/dev/null || true)"
     if [ -n "$previous" ] && [ "$previous" != "$image" ] && [ "$(live_sha)" = "$sha" ]; then
       fail "this commit already runs from a different build"
     fi
+    connect
     if [ ! -e "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt" ]; then
+      # Again under the lock: nothing may have changed the schema since the fetch.
+      match_schema "$WORK_DIR/releases/$sha/schema-fingerprint"
       # Keep what is running, findable by its commit, before anything changes.
       old="$(live_sha)"
       previous="$(running_image)"
@@ -233,7 +257,6 @@ case "$cmd" in
       : > "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt"
     fi
     docker tag "$image" "$IMAGE:latest"
-    connect
     before="$(columns)"
     record_or_run "$image" "$file" "$attempt" "$@"
     lost="$(LC_ALL=C comm -23 <(printf '%s\n' "$before") <(columns))"

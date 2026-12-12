@@ -1,7 +1,8 @@
 """LoginSSO adapter, repository side: what a change means, and how the release is built.
 
-The server side is loginsso.sh. The image is built once, on the staging job's
-runner, and staging and production load those same bytes; neither host builds.
+The server side is loginsso.sh. There is no staging server: the image is built
+once in CI, its database change is rehearsed there from those same bytes (see
+loginsso_rehearsal.py), and production loads them. The host never builds.
 """
 
 import gzip
@@ -38,6 +39,21 @@ RISK = "Laravel migration: not classified automatically; treat as possibly irrev
 COMPOSE_SHA256 = "06c7edcba1574adfcea16df1b226b9a51e93101f10644869f7d9165b999de302"
 PINNED = re.compile(r"\S+@sha256:[0-9a-f]{64}")
 PLATFORM = "linux/amd64"
+# The production schema, committed in the private application repository: structure
+# and the rows of `migrations` only. Nothing is released without it.
+SNAPSHOT = "database/release/schema-snapshot.sql"
+SNAPSHOT_FORMAT = "-- loginsso-schema-snapshot v1"
+SNAPSHOT_HEADER = {
+    "fingerprint": r"[0-9a-f]{64}",
+    "exported_at": r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z",
+    "server_version": r"5\.7\.42([-+].*)?",
+    "database_charset": r"[a-z0-9]+",
+    "database_collation": r"[a-z0-9_]+",
+    "sql_mode": r"[A-Z0-9_,]*",
+    "explicit_defaults_for_timestamp": r"[01]",
+}
+ROWS = re.compile(r"\s*(INSERT|REPLACE|UPDATE|DELETE|LOAD)\b", re.IGNORECASE)
+MIGRATION_ROWS = re.compile(r"INSERT INTO `migrations` (\([^)]*\) )?VALUES ")
 
 
 def _git(repo, *args):
@@ -105,6 +121,59 @@ def _docker(*args):
     return subprocess.run(["docker", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
+def parse_snapshot(text):
+    """Return the header of a schema snapshot; refuse anything but structure and migration rows."""
+    lines = text.splitlines()
+    if not lines or lines[0] != SNAPSHOT_FORMAT:
+        raise RuntimeError("the schema snapshot is not in the expected format")
+    header = {}
+    for line in lines[1:]:
+        found = re.fullmatch(r"-- ([a-z_]+): ?(.*)", line)
+        if not found:
+            break
+        header[found[1]] = found[2]
+    for key, pattern in SNAPSHOT_HEADER.items():
+        if not re.fullmatch(pattern, header.get(key, "\n")):
+            raise RuntimeError(f"the schema snapshot header is missing or unsupported: {key}")
+    for number, line in enumerate(lines, 1):
+        if ROWS.match(line) and not MIGRATION_ROWS.match(line):
+            raise RuntimeError(f"the schema snapshot holds data besides migration rows (line {number})")
+        if "DEFINER=" in line or re.match(r"\s*(CREATE DATABASE|USE )", line, re.IGNORECASE):
+            raise RuntimeError(f"the schema snapshot was not sanitised (line {number})")
+    return header
+
+
+def read_snapshot(repo, sha):
+    """The snapshot as committed at sha: (bytes, header). Fails closed while it is absent."""
+    if not _git(repo, "ls-tree", "--name-only", sha, "--", SNAPSHOT).strip():
+        raise RuntimeError(f"the production schema snapshot is absent ({SNAPSHOT}); nothing is released without it")
+    raw = _git(repo, "show", f"{sha}:{SNAPSHOT}")
+    return raw, parse_snapshot(raw.decode())
+
+
+def build_image(repo, sha, directory):
+    """Build the image from exactly the committed files of sha; return its local name."""
+    directory = Path(directory)
+    loose = unpinned_images(_git(repo, "show", f"{sha}:Dockerfile").decode())
+    if loose:
+        raise RuntimeError("base images must be pinned by digest: " + ", ".join(loose))
+    context = directory / f"context-{sha}"  # only committed files, never the runner's working copy
+    context.mkdir()
+    source = directory / f"source-{sha}.tar"
+    _git(repo, "archive", "--format=tar", "-o", str(source.resolve()), sha)
+    subprocess.run(["tar", "-xf", str(source), "-C", str(context)], check=True)
+    shutil.rmtree(context / Path(SNAPSHOT).parent, ignore_errors=True)  # not needed at runtime
+    image = f"loginsso-release:{sha}"
+    print(_docker("build", "--platform", PLATFORM, "--pull", "--label", f"org.synergie.commit={sha}",
+                  "-t", image, str(context)))
+    found = _docker("run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
+                    "find /var/www/html -path /var/www/html/vendor -prune -o "
+                    "\\( -name .env -o -name '.env.*' \\) ! -name .env.example -print").split()
+    if found:
+        raise RuntimeError("the image contains settings files: " + ", ".join(found))
+    return image
+
+
 def build_artifact(repo, sha, directory):
     """One archive: the image built from exactly this commit, its compose file and migration list."""
     directory = Path(directory)
@@ -115,41 +184,35 @@ def build_artifact(repo, sha, directory):
     compose = _git(repo, "show", f"{sha}:docker-compose.yml")
     if hashlib.sha256(compose).hexdigest() != COMPOSE_SHA256:
         raise RuntimeError("docker-compose.yml differs from the reviewed file; it needs a central review")
-    loose = unpinned_images(_git(repo, "show", f"{sha}:Dockerfile").decode())
-    if loose:
-        raise RuntimeError("base images must be pinned by digest: " + ", ".join(loose))
-
-    context = directory / "context"  # only committed files, never the runner's working copy
-    context.mkdir()
-    source = directory / "source.tar"
-    _git(repo, "archive", "--format=tar", "-o", str(source.resolve()), sha)
-    subprocess.run(["tar", "-xf", str(source), "-C", str(context)], check=True)
-    image = f"loginsso-release:{sha}"
-    print(_docker("build", "--platform", PLATFORM, "--pull", "--label", f"org.synergie.commit={sha}",
-                  "-t", image, str(context)))
-    found = _docker("run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
-                    "find /var/www/html -path /var/www/html/vendor -prune -o "
-                    "\\( -name .env -o -name '.env.*' \\) ! -name .env.example -print").split()
-    if found:
-        raise RuntimeError("the image contains settings files: " + ", ".join(found))
+    snapshot, header = read_snapshot(repo, sha)
+    image = build_image(repo, sha, directory)
 
     saved, packed = directory / "image.tar", directory / "image.tar.gz"
     _docker("save", "-o", str(saved), image)
     with open(saved, "rb") as plain, gzip.open(packed, "wb", compresslevel=6) as out:
         shutil.copyfileobj(plain, out, 1 << 20)
     saved.unlink()
-    manifest = {"application": "loginsso", "sha": sha, "platform": PLATFORM, "migrations": [
+    manifest = {"application": "loginsso", "sha": sha, "platform": PLATFORM,
+                "schema_fingerprint": header["fingerprint"],
+                "snapshot_sha256": hashlib.sha256(snapshot).hexdigest(), "migrations": [
         {"name": path[len(MIGRATIONS):-4], "sha256": _digest(repo, sha, path)}
         for path in tracked if path.startswith(MIGRATIONS) and path.endswith(".php")]}
     (directory / "release.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
     (directory / "docker-compose.yml").write_bytes(compose)
+    (directory / "schema-fingerprint").write_text(header["fingerprint"] + "\n")
 
     bundle = directory / "release.tar"
     with tarfile.open(bundle, "w") as archive:
-        for name in ("release.json", "docker-compose.yml", "image.tar.gz"):
+        for name in ("release.json", "docker-compose.yml", "schema-fingerprint", "image.tar.gz"):
             archive.add(directory / name, arcname=name)
     digest = hashlib.sha256()
     with open(bundle, "rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
     return bundle, digest.hexdigest()
+
+
+def rehearse(repo, sha, base, bootstrap, artifact, digest, migrations, directory):
+    """Rehearse the database change in CI from the built bytes; see loginsso_rehearsal.py."""
+    import loginsso_rehearsal
+    return loginsso_rehearsal.from_repository(repo, sha, base, bootstrap, artifact, digest, migrations, directory)
