@@ -484,6 +484,10 @@ class ReleasePreflightTests(unittest.TestCase):
              "details": [f"{workflow}: production/live deployment-sensitive workflow does not match the controlled Gate D safe shape."]},
         ]}
 
+        historical_workflow = subprocess.run(
+            ["git", "show", f"roadsense-gate-d-v10:{workflow}"],
+            cwd=ROOT, capture_output=True, text=True, check=True).stdout
+
         def fake_git(args, _root):
             values = {
                 ("remote", "get-url", "origin"): preflight.CENTRAL_ORIGIN + "\n",
@@ -499,7 +503,7 @@ class ReleasePreflightTests(unittest.TestCase):
             if args == ["show", "pr-qa-v1-rc216:tests/test_pr_qa_regressions.py"]:
                 return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
             if args == ["show", f"roadsense-gate-d-v10:{workflow}"]:
-                return subprocess.CompletedProcess(args, 0, (ROOT / workflow).read_text(), "")
+                return subprocess.CompletedProcess(args, 0, historical_workflow, "")
             return subprocess.CompletedProcess(args, 1, "", "unexpected git command")
 
         with tempfile.TemporaryDirectory() as temp:
@@ -508,7 +512,9 @@ class ReleasePreflightTests(unittest.TestCase):
             for relative in ("policy/pr-qa-policy.json", "tests/test_pr_qa_regressions.py", workflow):
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes((ROOT / relative).read_bytes())
+                destination.write_bytes(
+                    historical_workflow.encode() if relative == workflow
+                    else (ROOT / relative).read_bytes())
             report_path = root / "report.json"
             with patch.object(preflight, "git", side_effect=fake_git), \
                  patch("pr_qa.approved_roadsense_gate_d_release", return_value=True):
