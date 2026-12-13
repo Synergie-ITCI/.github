@@ -553,6 +553,43 @@
           "previous-dataset-preserved-on-failure"
         ],
         "risk": "critical"
+      },
+      {
+        "repository": "Synergie-ITCI/scholarship-ops-intelligence",
+        "pr_number": 14,
+        "expected_base_sha": "7209ee48bc79837cfc68023be651b3fa5e03e2fb",
+        "expected_head_sha": "57b33220038eb80b4b75251f2a4a4a22f0650b8a",
+        "paths": [
+          "deploy/gate/src/Gate.php",
+          "deploy/gate/test-local.sh",
+          "deploy/host/scholarship-ops-intelligence.cron",
+          "deploy/host/soi-host.sh",
+          "deploy/host/soi-refresh-watch.sh",
+          "deploy/host/test-soi-refresh-watch.sh",
+          "tests/test_gate.py",
+          "ui/template.html"
+        ],
+        "file_sha256": {
+          "deploy/gate/src/Gate.php": "bbab10224895f56bc29e4ff1e524353724e35552e980fb8119ce7a7e887ed1cb",
+          "deploy/gate/test-local.sh": "d680c822c6594bd1c0a883a3c885dd124712b3c9090d7e31242b163590e01ff2",
+          "deploy/host/scholarship-ops-intelligence.cron": "b090a2e27ff2421ef2e910c1fcd7f548d0505681a91c24c9c958325275dc2446",
+          "deploy/host/soi-host.sh": "5ffcc9912af1c83019ccbe4723eaa7fe0a7deea95d3f1f039c4c3bb7bf78a167",
+          "deploy/host/soi-refresh-watch.sh": "db3d22566155389af33f65b34519f3d31cea34e13b8058097d03114fb62ccb0a",
+          "deploy/host/test-soi-refresh-watch.sh": "c76be201b9fee18a4a35cd17cfed0f5f7de3ae119701600008e5f7c102dd2cbd",
+          "tests/test_gate.py": "effabb16b160a18d935f7757ea2b6513204616a6ec2be339a29724726bb3f997",
+          "ui/template.html": "89fd91a99fba39879e7fbbe189f1c46ce07cb4d233dfe8f79a40a85395b2ba4e"
+        },
+        "required_reviewers": [
+          "SaurabhVermaIN"
+        ],
+        "required_controls": [
+          "exact-head-and-file-sha256",
+          "no-apply-from-pull-request",
+          "plan-apply-separation",
+          "owner-gate-d-before-install",
+          "previous-dataset-preserved-on-failure"
+        ],
+        "risk": "critical"
       }
     ],
     "pr_consolidation_policy": {
