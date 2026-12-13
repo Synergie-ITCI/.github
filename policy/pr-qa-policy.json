@@ -3043,6 +3043,27 @@
       "relaxations": [
         "diff_size"
       ]
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/roadsense-production-dashboard",
+      "repository_id": 1426678649,
+      "pr_number": 187,
+      "expected_head_sha": "970fad6f7a674c2222e1676b3bad85601502657b",
+      "expected_base_sha": "cbb2f8c797e4e45684147706a6f08c3ec24db2e8",
+      "head_ref": "promote/parliamentary-intelligence-main",
+      "base_ref": "main",
+      "allowed_effective_additions": 5233,
+      "allowed_changed_files": 25,
+      "minimum_changed_files": 25,
+      "purpose": "One-time exact-content size authorization for RoadSense Parliamentary Intelligence PR #187. Preserve source-review and classification evidence; raw patch SHA-256 3865b6fdb0b3791c2f40863d7e40d5dcfa82d23d50869e06637c496d0d06a74b. Relax only the 5,000 effective-addition diff-size threshold to 5,233 for this exact 25-file head/base. All other PR-QA, security, review, Gate C and Gate D controls remain mandatory. This grants no merge or deployment authority.",
+      "issued_at": "2026-12-13T04:31:22Z",
+      "expires_after": "2026-12-14T03:31:22Z",
+      "authorization_id": "8bfbe6b2-3d91-4376-81fc-5e79850f230f",
+      "required_pr_body_marker": "ROADSENSE-PR187-EXACT-SIZE-8BFBE6B2",
+      "relaxations": [
+        "diff_size"
+      ]
     }
   ]
 }
