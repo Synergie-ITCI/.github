@@ -471,10 +471,11 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             and row.get("pr_number") == 10
         )
         current["governance"]["critical_infrastructure_paths"].remove(scholarship_exception)
-        # So do its promotions, PR #12 and PR #13.
+        # So do its promotions, PR #12 and PR #13, and PR #14's separately
+        # reviewed, separately tested refresh-now-button exception.
         for row in list(current["governance"]["critical_infrastructure_paths"]):
             if (row.get("repository") == "Synergie-ITCI/scholarship-ops-intelligence"
-                    and row.get("pr_number") in (12, 13)):
+                    and row.get("pr_number") in (12, 13, 14)):
                 current["governance"]["critical_infrastructure_paths"].remove(row)
         self.assertEqual(current, previous)
 
