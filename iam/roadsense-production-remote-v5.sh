@@ -141,6 +141,7 @@ print("ROADSENSE_SEMANTIC_ADMIN_TOKEN_SHA256="+hashlib.sha256(p["token"].encode(
 print("ROADSENSE_SEMANTIC_ADMIN_TOKEN_EXPIRES_AT="+str(p["expires_at"]))' > "$tmp_dir/admin.env"
 cat > "$tmp_dir/runtime.env" <<EOF
 ROADSENSE_PARLIAMENTARY_ROOT=$parliamentary_dir
+ROADSENSE_PARLIAMENTARY_DB=$parliamentary_dir/publication/current.sqlite
 ROADSENSE_SEMANTIC_ENABLED=0
 ROADSENSE_SEMANTIC_QUOTA_DB=$quota_db
 ROADSENSE_SEMANTIC_MODEL=gpt-6-luna

@@ -9,15 +9,15 @@ mount at that path, so the refresh control remains unavailable.
 
 The v12 host script creates the directory only if absent, requires a real
 directory owned by UID/GID `10001:10001` with mode `0700`, binds that same path
-into the candidate container, sets `ROADSENSE_PARLIAMENTARY_ROOT`, and verifies
+into the candidate container, sets `ROADSENSE_PARLIAMENTARY_ROOT` and the reviewed snapshot path, and verifies
 that the application recognizes an explicit writable mount. It does not copy
 production credentials into that directory or alter the identity and semantic
 mounts. Existing containers and public Caddy routing are unchanged until the
 normal governed container switch.
 
-The new fixed SSM document embeds the exact 15,904-byte host script from
+The new fixed SSM document embeds the exact 15,977-byte host script from
 RoadSense PR #197, SHA-256
-`95954a171e3cd0c5eaa485d11d49ec7ecdc20cd972373f141ba17dbf0842813f`.
+`a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2`.
 The central workflow requires this hash and SSM document version 3. Its
 deployment trust changes only the workflow tag ref from v11 to v12; the SSM
 target and IAM action/resource policy remain unchanged. Document version 2,

@@ -57,7 +57,7 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
     def test_v3_version3_mounts_only_durable_parliamentary_state(self):
         script = (ROOT / "iam/roadsense-production-remote-v5.sh").read_bytes()
         script_sha = hashlib.sha256(script).hexdigest()
-        self.assertEqual(script_sha, "95954a171e3cd0c5eaa485d11d49ec7ecdc20cd972373f141ba17dbf0842813f")
+        self.assertEqual(script_sha, "a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2")
         document = json.loads((ROOT / "iam/roadsense-production-command-v3-version3.json").read_text())
         self.assertEqual(set(document["parameters"]), {"ReleaseJsonBase64"})
         (command,) = document["mainSteps"][0]["inputs"]["runCommand"]
@@ -67,6 +67,7 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         self.assertIn(script_sha, command)
         self.assertIn(b"parliamentary_dir='/var/lib/roadsense/parliamentary'", script)
         self.assertIn(b'ROADSENSE_PARLIAMENTARY_ROOT=$parliamentary_dir', script)
+        self.assertIn(b'ROADSENSE_PARLIAMENTARY_DB=$parliamentary_dir/publication/current.sqlite', script)
         self.assertIn(b'--mount "type=bind,src=$parliamentary_dir,dst=$parliamentary_dir"', script)
         self.assertIn(b"test \"$(stat -c '%u:%g:%a' \"$parliamentary_dir\")\" = '10001:10001:700'", script)
         self.assertIn(b'from identity.parliamentary_jobs import configured_root', script)
@@ -131,7 +132,7 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/roadsense-controlled-release.yml").read_text()
         policy = json.loads((ROOT / "iam/roadsense-deploy-policy.json").read_text())
         trust = json.loads((ROOT / "iam/roadsense-deploy-trust.json").read_text())
-        self.assertIn("'95954a171e3cd0c5eaa485d11d49ec7ecdc20cd972373f141ba17dbf0842813f'", workflow)
+        self.assertIn("'a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2'", workflow)
         self.assertIn("--document-version 3", workflow)
         self.assertIn("--document-name RoadSense-GateD-Production-Command-v3", workflow)
         self.assertNotIn("AWS-RunShellScript", workflow)

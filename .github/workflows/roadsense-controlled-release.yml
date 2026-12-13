@@ -123,7 +123,7 @@ jobs:
           set -euo pipefail
           bash -n .github/scripts/roadsense-production-remote.sh
           test -x .github/scripts/roadsense-production-remote.sh
-          printf '%s  %s\n' '95954a171e3cd0c5eaa485d11d49ec7ecdc20cd972373f141ba17dbf0842813f' \
+          printf '%s  %s\n' 'a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2' \
             .github/scripts/roadsense-production-remote.sh | sha256sum -c -
       - name: Resolve exact central revision for pre-OIDC recheck
         id: central
