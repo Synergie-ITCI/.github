@@ -123,7 +123,7 @@ jobs:
           set -euo pipefail
           bash -n .github/scripts/roadsense-production-remote.sh
           test -x .github/scripts/roadsense-production-remote.sh
-          printf '%s  %s\n' '0e59297e65db453ed5dbce6830c80de3755442419d9bf641c306c59934c68140' \
+          printf '%s  %s\n' '95954a171e3cd0c5eaa485d11d49ec7ecdc20cd972373f141ba17dbf0842813f' \
             .github/scripts/roadsense-production-remote.sh | sha256sum -c -
       - name: Resolve exact central revision for pre-OIDC recheck
         id: central
@@ -181,7 +181,7 @@ jobs:
           command_id="$(aws ssm send-command \
             --instance-ids mi-0dade13fd68d1b435 \
             --document-name RoadSense-GateD-Production-Command-v3 \
-            --document-version 2 \
+            --document-version 3 \
             --comment "RoadSense Gate D $GITHUB_RUN_ID" \
             --parameters file://ssm-parameters.json \
             --query 'Command.CommandId' --output text)"
