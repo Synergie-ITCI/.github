@@ -1,4 +1,4 @@
-"""Scholarship Intelligence resolves to the release that carries its PR 10 exception."""
+"""Scholarship Intelligence resolves to the release that carries its PR 12 and PR 13 exceptions."""
 
 import json
 import sys
@@ -16,8 +16,8 @@ class ScholarshipOpsQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/scholarship-ops-intelligence")
-        self.assertEqual(release, "pr-qa-v1-rc554")
-        self.assertEqual(entry, {"commit": "c063975e61df6e8f6612948078921d65921056d1"})
+        self.assertEqual(release, "pr-qa-v1-rc555")
+        self.assertEqual(entry, {"commit": "83b608cacbe91350a8b5bbbd600652497ec989bf"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
