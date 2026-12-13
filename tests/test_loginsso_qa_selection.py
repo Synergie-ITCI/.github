@@ -16,8 +16,8 @@ class LoginssoQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/LoginSSO")
-        self.assertEqual(release, "pr-qa-v1-rc553")
-        self.assertEqual(entry, {"commit": "bc5189fe3d6513975a2c0260341d395211164b27"})
+        self.assertEqual(release, "pr-qa-v1-rc554")
+        self.assertEqual(entry, {"commit": "c063975e61df6e8f6612948078921d65921056d1"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
