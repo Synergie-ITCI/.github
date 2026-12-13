@@ -59,7 +59,7 @@ REHEARSAL = "database/release/rehearsal/"
 REHEARSAL_FILES = {
     "seed.sql": "83f22e189fd13c874e4163f5c360d6dbeefc3412986a2ab73ec3206413c444cb",
     "old-write.sql": "cf5731d0774b2e834d206ddacc89325efdb2abad09d03f0cdea53c41ed73dabe",
-    "probe.php": "8a15cc51ca02e21e4fc8b06b99ec83bfeebcb6622b9ca34676b8e5ff56322bcf",
+    "probe.php": "4901cde2847bfcbb49f368ba3df024a69454bfccd2d61d8f458d8c6c07656984",
 }
 ROWS = re.compile(r"\s*(INSERT|REPLACE|UPDATE|DELETE|LOAD)\b", re.IGNORECASE)
 MIGRATION_ROWS = re.compile(r"INSERT INTO `migrations` (\([^)]*\) )?VALUES ")

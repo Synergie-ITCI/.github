@@ -462,6 +462,13 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(dhansamvaad_alignment["relaxations"], ["diff_size"])
         current["one_time_baseline_alignments"].remove(dhansamvaad_alignment)
+        # Scholarship Intelligence PR #10 has its own separately tested exact-file exception.
+        scholarship_exception = next(
+            row for row in current["governance"]["critical_infrastructure_paths"]
+            if row.get("repository") == "Synergie-ITCI/scholarship-ops-intelligence"
+            and row.get("pr_number") == 10
+        )
+        current["governance"]["critical_infrastructure_paths"].remove(scholarship_exception)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
