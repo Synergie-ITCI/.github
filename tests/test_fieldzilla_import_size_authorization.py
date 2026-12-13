@@ -471,6 +471,11 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             and row.get("pr_number") == 10
         )
         current["governance"]["critical_infrastructure_paths"].remove(scholarship_exception)
+        # So do its promotions, PR #12 and PR #13.
+        for row in list(current["governance"]["critical_infrastructure_paths"]):
+            if (row.get("repository") == "Synergie-ITCI/scholarship-ops-intelligence"
+                    and row.get("pr_number") in (12, 13)):
+                current["governance"]["critical_infrastructure_paths"].remove(row)
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
