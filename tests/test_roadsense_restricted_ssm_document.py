@@ -54,6 +54,27 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         self.assertIn(b"! grep -qi '^www-authenticate:'", script)
         self.assertIn(b"on_exit", script)
 
+    def test_v3_version3_mounts_only_durable_parliamentary_state(self):
+        script = (ROOT / "iam/roadsense-production-remote-v5.sh").read_bytes()
+        script_sha = hashlib.sha256(script).hexdigest()
+        self.assertEqual(script_sha, "a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2")
+        document = json.loads((ROOT / "iam/roadsense-production-command-v3-version3.json").read_text())
+        self.assertEqual(set(document["parameters"]), {"ReleaseJsonBase64"})
+        (command,) = document["mainSteps"][0]["inputs"]["runCommand"]
+        encoded = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d", command)
+        self.assertIsNotNone(encoded)
+        self.assertEqual(base64.b64decode(encoded.group(1), validate=True), script)
+        self.assertIn(script_sha, command)
+        self.assertIn(b"parliamentary_dir='/var/lib/roadsense/parliamentary'", script)
+        self.assertIn(b'ROADSENSE_PARLIAMENTARY_ROOT=$parliamentary_dir', script)
+        self.assertIn(b'ROADSENSE_PARLIAMENTARY_DB=$parliamentary_dir/publication/current.sqlite', script)
+        self.assertIn(b'--mount "type=bind,src=$parliamentary_dir,dst=$parliamentary_dir"', script)
+        self.assertIn(b"test \"$(stat -c '%u:%g:%a' \"$parliamentary_dir\")\" = '10001:10001:700'", script)
+        self.assertIn(b'from identity.parliamentary_jobs import configured_root', script)
+        self.assertIn(b"edge_deadline=$((SECONDS + 45))", script)
+        self.assertIn(b"test \"$edge_ready\" = '1'", script)
+        self.assertNotIn(b'--network host', script)
+
     def test_fixed_script_and_bounded_parameter(self):
         document = json.loads(DOCUMENT.read_text())
         source = SCRIPT.read_bytes()
@@ -111,8 +132,8 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/roadsense-controlled-release.yml").read_text()
         policy = json.loads((ROOT / "iam/roadsense-deploy-policy.json").read_text())
         trust = json.loads((ROOT / "iam/roadsense-deploy-trust.json").read_text())
-        self.assertIn("'0e59297e65db453ed5dbce6830c80de3755442419d9bf641c306c59934c68140'", workflow)
-        self.assertIn("--document-version 2", workflow)
+        self.assertIn("'a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2'", workflow)
+        self.assertIn("--document-version 3", workflow)
         self.assertIn("--document-name RoadSense-GateD-Production-Command-v3", workflow)
         self.assertNotIn("AWS-RunShellScript", workflow)
         self.assertNotIn("AWS-RunShellScript", json.dumps(policy))
@@ -124,7 +145,7 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         claims = trust["Statement"][0]["Condition"]["StringEquals"]
         self.assertEqual(
             claims["token.actions.githubusercontent.com:job_workflow_ref"],
-            "Synergie-ITCI/.github/.github/workflows/roadsense-controlled-release.yml@refs/tags/roadsense-gate-d-v11",
+            "Synergie-ITCI/.github/.github/workflows/roadsense-controlled-release.yml@refs/tags/roadsense-gate-d-v12",
         )
         self.assertEqual(
             claims["token.actions.githubusercontent.com:sub"],
