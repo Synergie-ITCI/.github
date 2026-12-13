@@ -99,6 +99,14 @@
       "ruleset_updated_at": "2026-12-13T14:28:48.157+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-controlled-release.yml"]
+    },
+    "roadsense-gate-d-v12": {
+      "commit": "ff0073b61ab093ab9c566beebb1fbff4d559517b",
+      "tag_object": "863f405c5967ffb04beb8d625af224768fc135d2",
+      "ruleset_id": 25809829,
+      "ruleset_updated_at": "2026-12-13T19:38:18.075+05:30",
+      "bypass_actors": [],
+      "workflows": ["roadsense-controlled-release.yml"]
     }
   },
   "tag_protection_policies": {
