@@ -10,7 +10,7 @@ POLICY = json.loads((ROOT / "policy/pr-qa-policy.json").read_text())
 REPOSITORY = "Synergie-ITCI/scholarship-ops-intelligence"
 ENTRIES = [
     row for row in POLICY["governance"]["critical_infrastructure_paths"]
-    if row.get("repository") == REPOSITORY
+    if row.get("repository") == REPOSITORY and row.get("pr_number") == 10
 ]
 
 
