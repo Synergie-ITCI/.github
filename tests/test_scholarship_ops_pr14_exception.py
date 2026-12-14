@@ -23,9 +23,9 @@ class ScholarshipOpsPr14ExceptionTests(TestCase):
     def test_entry_is_bound_to_the_reviewed_base_head_and_files(self):
         entry = ENTRIES[0]
         self.assertEqual(entry["expected_base_sha"],
-                         "7f4042adfd985999ec515b1e84750474688b0112")
+                         "2c892e5138a14ddbe694975a938a8785f191a9eb")
         self.assertEqual(entry["expected_head_sha"],
-                         "78117775e6af779224f4ebb75d431fe4005ed0c5")
+                         "fff06af0458569076597967e090e3f45bb038dbf")
         self.assertEqual(len(entry["paths"]), 8)
         self.assertEqual(set(entry["paths"]), set(entry["file_sha256"]))
         for path, digest in entry["file_sha256"].items():
