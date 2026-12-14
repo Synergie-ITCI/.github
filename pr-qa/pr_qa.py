@@ -73,10 +73,12 @@ from scholarships_gate_d_contract import verify_gate_d_owner_receipt as verify_s
 from scholarships_gate_d_contract import verify_gate_d_ssm_shell_fix as verify_scholarships_gate_d_ssm_shell_fix
 from risk_contract import assess_risk_contracts
 from adapters.base import (
+    BLOCKING_STATUSES,
     FAIL,
     MANDATORY_GATES,
     PASS,
     SKIP,
+    WAIVED,
     WARNING,
     CheckResult,
     PRContext,
@@ -359,6 +361,8 @@ def main() -> int:
     if args.static_only or static_failed:
         if static_failed and not args.static_only:
             add_phase_skips(results, "Phase 1 static preflight failed; no repository-controlled commands were executed.")
+        results, waiver_records = apply_finding_waivers(ctx, results, git_context)
+        write_finding_waiver_audit(args, ctx, waiver_records)
         summary = summarize(results, technologies, ctx, git_context)
         write_emergency_override_audit(args, summary, results, ctx, git_context)
         write_reports(args, summary, results, ctx)
@@ -374,6 +378,8 @@ def main() -> int:
         results.extend(sandboxed_results)
         write_technical_baseline_if_passed(args.technical_baseline_out, ctx, git_context, technologies, policy, Path(args.policy), results)
     results.extend(run_governance(ctx, results, args))
+    results, waiver_records = apply_finding_waivers(ctx, results, git_context)
+    write_finding_waiver_audit(args, ctx, waiver_records)
     summary = summarize(results, technologies, ctx, git_context)
     write_emergency_override_audit(args, summary, results, ctx, git_context)
     write_reports(args, summary, results, ctx)
@@ -7582,6 +7588,8 @@ def aggregate_status(results: list[CheckResult]) -> str:
         return FAIL
     if WARNING in statuses:
         return WARNING
+    if WAIVED in statuses:
+        return WAIVED
     if PASS in statuses:
         return PASS
     return SKIP
@@ -7790,6 +7798,214 @@ def emergency_override_digest(record: dict[str, Any]) -> str:
     payload = {key: value for key, value in record.items() if key != "record_sha256"}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+# --- Scoped finding waiver ---------------------------------------------------
+#
+# A narrowly-scoped, non-emergency exception for a single gate on a single PR,
+# bound to the exact commit and the exact current finding set. Unlike the
+# Emergency Administrative Override above (audit-only, never changes a
+# status), this mechanism can turn one named gate's blocking FAIL into WAIVED,
+# but only when every one of the following, independently verified, line up:
+#   - the signed-approval artifact is a real GitHub PR comment (fetched fresh
+#     from the API, never trusted from the event payload or an env var),
+#   - its author is on the same authorized_actors allowlist the Emergency
+#     Override already uses,
+#   - repository, PR number, and commit SHA match exactly,
+#   - the named gate's current finding fingerprint matches exactly, and
+#   - the waiver has not expired.
+# Any mismatch leaves the gate's results untouched (fails closed). Only
+# CheckResults whose .gate equals the one named in the comment are ever
+# touched, so a waiver for one gate cannot affect any other gate's status.
+
+WAIVER_COMMENT_MARKER = "PR-QA-FINDING-WAIVER"
+WAIVER_COMMENT_PATTERN = re.compile(
+    r"```pr-qa-finding-waiver\s*\n(?P<body>.*?)\n```",
+    re.DOTALL,
+)
+
+
+def finding_waiver_policy(ctx: PRContext) -> dict[str, Any]:
+    return dict(ctx.policy.get("finding_waiver", {}) or {})
+
+
+def gate_finding_fingerprint(results: list[CheckResult], gate: str) -> str:
+    """Deterministic hash of a gate's current findings; any change invalidates a waiver bound to it."""
+    rows = sorted(
+        (result.status, result.message, tuple(result.details))
+        for result in results
+        if result.gate == gate
+    )
+    encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def parse_finding_waiver_comment(body: str) -> dict[str, str] | None:
+    match = WAIVER_COMMENT_PATTERN.search(body or "")
+    if not match:
+        return None
+    fields: dict[str, str] = {}
+    for line in match.group("body").splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        fields[key.strip().lower()] = value.strip()
+    return fields
+
+
+def fetch_finding_waiver_comments(ctx: PRContext) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetch PR issue comments fresh from the GitHub API. Never reads the waiver from the event payload or an env var."""
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    pr_number = extract_pr_number(ctx.event)
+    if not token or not repository or not pr_number:
+        return [], ["No GitHub token, repository, or PR number available to fetch waiver comments."]
+    errors: list[str] = []
+    comments: list[dict[str, Any]] = []
+    for page in range(1, 11):
+        rows = github_api_get(
+            f"https://api.github.com/repos/{repository}/issues/{pr_number}/comments?per_page=100&page={page}",
+            token, errors,
+        )
+        if not isinstance(rows, list):
+            errors.append("PR comments are unavailable for waiver verification.")
+            break
+        comments.extend(rows)
+        if len(rows) < 100:
+            break
+    else:
+        errors.append("PR comment history exceeds bounded readback for waiver verification.")
+    return comments, errors
+
+
+def evaluate_finding_waiver(
+    ctx: PRContext,
+    results: list[CheckResult],
+    comment: dict[str, Any],
+    fields: dict[str, str],
+    head_sha: str,
+    repository: str,
+    pr_number: Any,
+) -> dict[str, Any]:
+    """Check one parsed waiver comment against the exact PR/commit/gate/finding state. Returns an audit record."""
+    policy_override = ctx.policy.get("emergency_override", {}) or finding_waiver_policy(ctx)
+    authorized_actors = set((ctx.policy.get("emergency_override", {}) or {}).get("authorized_actors", [])) | set(
+        finding_waiver_policy(ctx).get("authorized_actors", [])
+    )
+    author_login = str(((comment.get("user") or {}).get("login")) or "")
+    author_id = (comment.get("user") or {}).get("id")
+
+    reasons: list[str] = []
+    gate = fields.get("gate", "")
+    if author_login not in authorized_actors:
+        reasons.append(f"comment author {author_login or 'unknown'} is not an authorized waiver approver")
+    if fields.get("repository", "") != repository:
+        reasons.append("waiver repository does not match this run's repository")
+    if str(fields.get("pr", "")) != str(pr_number):
+        reasons.append("waiver PR number does not match this run's PR")
+    if fields.get("commit", "") != head_sha:
+        reasons.append("waiver commit does not match the exact reviewed head SHA")
+    if gate not in {display for _, display in GATE_ORDER}:
+        reasons.append(f"gate {gate!r} is not a recognized gate name")
+    current_fingerprint = gate_finding_fingerprint(results, gate) if gate else ""
+    if gate and fields.get("fingerprint", "") != current_fingerprint:
+        reasons.append("waiver finding fingerprint does not match the gate's current findings")
+    expires_at = fields.get("expires", "")
+    now = datetime.now(timezone.utc)
+    expired = False
+    try:
+        if expires_at and now > datetime.fromisoformat(expires_at.replace("Z", "+00:00")):
+            expired = True
+    except ValueError:
+        reasons.append(f"waiver expiry {expires_at!r} is not a valid ISO 8601 timestamp")
+    if expired:
+        reasons.append(f"waiver expired at {expires_at}")
+
+    matched = not reasons
+    return {
+        "schema_version": 1,
+        "type": "pr_qa_scoped_finding_waiver",
+        "matched": matched,
+        "rejection_reasons": reasons,
+        "gate": gate,
+        "repository": repository,
+        "pr_number": pr_number,
+        "commit_sha": head_sha,
+        "finding_fingerprint": current_fingerprint,
+        "approver_login": author_login,
+        "approver_id": author_id,
+        "comment_id": comment.get("id"),
+        "comment_url": comment.get("html_url", ""),
+        "reason": redact(fields.get("reason", "")),
+        "expires": expires_at,
+        "authorized_actors": sorted(authorized_actors),
+        "timestamp": now.isoformat().replace("+00:00", "Z"),
+    }
+
+
+def apply_finding_waivers(
+    ctx: PRContext,
+    results: list[CheckResult],
+    git_context: dict[str, Any],
+) -> tuple[list[CheckResult], list[dict[str, Any]]]:
+    """Run before summarize(). Rewrites only the CheckResults of a gate with a fully verified waiver; every other result, and every rejected or non-matching attempt, passes through unchanged."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    pr_number = extract_pr_number(ctx.event)
+    head_sha = resolve_head_sha(ctx.repo, git_context)
+    comments, fetch_errors = fetch_finding_waiver_comments(ctx)
+    audit_records: list[dict[str, Any]] = []
+    if fetch_errors or not comments:
+        for error in fetch_errors:
+            audit_records.append({
+                "schema_version": 1,
+                "type": "pr_qa_scoped_finding_waiver",
+                "matched": False,
+                "rejection_reasons": [error],
+            })
+        return results, audit_records
+
+    matched_gates: dict[str, dict[str, Any]] = {}
+    for comment in comments:
+        fields = parse_finding_waiver_comment(str(comment.get("body") or ""))
+        if fields is None:
+            continue
+        record = evaluate_finding_waiver(ctx, results, comment, fields, head_sha, repository, pr_number)
+        audit_records.append(record)
+        if record["matched"]:
+            matched_gates[record["gate"]] = record
+
+    if not matched_gates:
+        return results, audit_records
+
+    rewritten: list[CheckResult] = []
+    for result in results:
+        record = matched_gates.get(result.gate)
+        if record is None or result.status not in BLOCKING_STATUSES:
+            rewritten.append(result)
+            continue
+        rewritten.append(
+            CheckResult(
+                gate=result.gate,
+                status=WAIVED,
+                message=f"{result.message} (waived: {record['reason'] or 'see waiver record'})",
+                details=result.details,
+                technology=result.technology,
+                score=result.score,
+                blocking=False,
+            )
+        )
+    return rewritten, audit_records
+
+
+def write_finding_waiver_audit(args: argparse.Namespace, ctx: PRContext, audit_records: list[dict[str, Any]]) -> None:
+    if not audit_records:
+        return
+    out_dir = Path(args.out).parent if args.out else Path(".")
+    out_path = out_dir / "pr-qa-finding-waivers.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"schema_version": 1, "records": audit_records}
+    out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def render_markdown_report(summary: dict[str, Any], results: list[CheckResult], *, failure_summary: str = "") -> str:
