@@ -557,8 +557,8 @@
       {
         "repository": "Synergie-ITCI/scholarship-ops-intelligence",
         "pr_number": 14,
-        "expected_base_sha": "7209ee48bc79837cfc68023be651b3fa5e03e2fb",
-        "expected_head_sha": "57b33220038eb80b4b75251f2a4a4a22f0650b8a",
+        "expected_base_sha": "7f4042adfd985999ec515b1e84750474688b0112",
+        "expected_head_sha": "78117775e6af779224f4ebb75d431fe4005ed0c5",
         "paths": [
           "deploy/gate/src/Gate.php",
           "deploy/gate/test-local.sh",
@@ -577,7 +577,7 @@
           "deploy/host/soi-refresh-watch.sh": "db3d22566155389af33f65b34519f3d31cea34e13b8058097d03114fb62ccb0a",
           "deploy/host/test-soi-refresh-watch.sh": "c76be201b9fee18a4a35cd17cfed0f5f7de3ae119701600008e5f7c102dd2cbd",
           "tests/test_gate.py": "effabb16b160a18d935f7757ea2b6513204616a6ec2be339a29724726bb3f997",
-          "ui/template.html": "89fd91a99fba39879e7fbbe189f1c46ce07cb4d233dfe8f79a40a85395b2ba4e"
+          "ui/template.html": "57777f01b1e0b7c0ffd8369534ef21372455630956a571e706cb3a97e3baf7ec"
         },
         "required_reviewers": [
           "SaurabhVermaIN"
