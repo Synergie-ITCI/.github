@@ -3174,6 +3174,27 @@
       "relaxations": [
         "diff_size"
       ]
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/roadsense-production-dashboard",
+      "repository_id": 1426678649,
+      "pr_number": 214,
+      "expected_head_sha": "7ec554ec93ebbdbc5665db24546292af7506beec",
+      "expected_base_sha": "7cc0e936da2bb1e0252864d18cc3411dd7ba0b6e",
+      "head_ref": "feature/morth-2025-integration",
+      "base_ref": "development",
+      "allowed_effective_additions": 66331,
+      "allowed_changed_files": 189,
+      "minimum_changed_files": 189,
+      "purpose": "One-time exact-head size review for RoadSense PR #214: 29,163 independently certified MoRTH 2025 direct observations, 87 derived severity observations, 50 checksum-bound candidate/manifest pairs, source validators and the 116-reference completeness ledger. This report-wide data and certification evidence must stay with the same reviewed candidate; splitting it would detach source-cell decisions from the exact PR head and fragment the existing governed branch/PR. Relax only diff_size for exactly 66,331 effective additions and 189 files. All security, data-integrity, testing, review, publication, merge, Gate C and Gate D controls remain mandatory. This grants no data publication, merge or deployment authority.",
+      "issued_at": "2026-12-14T21:20:42Z",
+      "expires_after": "2026-12-15T20:20:42Z",
+      "authorization_id": "7604a17b-bd9c-424c-9515-fd5cdd53c85c",
+      "required_pr_body_marker": "ROADSENSE-PR214-EXACT-HEAD-SIZE-7604A17B",
+      "relaxations": [
+        "diff_size"
+      ]
     }
   ]
 }
