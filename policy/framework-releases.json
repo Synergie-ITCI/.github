@@ -72,7 +72,7 @@
       "commit": "cf381719c434e0b8ced9fceaa1b8dd9c3ed17847",
       "tag_object": "b3cb33b63d30334c6454ef52c44214bff9cb4e67",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-controlled-release.yml"]
     },
@@ -80,7 +80,7 @@
       "commit": "011093719f2a8a50a7b5aeafa42b076fa75f38ab",
       "tag_object": "991f8e53197c1d0d2cf31abf5f448fa1cc62a2ab",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-build-release.yml", "roadsense-controlled-release.yml"]
     },
@@ -88,7 +88,7 @@
       "commit": "383ab99972d89c75d4521274498f035b7ed70b06",
       "tag_object": "e0920ae811a2ca760f044427baeb24128f94ec25",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-build-release.yml", "roadsense-controlled-release.yml"]
     },
@@ -96,7 +96,7 @@
       "commit": "75dc6b853c8f95c474aa2f01a21658b2109d4a5a",
       "tag_object": "49882294677e85ab3a72cb9ea4ab0e3b3fe9dbe7",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-controlled-release.yml"]
     },
@@ -104,7 +104,7 @@
       "commit": "ff0073b61ab093ab9c566beebb1fbff4d559517b",
       "tag_object": "863f405c5967ffb04beb8d625af224768fc135d2",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-controlled-release.yml"]
     },
@@ -112,9 +112,17 @@
       "commit": "ba1a1fff6cab742001a94fc111728c92d0eee822",
       "tag_object": "4533acd714745210ac13ca1a8024d542d57771db",
       "ruleset_id": 25809829,
-      "ruleset_updated_at": "2026-12-15T15:38:32.085+05:30",
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
       "bypass_actors": [],
       "workflows": ["roadsense-build-release.yml", "roadsense-controlled-release.yml"]
+    },
+    "roadsense-gate-d-v14": {
+      "commit": "e385c83301d8f4a9bb0eeeeec59711ae93c74931",
+      "tag_object": "795f7a98a8761423071317cf431cc038f703c755",
+      "ruleset_id": 25809829,
+      "ruleset_updated_at": "2026-12-15T18:30:34.134+05:30",
+      "bypass_actors": [],
+      "workflows": ["roadsense-build-release.yml"]
     }
   },
   "tag_protection_policies": {
