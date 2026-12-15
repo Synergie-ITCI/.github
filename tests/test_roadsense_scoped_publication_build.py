@@ -39,7 +39,26 @@ class ScopedBuildTests(unittest.TestCase):
         self.assertLess(workflow.index("Run complete historical regression suite"),
                         workflow.index("Test exact candidate publication and Ask Data safeguards"))
         self.assertLess(workflow.index("Test exact candidate publication and Ask Data safeguards"),
-                        workflow.index("Build exact image with bundled approved database"))
+                        workflow.index("Build and clean-load the exact linux/amd64 image"))
+
+    def test_build_records_only_the_clean_loaded_configuration_id(self):
+        workflow = (ROOT / ".github/workflows/roadsense-build-release.yml").read_text()
+        steps = (
+            "docker buildx build --platform linux/amd64 --provenance=false --load",
+            "docker save \"$tag\" -o roadsense-image.tar",
+            "tar -xOf roadsense-image.tar manifest.json",
+            'test "sha256:${BASH_REMATCH[1]}" = "$built_id"',
+            'docker image rm "$tag"',
+            'docker load -i roadsense-image.tar',
+            'test "$loaded_id" = "$built_id"',
+            'printf \'%s\\n\' "$loaded_id" > image-id.txt',
+            "Upload immutable image archive to versioned private S3",
+        )
+        positions = [workflow.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("'linux/amd64'", workflow)
+        self.assertIn('"org.opencontainers.image.revision"', workflow)
+        self.assertIn('"org.synergie.roadsense.database.sha256"', workflow)
 
     def test_build_oidc_trust_pins_immutable_v13_workflow(self):
         trust = json.loads((ROOT / "iam/roadsense-build-trust.json").read_text())
