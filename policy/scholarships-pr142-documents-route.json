@@ -1,0 +1,14 @@
+{
+  "base_ref": "main",
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "2c5a1198aa67312d9b7159f35c85d573bece7a872112616378c74ea338948353",
+    "deploy/GATE_D_DOCUMENTS_ROUTE_BACKUP_DECISION.md": "e450eaad298b54b7729740098f5cbb7898a5d634d68723b9c437c9224cc5fe34",
+    "deploy/gate-d-owner-receipt.py": "c8b9f4e18d49c8b1844b7f00c756d9f651ee8da46cebd16fe416cd45ae63a2d8"
+  },
+  "head_ref": "feat/gate-d-myscholar-documents-route",
+  "head_sha": "00c8698d99248ddee6865eafe31ed990594a4fac",
+  "pr_number": 142,
+  "removed_paths": [],
+  "repository": "Synergie-ITCI/scholarships",
+  "technical_certification_owner": "SaurabhVermaIN"
+}
