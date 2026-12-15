@@ -1,0 +1,32 @@
+# RoadSense MoRTH 2025 exact candidate build proposal
+
+This change prepares the governed image builder for the data-owner-approved
+MoRTH 2025 candidate. It does not activate a new immutable central release,
+change AWS IAM, approve Gate C or Gate D, or deploy production.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Candidate SQLite SHA-256 | `8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6` |
+| Candidate S3 version | `IS5o9Ioe.bEcL2je1imaiuswUlw9h2.E` |
+| Historical SQLite SHA-256 | `5f26e3081b65b095389eeaeeb1871e27c001928138a71e1363a976a402731512` |
+| Historical S3 version | `llxUjX.WIAcZoPCnuCoBuZ3OsAJnXiwk` |
+| Publication policy SHA-256 | `b864c6166a4bbc0abf751ee0e126194712f7609b246370a603ae40cf33d95a56` |
+| Publication manifest SHA-256 | `86bead1e530031d45a686e4a6771a9af229e9507dd5ca9dbc055a96b66daf047` |
+
+The builder first runs the unchanged full historical suite against the exact
+historical fixture. It then downloads and hashes the approved 2025 candidate,
+runs candidate publication and integrity tests, and builds the image containing
+that candidate. Both S3 reads remain version scoped. The existing 231 historical
+publication decisions and all 11 quarantine rules remain enforced.
+
+Activation requires a separately reviewed immutable central tag and a matching
+OIDC trust update for `SynergieRoadSenseArtifactBuildRole`. The current trust is
+intentionally still pinned to `roadsense-gate-d-v10`: the proposed next tag does
+not exist yet. The tracked IAM policy change also requires a separately
+authorized exact AWS policy update. The RoadSense caller must pin the approved
+new tag only after that activation is verified.
+
+The current Gate D workflow, host script, SSM document, and deployment trust
+still pin the historical database/policy. They require a separate exact release
+review and cannot be used to deploy the MoRTH 2025 candidate as currently
+configured. The running service and baseline remain unchanged.

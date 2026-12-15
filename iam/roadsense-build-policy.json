@@ -13,6 +13,17 @@
       }
     },
     {
+      "Sid": "ReadOnlyApprovedMorth2025DatabaseVersion",
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::synergie-production-app-backups-918870682888-ap-south-1/applications/roadsense/release-candidates/8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6/road_safety_pilot.sqlite",
+      "Condition": {
+        "StringEquals": {
+          "s3:VersionId": "IS5o9Ioe.bEcL2je1imaiuswUlw9h2.E"
+        }
+      }
+    },
+    {
       "Sid": "WriteContentAddressedRoadSenseImagesOnly",
       "Effect": "Allow",
       "Action": ["s3:PutObject", "s3:PutObjectTagging", "s3:GetObjectVersion"],
