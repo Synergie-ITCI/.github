@@ -372,6 +372,13 @@ def check_production_capacity_plan(changes):
                     or after.get("instance_type") != "c6g.large"):
                 fail("capacity plan must update only the existing production host type")
             ignored = {"instance_type", "default_version", "latest_version"}
+            unknown = change["change"].get("after_unknown") or {}
+            if (before.get("default_version") != 1 or before.get("latest_version") != 1
+                    or after.get("default_version") is not None
+                    or after.get("latest_version") is not None
+                    or unknown.get("default_version") is not True
+                    or unknown.get("latest_version") is not True):
+                fail("capacity plan must create the next default and latest template version")
             if any(before.get(key) != after.get(key)
                    for key in set(before) | set(after) if key not in ignored):
                 fail("capacity plan changes another launch-template field")
@@ -384,10 +391,13 @@ def check_production_capacity_plan(changes):
                 fail("capacity plan must keep the existing two-host bounds")
             old = before.get("launch_template") or []
             new = after.get("launch_template") or []
+            unknown = (change["change"].get("after_unknown") or {}).get("launch_template") or []
             if (len(old) != 1 or len(new) != 1
+                    or len(unknown) != 1 or unknown[0].get("version") is not True
                     or old[0].get("id") != template_id
                     or new[0].get("id") != template_id
                     or old[0].get("version") != "1"
+                    or new[0].get("version") is not None
                     or {k: v for k, v in old[0].items() if k != "version"}
                        != {k: v for k, v in new[0].items() if k != "version"}):
                 fail("capacity plan must reference only the new production template version")

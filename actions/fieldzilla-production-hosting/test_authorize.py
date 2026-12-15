@@ -510,15 +510,17 @@ class PlanSafetyTest(unittest.TestCase):
 
     def capacity_plan(self):
         template_id = "lt-091c01b8d831cae36"
-        template_before = {"id": template_id, "instance_type": "c6g.medium", "image_id": "ami-current", "latest_version": 1}
-        template_after = {**template_before, "instance_type": "c6g.large", "latest_version": None}
+        template_before = {"id": template_id, "instance_type": "c6g.medium", "image_id": "ami-current", "default_version": 1, "latest_version": 1}
+        template_after = {**template_before, "instance_type": "c6g.large", "default_version": None, "latest_version": None}
         template = self.change("aws_launch_template.production", "aws_launch_template", ["update"], template_after)
         template["change"]["before"] = template_before
+        template["change"]["after_unknown"] = {"default_version": True, "latest_version": True}
         group_before = {"name": "fieldzilla-production-ecs", "min_size": 2, "max_size": 2,
                         "desired_capacity": 2, "launch_template": [{"id": template_id, "name": "production", "version": "1"}]}
         group_after = {**group_before, "launch_template": [{"id": template_id, "name": "production"}]}
         group = self.change("aws_autoscaling_group.production", "aws_autoscaling_group", ["update"], group_after)
         group["change"]["before"] = group_before
+        group["change"]["after_unknown"] = {"launch_template": [{"version": True}]}
         unchanged = self.change("aws_db_instance.production", "aws_db_instance", ["no-op"], {"instance_class": "db.t3.medium"})
         return [template, group, unchanged]
 
@@ -534,6 +536,10 @@ class PlanSafetyTest(unittest.TestCase):
             "other template field": [{**template, "change": {**template["change"], "after": {**template["change"]["after"], "image_id": "ami-other"}}}, group, unchanged],
             "scale out": [template, {**group, "change": {**group["change"], "after": {**group["change"]["after"], "desired_capacity": 3}}}, unchanged],
             "wrong template": [template, {**group, "change": {**group["change"], "after": {**group["change"]["after"], "launch_template": [{"id": "lt-other", "name": "production"}]}}}, unchanged],
+            "unchanged group version": [template, {**group, "change": {**group["change"], "after": {**group["change"]["after"], "launch_template": group["change"]["before"]["launch_template"]}}}, unchanged],
+            "unbound group version": [template, {**group, "change": {**group["change"], "after_unknown": {}}}, unchanged],
+            "unbound default version": [{**template, "change": {**template["change"], "after_unknown": {"latest_version": True}}}, group, unchanged],
+            "changed default version": [{**template, "change": {**template["change"], "after": {**template["change"]["after"], "default_version": 3}}}, group, unchanged],
             "database update": [template, group, self.change("aws_db_instance.production", "aws_db_instance", ["update"])],
             "alarm deletion": [template, group, self.change("aws_sns_topic_subscription.alert_email", "aws_sns_topic_subscription", ["delete"])],
             "template replacement": [{**template, "change": {**template["change"], "actions": ["delete", "create"]}}, group, unchanged],
