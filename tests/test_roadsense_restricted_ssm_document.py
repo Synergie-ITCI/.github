@@ -75,6 +75,26 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         self.assertIn(b"test \"$edge_ready\" = '1'", script)
         self.assertNotIn(b'--network host', script)
 
+    def test_v3_version4_binds_only_reviewed_morth_2025_candidate(self):
+        script = (ROOT / "iam/roadsense-production-remote-v6.sh").read_bytes()
+        expected_sha = "8243d2a2308b43d61a256269b5a4de92430c0e790d1d9662198da96dbe6c23b1"
+        self.assertEqual(hashlib.sha256(script).hexdigest(), expected_sha)
+        document = json.loads((ROOT / "iam/roadsense-production-command-v3-version4.json").read_text())
+        self.assertEqual(set(document["parameters"]), {"ReleaseJsonBase64"})
+        (command,) = document["mainSteps"][0]["inputs"]["runCommand"]
+        encoded = re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d", command)
+        self.assertIsNotNone(encoded)
+        self.assertEqual(base64.b64decode(encoded.group(1), validate=True), script)
+        self.assertIn(expected_sha, command)
+        self.assertIn(b"8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6", script)
+        self.assertIn(b"IS5o9Ioe.bEcL2je1imaiuswUlw9h2.E", script)
+        self.assertIn(b"45222", script)
+        self.assertIn(b"29163", script)
+        self.assertIn(b"87", script)
+        self.assertIn(b"edge_deadline=$((SECONDS + 45))", script)
+        self.assertIn(b"on_exit", script)
+        self.assertNotIn(b'--network host', script)
+
     def test_fixed_script_and_bounded_parameter(self):
         document = json.loads(DOCUMENT.read_text())
         source = SCRIPT.read_bytes()
@@ -132,8 +152,8 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/roadsense-controlled-release.yml").read_text()
         policy = json.loads((ROOT / "iam/roadsense-deploy-policy.json").read_text())
         trust = json.loads((ROOT / "iam/roadsense-deploy-trust.json").read_text())
-        self.assertIn("'a531bdf241b5d5b1bcc5940431f04ed35c5f919a4c875bceda29c042c2b6fdc2'", workflow)
-        self.assertIn("--document-version 3", workflow)
+        self.assertIn("'8243d2a2308b43d61a256269b5a4de92430c0e790d1d9662198da96dbe6c23b1'", workflow)
+        self.assertIn("--document-version 4", workflow)
         self.assertIn("--document-name RoadSense-GateD-Production-Command-v3", workflow)
         self.assertNotIn("AWS-RunShellScript", workflow)
         self.assertNotIn("AWS-RunShellScript", json.dumps(policy))
