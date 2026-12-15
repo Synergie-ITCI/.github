@@ -59,4 +59,3 @@ version, policy hash, 45,222 historical observations, and 29,163 direct plus
 87 derived 2025 published observations. Central merge alone does not create
 the SSM document version or activate an immutable workflow tag or OIDC trust.
 Those are separate reviewed release steps before Gate D.
-
