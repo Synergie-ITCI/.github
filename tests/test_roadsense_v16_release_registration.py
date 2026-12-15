@@ -20,6 +20,15 @@ class RoadSenseV16ReleaseRegistrationTests(unittest.TestCase):
             "workflows": ["roadsense-controlled-release.yml"],
         })
 
+    def test_complete_protected_ruleset_scope_has_one_live_timestamp(self):
+        releases = json.loads((ROOT / "policy/framework-releases.json").read_text())["gate_d_workflow_releases"]
+        scoped = {name: entry for name, entry in releases.items()
+                  if entry.get("ruleset_id") == 25809829}
+        self.assertEqual(set(scoped), {f"roadsense-gate-d-v{number}" for number in range(8, 17)})
+        self.assertEqual({entry["ruleset_updated_at"] for entry in scoped.values()},
+                         {"2026-12-15T23:08:02.112+05:30"})
+        self.assertTrue(all(entry["bypass_actors"] == [] for entry in scoped.values()))
+
 
 if __name__ == "__main__":
     unittest.main()

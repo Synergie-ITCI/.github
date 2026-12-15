@@ -15,7 +15,7 @@ class RoadSenseV15ReleaseRegistrationTests(unittest.TestCase):
             "commit": "2acd3338ad1f9b80cd2686dc0b5ba10a5cca68d9",
             "tag_object": "9c0d03ff13683e44c7feb7cfef425dc40a357ca3",
             "ruleset_id": 25809829,
-            "ruleset_updated_at": "2026-12-15T19:33:15.598+05:30",
+            "ruleset_updated_at": "2026-12-15T23:08:02.112+05:30",
             "bypass_actors": [],
             "workflows": ["roadsense-build-release.yml"],
         })
