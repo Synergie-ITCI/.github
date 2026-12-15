@@ -312,6 +312,40 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             [roadsense_pr216],
         )
         current["one_time_baseline_alignments"].remove(roadsense_pr216)
+        roadsense_pr222 = {
+            "enabled": True,
+            "repository": "Synergie-ITCI/roadsense-production-dashboard",
+            "repository_id": 1426678649,
+            "pr_number": 222,
+            "expected_head_sha": "9cd97167cf3f7532e419f240f3e4f0bfe52c3198",
+            "expected_base_sha": "ce4da18032ea8aefa0b56c579ea3789c043ccc90",
+            "head_ref": "staging",
+            "base_ref": "main",
+            "allowed_effective_additions": 66817,
+            "allowed_changed_files": 196,
+            "minimum_changed_files": 196,
+            "purpose": (
+                "One-time exact-head size review for RoadSense PR #222: promote the staged MoRTH 2025 candidate, "
+                "29,163 certified direct and 87 derived observations, 50 checksum-bound certification pairs, the "
+                "116-reference coverage ledger, exact publication policy, and protected v13 release callers from staging to main. "
+                "The 66,817 effective additions and 196 files are the integrated reviewed data and evidence scope; "
+                "splitting it would detach certification from the candidate. Relax only diff_size. Every security, "
+                "data-integrity, QA, review, Gate C, Gate D, backup and deployment control remains mandatory. "
+                "This grants no Gate C approval, main merge, production publication or deployment authority."
+            ),
+            "issued_at": "2026-12-15T10:32:18Z",
+            "expires_after": "2026-12-16T09:32:18Z",
+            "authorization_id": "3eb5179b-a1f8-4e04-a5b9-e133b3cc5e03",
+            "required_pr_body_marker": "ROADSENSE-PR222-EXACT-HEAD-SIZE-3EB5179B",
+            "relaxations": ["diff_size"],
+        }
+        self.assertEqual(
+            [entry for entry in current["one_time_baseline_alignments"]
+             if (entry.get("repository"), entry.get("pr_number")) ==
+             ("Synergie-ITCI/roadsense-production-dashboard", 222)],
+            [roadsense_pr222],
+        )
+        current["one_time_baseline_alignments"].remove(roadsense_pr222)
         current["one_time_baseline_alignments"] = [
             row for row in current["one_time_baseline_alignments"]
             if row.get("pr_number") not in (744, 754, 756, 772, 780, 783, 786, 787, 791, 798, 802, 804, 806, 808, 811, 814, 816, 819, 835, 840, 841, 844, 853, 857, 861, 865, 872, 877, 880, 883, 886, 889, 893, 913, 915, 923)
