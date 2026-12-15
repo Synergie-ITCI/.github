@@ -57,6 +57,7 @@ GATE_D_ISOLATED_UPLOAD_MANIFEST = Path(__file__).resolve().parents[1] / "policy/
 GATE_D_PR129_CURRENT_ROLLBACK_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr129-current-rollback.json"
 GATE_D_PR131_BOOTSTRAP_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr131-gate-d-bootstrap-v4.json"
 GATE_D_PR132_COMPILER_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr132-gate-d-v4-compiler.json"
+GATE_D_PR142_DOCUMENTS_ROUTE_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr142-documents-route.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
     127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
@@ -626,6 +627,57 @@ def verify_gate_d_pr129_current_rollback(repo: Path, changed: list[str], head: s
     if (f"ROLLBACK_SOURCE = '{source}'" not in receipt
             or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt):
         errors.append('PR #129 current rollback source or artifact changed')
+    return errors
+
+
+def verify_gate_d_pr142_documents_route(repo: Path, changed: list[str], head: str,
+                                        comments: list[dict[str, Any]],
+                                        controlled_workflow: bool,
+                                        base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the documents-route release's rollback/operation binding."""
+    manifest_path = GATE_D_PR142_DOCUMENTS_ROUTE_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/GATE_D_DOCUMENTS_ROUTE_BACKUP_DECISION.md',
+        'deploy/gate-d-owner-receipt.py',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 142 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref
+            or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #142 documents-route certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #142 documents-route changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #142 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #142 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    source = 'e6593f2b1d6dc2f7f73d9b712b5270cf906f8f10'
+    artifact = '6daab53b33ca897eb6295077c95657043d4d9621ad48ecfa10844efed6b6a2f5'
+    if (not controlled_workflow
+            or f'test "$EXPECTED_CURRENT" = {source}' not in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow):
+        errors.append('PR #142 protected Gate D execution boundary changed')
+    if (f"ROLLBACK_SOURCE = '{source}'" not in receipt
+            or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt
+            or "OPERATION = 'gate-d-documents-route-main'" not in receipt):
+        errors.append('PR #142 documents-route rollback source, artifact or operation changed')
     return errors
 
 
