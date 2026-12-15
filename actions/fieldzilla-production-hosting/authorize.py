@@ -98,6 +98,9 @@ def check_plan(path, phase):
     if phase == "production-monitoring":
         check_production_monitoring_plan(changes)
         return
+    if phase == "production-capacity":
+        check_production_capacity_plan(changes)
+        return
     shared = []
     creates = 0
     unchanged = 0
@@ -335,6 +338,62 @@ MONITORING_CREATES = {
     "aws_cloudwatch_log_metric_filter.worker_heartbeat": "aws_cloudwatch_log_metric_filter",
 }
 MONITORING_UPDATE = "aws_lb_target_group.api"
+
+
+def check_production_capacity_plan(changes):
+    """Permit only the reviewed two-host CPU increase; preserve every other resource."""
+    expected = {
+        "aws_launch_template.production": "aws_launch_template",
+        "aws_autoscaling_group.production": "aws_autoscaling_group",
+    }
+    seen = set()
+    template_id = "lt-091c01b8d831cae36"
+    for change in changes:
+        address = change["address"]
+        actions = change["change"]["actions"]
+        if change.get("previous_address") or change["change"].get("importing"):
+            fail(f"capacity plan contains a state move or import: {address}")
+        if "staging" in address.lower():
+            fail(f"staging resource in production capacity plan: {address}")
+        before = change["change"].get("before") or {}
+        after = change["change"].get("after") or {}
+        if actions == ["no-op"]:
+            if before != after:
+                fail(f"inconsistent capacity no-op: {address}")
+            continue
+        if actions != ["update"] or address not in expected or address in seen:
+            fail(f"unreviewed production capacity action: {address}: {actions}")
+        if change["type"] != expected[address]:
+            fail(f"unexpected capacity resource type: {address}")
+        seen.add(address)
+        if address == "aws_launch_template.production":
+            if (before.get("id") != template_id or after.get("id") != template_id
+                    or before.get("instance_type") != "c6g.medium"
+                    or after.get("instance_type") != "c6g.large"):
+                fail("capacity plan must update only the existing production host type")
+            ignored = {"instance_type", "default_version", "latest_version"}
+            if any(before.get(key) != after.get(key)
+                   for key in set(before) | set(after) if key not in ignored):
+                fail("capacity plan changes another launch-template field")
+        else:
+            if any(before.get(key) != after.get(key)
+                   for key in set(before) | set(after) if key != "launch_template"):
+                fail("capacity plan changes another Auto Scaling group field")
+            if any(before.get(key) != 2 or after.get(key) != 2
+                   for key in ("min_size", "max_size", "desired_capacity")):
+                fail("capacity plan must keep the existing two-host bounds")
+            old = before.get("launch_template") or []
+            new = after.get("launch_template") or []
+            if (len(old) != 1 or len(new) != 1
+                    or old[0].get("id") != template_id
+                    or new[0].get("id") != template_id
+                    or old[0].get("version") != "1"
+                    or {k: v for k, v in old[0].items() if k != "version"}
+                       != {k: v for k, v in new[0].items() if k != "version"}):
+                fail("capacity plan must reference only the new production template version")
+    if seen != set(expected):
+        fail("capacity plan must update exactly the production template and group")
+    print(json.dumps({"phase": "production-capacity", "updates": 2}, sort_keys=True))
 
 
 def check_production_monitoring_plan(changes):
@@ -647,7 +706,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--caller-sha", required=True)
     parser.add_argument("--workflow-tag", required=True)
-    parser.add_argument("--phase", required=True, choices=["phase1", "phase2", "production-bootstrap", "production-network-repair", "production-routing", "production-monitoring", "cleanup-protection", "cleanup-destroy", "cleanup-partial", "cleanup-interrupted", "cleanup-kms-residual"])
+    parser.add_argument("--phase", required=True, choices=["phase1", "phase2", "production-bootstrap", "production-network-repair", "production-routing", "production-monitoring", "production-capacity", "cleanup-protection", "cleanup-destroy", "cleanup-partial", "cleanup-interrupted", "cleanup-kms-residual"])
     parser.add_argument("--target", choices=["production", "rehearsal"], default="production")
     parser.add_argument("--expires-at")
     parser.add_argument("--resource-expires-at")
@@ -664,7 +723,7 @@ def main():
     require_identity(args)
     if args.target == "rehearsal" and (args.phase == "phase2" or not args.expires_at):
         fail("rehearsal requires an isolated phase and an exact expiry")
-    if args.target == "production" and args.phase not in {"phase1", "phase2", "production-bootstrap", "production-network-repair", "production-routing", "production-monitoring"}:
+    if args.target == "production" and args.phase not in {"phase1", "phase2", "production-bootstrap", "production-network-repair", "production-routing", "production-monitoring", "production-capacity"}:
         fail("production hosting cannot run rehearsal cleanup")
     if args.mode == "probe":
         probe_owner_comment(args)

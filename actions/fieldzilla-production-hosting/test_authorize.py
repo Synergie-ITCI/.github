@@ -508,6 +508,41 @@ class PlanSafetyTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 self.verify(changes, "production-monitoring")
 
+    def capacity_plan(self):
+        template_id = "lt-091c01b8d831cae36"
+        template_before = {"id": template_id, "instance_type": "c6g.medium", "image_id": "ami-current", "latest_version": 1}
+        template_after = {**template_before, "instance_type": "c6g.large", "latest_version": None}
+        template = self.change("aws_launch_template.production", "aws_launch_template", ["update"], template_after)
+        template["change"]["before"] = template_before
+        group_before = {"name": "fieldzilla-production-ecs", "min_size": 2, "max_size": 2,
+                        "desired_capacity": 2, "launch_template": [{"id": template_id, "name": "production", "version": "1"}]}
+        group_after = {**group_before, "launch_template": [{"id": template_id, "name": "production"}]}
+        group = self.change("aws_autoscaling_group.production", "aws_autoscaling_group", ["update"], group_after)
+        group["change"]["before"] = group_before
+        unchanged = self.change("aws_db_instance.production", "aws_db_instance", ["no-op"], {"instance_class": "db.t3.medium"})
+        return [template, group, unchanged]
+
+    def test_production_capacity_allows_only_existing_two_host_cpu_upgrade(self):
+        self.verify(self.capacity_plan(), "production-capacity")
+
+    def test_production_capacity_rejects_other_changes(self):
+        plan = self.capacity_plan()
+        template, group, unchanged = plan
+        variants = {
+            "missing group": [template, unchanged],
+            "wrong host size": [{**template, "change": {**template["change"], "after": {**template["change"]["after"], "instance_type": "c6g.xlarge"}}}, group, unchanged],
+            "other template field": [{**template, "change": {**template["change"], "after": {**template["change"]["after"], "image_id": "ami-other"}}}, group, unchanged],
+            "scale out": [template, {**group, "change": {**group["change"], "after": {**group["change"]["after"], "desired_capacity": 3}}}, unchanged],
+            "wrong template": [template, {**group, "change": {**group["change"], "after": {**group["change"]["after"], "launch_template": [{"id": "lt-other", "name": "production"}]}}}, unchanged],
+            "database update": [template, group, self.change("aws_db_instance.production", "aws_db_instance", ["update"])],
+            "alarm deletion": [template, group, self.change("aws_sns_topic_subscription.alert_email", "aws_sns_topic_subscription", ["delete"])],
+            "template replacement": [{**template, "change": {**template["change"], "actions": ["delete", "create"]}}, group, unchanged],
+            "staging change": [template, group, self.change("aws_s3_bucket.staging")],
+        }
+        for name, changes in variants.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.verify(changes, "production-capacity")
+
     def test_partial_recovery_preserves_unchanged_production_resources(self):
         unchanged = self.change("aws_lb_target_group.api", "aws_lb_target_group", ["no-op"], {"name": "pmp-production-api"})
         unchanged["change"]["before"] = unchanged["change"]["after"].copy()
@@ -652,13 +687,19 @@ class MonitoringPhaseWorkflowTests(unittest.TestCase):
         self.assertIn("alarm_emails='[\"saurabh.verma@synergie.in\"]'", self.source)
         self.assertEqual(self.source.count("@synergie.in"), 1)
         self.assertIn("alarm_emails='[]'", self.source)
-        self.assertIn('if [ "${PHASE}" = production-monitoring ]; then alarm_emails=', self.source)
+        self.assertIn('if [ "${PHASE}" = production-monitoring ] || [ "${PHASE}" = production-capacity ]; then alarm_emails=', self.source)
 
     def test_phase_is_accepted_for_production_and_keeps_the_established_flags(self):
         phases = [line for line in self.source.splitlines() if "production-monitoring" in line]
         self.assertGreaterEqual(len(phases), 5)
         for flag in ("attach=true", "private_validation=true", "activate_application=true"):
             self.assertTrue(any(flag in line and "production-monitoring" in line for line in phases), flag)
+
+    def test_capacity_phase_preserves_live_routing_and_alarm_inputs(self):
+        phases = [line for line in self.source.splitlines() if "production-capacity" in line]
+        self.assertGreaterEqual(len(phases), 6)
+        for flag in ("attach=true", "private_validation=true", "activate_application=true", "alarm_emails="):
+            self.assertTrue(any(flag in line for line in phases), flag)
 
 
 if __name__ == "__main__":
