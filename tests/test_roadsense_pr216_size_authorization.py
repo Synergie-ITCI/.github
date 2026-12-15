@@ -25,11 +25,11 @@ class RoadSensePR216SizeAuthorizationTests(unittest.TestCase):
         self.assertEqual(schema_errors(entry, schema), [])
         self.assertTrue(entry["enabled"])
         self.assertEqual(entry["repository_id"], 1426678649)
-        self.assertEqual(entry["expected_head_sha"], "103f4112a219c4c01883ee74da3107836f29a78d")
+        self.assertEqual(entry["expected_head_sha"], "f23b3e9dc90cd1d8215e2d9f148a7987a697ab8a")
         self.assertEqual(entry["expected_base_sha"], "522baf9b2cd01786140a7e9a7ec97dacdea791a1")
         self.assertEqual((entry["head_ref"], entry["base_ref"]), ("development", "staging"))
         self.assertEqual((entry["allowed_effective_additions"], entry["allowed_changed_files"],
-                          entry["minimum_changed_files"]), (66801, 193, 193))
+                          entry["minimum_changed_files"]), (66815, 194, 194))
         self.assertEqual(entry["relaxations"], ["diff_size"])
         self.assertEqual(policy["minimum_thresholds"]["max_additions"], 5000)
         self.assertEqual(uuid.UUID(entry["authorization_id"]).version, 4)

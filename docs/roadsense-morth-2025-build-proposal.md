@@ -34,11 +34,11 @@ configured. The running service and baseline remain unchanged.
 ## Exact staging promotion size review
 
 The same central proposal binds RoadSense PR #216 to protected `development`
-head `103f4112a219c4c01883ee74da3107836f29a78d` and protected `staging`
+head `f23b3e9dc90cd1d8215e2d9f148a7987a697ab8a` and protected `staging`
 base `522baf9b2cd01786140a7e9a7ec97dacdea791a1`. Central PR-QA measured
-66,801 effective additions across 193 files and found no other blocking gate.
-Authorization `9c143282-5105-46f3-940f-4edd6e59a2da` expires at
-`2026-12-16T08:32:01Z`; it relaxes only `diff_size`. The default 5,000
+66,815 effective additions across 194 files and found no other blocking gate.
+Authorization `d1b75d12-0e52-4f7f-aab2-1b96491c8c60` expires at
+`2026-12-16T08:39:50Z`; it relaxes only `diff_size`. The default 5,000
 addition threshold and every other review, publication, and release control
 remain unchanged. A changed PR head or base requires a fresh review.
 # Governed Gate D command proposal
