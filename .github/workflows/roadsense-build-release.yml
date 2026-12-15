@@ -103,25 +103,26 @@ jobs:
             --build-arg ROAD_SENSE_SOURCE_SHA="$SOURCE_SHA" \
             --build-arg ROAD_SENSE_DATABASE_SHA=8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6 \
             -t "$tag" road_safety_explorer_app
-          built_id="$(docker image inspect "$tag" --format '{{.Id}}')"
-          [[ "$built_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          build_store_id="$(docker image inspect "$tag" --format '{{.Id}}')"
+          [[ "$build_store_id" =~ ^sha256:[0-9a-f]{64}$ ]]
           test "$(docker image inspect "$tag" --format '{{.Os}}/{{.Architecture}}')" = 'linux/amd64'
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.synergie.roadsense.database.sha256"}}')" = '8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6'
           docker save "$tag" -o roadsense-image.tar
           config_path="$(tar -xOf roadsense-image.tar manifest.json | jq -er 'if length == 1 then .[0].Config else error("multiple images") end')"
           [[ "$config_path" =~ ^blobs/sha256/([0-9a-f]{64})$ ]]
-          test "sha256:${BASH_REMATCH[1]}" = "$built_id"
+          config_id="sha256:${BASH_REMATCH[1]}"
+          test "$(tar -xOf roadsense-image.tar "$config_path" | sha256sum | cut -d ' ' -f1)" = "${config_id#sha256:}"
           archive_sha="$(sha256sum roadsense-image.tar | cut -d ' ' -f1)"
           docker image rm "$tag"
           ! docker image inspect "$tag" >/dev/null 2>&1
           docker load -i roadsense-image.tar
-          loaded_id="$(docker image inspect "$tag" --format '{{.Id}}')"
-          test "$loaded_id" = "$built_id"
+          loaded_store_id="$(docker image inspect "$tag" --format '{{.Id}}')"
+          test "$loaded_store_id" = "$build_store_id"
           test "$(docker image inspect "$tag" --format '{{.Os}}/{{.Architecture}}')" = 'linux/amd64'
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
           test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.synergie.roadsense.database.sha256"}}')" = '8e9e74fa6c8a1008056c94234e519fb9c24b979eb13d8475080b0d67bc1f2fc6'
-          printf '%s\n' "$loaded_id" > image-id.txt
+          printf '%s\n' "$config_id" > image-id.txt
           printf '%s\n' "$archive_sha" > image-archive-sha256.txt
       - name: Upload immutable image archive to versioned private S3
         run: |

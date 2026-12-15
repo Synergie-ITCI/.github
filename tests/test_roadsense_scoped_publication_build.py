@@ -47,11 +47,12 @@ class ScopedBuildTests(unittest.TestCase):
             "docker buildx build --platform linux/amd64 --provenance=false --load",
             "docker save \"$tag\" -o roadsense-image.tar",
             "tar -xOf roadsense-image.tar manifest.json",
-            'test "sha256:${BASH_REMATCH[1]}" = "$built_id"',
+            'config_id="sha256:${BASH_REMATCH[1]}"',
+            'tar -xOf roadsense-image.tar "$config_path" | sha256sum',
             'docker image rm "$tag"',
             'docker load -i roadsense-image.tar',
-            'test "$loaded_id" = "$built_id"',
-            'printf \'%s\\n\' "$loaded_id" > image-id.txt',
+            'test "$loaded_store_id" = "$build_store_id"',
+            'printf \'%s\\n\' "$config_id" > image-id.txt',
             "Upload immutable image archive to versioned private S3",
         )
         positions = [workflow.index(step) for step in steps]
