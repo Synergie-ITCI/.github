@@ -181,7 +181,7 @@ jobs:
           command_id="$(aws ssm send-command \
             --instance-ids mi-0dade13fd68d1b435 \
             --document-name RoadSense-GateD-Production-Command-v3 \
-            --document-version 4 \
+            --document-version 5 \
             --comment "RoadSense Gate D $GITHUB_RUN_ID" \
             --parameters file://ssm-parameters.json \
             --query 'Command.CommandId' --output text)"

@@ -95,6 +95,31 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         self.assertIn(b"on_exit", script)
         self.assertNotIn(b'--network host', script)
 
+    def test_v3_version5_decodes_exactly_one_approved_script_under_pipefail(self):
+        script = (ROOT / "iam/roadsense-production-remote-v6.sh").read_bytes()
+        expected_sha = "8243d2a2308b43d61a256269b5a4de92430c0e790d1d9662198da96dbe6c23b1"
+        self.assertEqual(hashlib.sha256(script).hexdigest(), expected_sha)
+        document = json.loads((ROOT / "iam/roadsense-production-command-v3-version5.json").read_text())
+        prior = json.loads((ROOT / "iam/roadsense-production-command-v3-version4.json").read_text())
+        self.assertEqual(document["parameters"], prior["parameters"])
+        (command,) = document["mainSteps"][0]["inputs"]["runCommand"]
+        (prior_command,) = prior["mainSteps"][0]["inputs"]["runCommand"]
+        lines = command.splitlines()
+        prior_lines = prior_command.splitlines()
+        self.assertEqual(lines[:6], prior_lines[:6])
+        self.assertEqual(lines[7:], prior_lines[7:])
+        encoded = base64.b64encode(script).decode("ascii")
+        self.assertEqual(lines[6], f"printf '%s' '{encoded}' | base64 -d > \"$script\"")
+        self.assertEqual(command.count("printf '%s'"), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "decoded.sh"
+            result = subprocess.run(
+                ["bash", "-o", "pipefail", "-c", lines[6]],
+                env={"script": str(target)}, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_bytes(), script)
+
     def test_fixed_script_and_bounded_parameter(self):
         document = json.loads(DOCUMENT.read_text())
         source = SCRIPT.read_bytes()
@@ -153,7 +178,7 @@ class RoadSenseRestrictedSsmDocumentTests(unittest.TestCase):
         policy = json.loads((ROOT / "iam/roadsense-deploy-policy.json").read_text())
         trust = json.loads((ROOT / "iam/roadsense-deploy-trust.json").read_text())
         self.assertIn("'8243d2a2308b43d61a256269b5a4de92430c0e790d1d9662198da96dbe6c23b1'", workflow)
-        self.assertIn("--document-version 4", workflow)
+        self.assertIn("--document-version 5", workflow)
         self.assertIn("--document-name RoadSense-GateD-Production-Command-v3", workflow)
         self.assertNotIn("AWS-RunShellScript", workflow)
         self.assertNotIn("AWS-RunShellScript", json.dumps(policy))
