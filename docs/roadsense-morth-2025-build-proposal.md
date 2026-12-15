@@ -41,3 +41,22 @@ Authorization `9c143282-5105-46f3-940f-4edd6e59a2da` expires at
 `2026-12-16T08:32:01Z`; it relaxes only `diff_size`. The default 5,000
 addition threshold and every other review, publication, and release control
 remain unchanged. A changed PR head or base requires a fresh review.
+# Governed Gate D command proposal
+
+RoadSense PR #218 updates the application copy of the fixed remote release
+command for the approved MoRTH 2025 candidate. The central copy is
+`iam/roadsense-production-remote-v6.sh` (SHA-256
+`8243d2a2308b43d61a256269b5a4de92430c0e790d1d9662198da96dbe6c23b1`).
+`iam/roadsense-production-command-v3-version4.json` binds those exact bytes
+to SSM document `RoadSense-GateD-Production-Command-v3` version 4. The
+controlled workflow pins both the script hash and document version. The
+existing v3 document version 3 and its script remain unchanged for rollback.
+
+The proposed command retains identity and parliamentary mounts, quota checks,
+authentication and edge checks, live-image rollback binding, and rollback on
+failure. It additionally requires the approved candidate database and S3
+version, policy hash, 45,222 historical observations, and 29,163 direct plus
+87 derived 2025 published observations. Central merge alone does not create
+the SSM document version or activate an immutable workflow tag or OIDC trust.
+Those are separate reviewed release steps before Gate D.
+
