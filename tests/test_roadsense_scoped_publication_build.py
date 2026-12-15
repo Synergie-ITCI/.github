@@ -61,13 +61,13 @@ class ScopedBuildTests(unittest.TestCase):
         self.assertIn('"org.opencontainers.image.revision"', workflow)
         self.assertIn('"org.synergie.roadsense.database.sha256"', workflow)
 
-    def test_build_oidc_trust_pins_immutable_v14_workflow(self):
+    def test_build_oidc_trust_pins_immutable_v15_workflow(self):
         trust = json.loads((ROOT / "iam/roadsense-build-trust.json").read_text())
         self.assertEqual(
             trust["Statement"][0]["Condition"]["StringEquals"][
                 "token.actions.githubusercontent.com:job_workflow_ref"],
             "Synergie-ITCI/.github/.github/workflows/roadsense-build-release.yml"
-            "@refs/tags/roadsense-gate-d-v14",
+            "@refs/tags/roadsense-gate-d-v15",
         )
 
 
