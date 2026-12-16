@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from adapters import ADAPTERS
+from scholarships_asset_preflight_contract import verify as verify_scholarships_asset_preflight
 from scholarships_gate_d_contract import MANIFEST as SCHOLARSHIPS_GATE_D_MANIFEST
 from scholarships_gate_d_contract import FIRST_CUTOVER_MANIFEST as SCHOLARSHIPS_FIRST_CUTOVER_MANIFEST
 from scholarships_gate_d_contract import CURRENT_RECOVERY_MANIFEST as SCHOLARSHIPS_CURRENT_RECOVERY_MANIFEST
@@ -4428,6 +4429,21 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                         "Verified PR #118 promotion of the exact PR #129 certified staging tree; Gate C and production activation remain separately gated.")]
     if resolve_repository_name(ctx) == "Synergie-ITCI/scholarships":
         pr_number = extract_pr_number(ctx.event)
+        if pr_number == 143:
+            head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
+            digests = {path: tree_file_sha256(ctx.repo, head, path)
+                       for path in ctx.changed_files if (ctx.repo / path).is_file()}
+            failures = verify_scholarships_asset_preflight(
+                resolve_repository_name(ctx), pr_number, ctx.base_ref, ctx.head_ref,
+                head, ctx.changed_files, digests,
+            )
+            if failures:
+                return [failed('Deployment Risk', None,
+                               'Scholarships asset preflight differs from exact certified scope.',
+                               failures, score=20)]
+            return [warning('Deployment Risk', None,
+                            'Exact read-only Scholarships asset preflight certified; IAM installation and production release remain separately gated.',
+                            [f'head={head}', 'deployment=NOT_AUTHORIZED'])]
         if pr_number in (125, 126, 127):
             head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
             evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
