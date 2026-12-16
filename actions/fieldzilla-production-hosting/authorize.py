@@ -511,8 +511,10 @@ def check_p0_monitoring_plan(changes):
             or target.get("input_path") not in (None, "")
             or len(transformers) != 1
             or transformers[0].get("input_paths") != expected_paths
-            or "<task>" not in transformers[0].get("input_template", "")
-            or "<container_reason>" not in transformers[0].get("input_template", "")):
+            or transformers[0].get("input_template") != (
+                "\"FieldZilla production API task stopped unexpectedly. Task: <task>. "
+                "Stop: <stopped_reason>. Exit: <exit_code>. Container: <container_reason>.\""
+            )):
         fail("P0 API stop target must publish only the reviewed redacted fields")
 
     policy = created["aws_sns_topic_policy.alerts_with_ecs_events"]
@@ -520,7 +522,12 @@ def check_p0_monitoring_plan(changes):
         document = json.loads(policy.get("policy") or "")
     except ValueError:
         fail("P0 alert topic policy is not plan-verifiable")
-    statements = {item.get("Sid"): item for item in document.get("Statement", [])}
+    raw_statements = document.get("Statement", [])
+    if (not isinstance(raw_statements, list) or len(raw_statements) != 2
+            or any(not isinstance(item, dict) for item in raw_statements)
+            or len({item.get("Sid") for item in raw_statements}) != 2):
+        fail("P0 alert topic policy contains unreviewed or duplicate statements")
+    statements = {item["Sid"]: item for item in raw_statements}
     owner_actions = {
         "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
         "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",

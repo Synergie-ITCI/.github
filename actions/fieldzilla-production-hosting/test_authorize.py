@@ -545,7 +545,7 @@ class PlanSafetyTest(unittest.TestCase):
                                         "task": "$.detail.taskArn", "stopped_reason": "$.detail.stoppedReason",
                                         "exit_code": "$.detail.containers[0].exitCode",
                                         "container_reason": "$.detail.containers[0].reason"},
-                                        "input_template": "Task <task> stopped: <container_reason>"}]})
+                                        "input_template": "\"FieldZilla production API task stopped unexpectedly. Task: <task>. Stop: <stopped_reason>. Exit: <exit_code>. Container: <container_reason>.\""}]})
         policy = {
             "Id": "__default_policy_ID", "Version": "2012-10-17", "Statement": [
                 {"Sid": "__default_statement_ID", "Effect": "Allow", "Principal": {"AWS": "*"},
@@ -578,6 +578,19 @@ class PlanSafetyTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 changed = json.loads(json.dumps(baseline))
                 changed[index]["change"]["after"][key] = value
+                self.verify(changed, "production-monitoring")
+        for name, mutate in {
+            "extra event content": lambda plan: plan[3]["change"]["after"]["input_transformer"][0].update(
+                input_template='"<task> <container_reason> <stopped_reason> <exit_code> <secret>"'),
+            "duplicate policy Sid": lambda plan: plan[4]["change"]["after"].update(
+                policy=json.dumps({**json.loads(plan[4]["change"]["after"]["policy"]),
+                                   "Statement": json.loads(plan[4]["change"]["after"]["policy"])["Statement"]
+                                   + [{"Sid": "__default_statement_ID", "Effect": "Allow",
+                                       "Principal": "*", "Action": "SNS:Publish", "Resource": "*"}]})),
+        }.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                changed = json.loads(json.dumps(baseline))
+                mutate(changed)
                 self.verify(changed, "production-monitoring")
         for name, changed in {
             "missing alarm": baseline[1:],
