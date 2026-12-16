@@ -422,8 +422,9 @@ def check_production_capacity_plan(changes):
 
 
 def check_p0_monitoring_plan(changes):
-    """Permit only the incident-driven alert additions, with no existing updates."""
+    """Permit the reviewed alert additions or the exact partial-apply continuation."""
     created = {}
+    existing = {}
     for change in changes:
         address = change["address"]
         operation = change["change"]["actions"]
@@ -434,13 +435,22 @@ def check_p0_monitoring_plan(changes):
         if operation == ["no-op"]:
             if change["change"].get("before") != change["change"].get("after"):
                 fail(f"inconsistent P0 monitoring no-op: {address}")
+            if address in P0_MONITORING_CREATES:
+                if address in existing or address in created:
+                    fail(f"duplicate P0 monitoring resource: {address}")
+                if change["type"] != P0_MONITORING_CREATES[address]:
+                    fail(f"unexpected P0 monitoring resource type: {address}")
+                existing[address] = change["change"].get("after") or {}
             continue
         if (operation != ["create"] or address not in P0_MONITORING_CREATES
                 or address in created or change["type"] != P0_MONITORING_CREATES[address]):
             fail(f"unreviewed P0 monitoring action: {address}: {operation}")
         created[address] = change["change"].get("after") or {}
-    if set(created) != set(P0_MONITORING_CREATES):
-        fail("P0 monitoring plan must create exactly the five reviewed resources")
+    completed = {"aws_cloudwatch_metric_alarm.api_memory", "aws_sns_topic_policy.alerts_with_ecs_events"}
+    if not (set(created) == set(P0_MONITORING_CREATES) and not existing
+            or set(created) == set(P0_MONITORING_CREATES) - completed and set(existing) == completed):
+        fail("P0 monitoring plan must create all five resources or only the three missing after partial apply")
+    reviewed = created | existing
 
     for address, expected in {
         "aws_cloudwatch_metric_alarm.alb_5xx": {
@@ -468,7 +478,7 @@ def check_p0_monitoring_plan(changes):
             "dimensions": {"ClusterName": "fieldzilla-production", "ServiceName": "fieldzilla-production-api"},
         },
     }.items():
-        after = created[address]
+        after = reviewed[address]
         if any(after.get(key) != value for key, value in expected.items()):
             fail(f"P0 alarm differs from reviewed metric/threshold: {address}")
         if (after.get("actions_enabled") is not True
@@ -480,7 +490,7 @@ def check_p0_monitoring_plan(changes):
                 or after.get("datapoints_to_alarm") not in (None, 2)):
             fail(f"P0 alarm changes reviewed evaluation or notification: {address}")
 
-    rule = created["aws_cloudwatch_event_rule.api_unexpected_stop"]
+    rule = reviewed["aws_cloudwatch_event_rule.api_unexpected_stop"]
     expected_pattern = {
         "source": ["aws.ecs"],
         "detail-type": ["ECS Task State Change"],
@@ -501,7 +511,7 @@ def check_p0_monitoring_plan(changes):
             or rule.get("schedule_expression") not in (None, "")):
         fail("P0 API stop rule is not scoped to unexpected production API exits")
 
-    target = created["aws_cloudwatch_event_target.api_unexpected_stop"]
+    target = reviewed["aws_cloudwatch_event_target.api_unexpected_stop"]
     transformers = target.get("input_transformer") or []
     expected_paths = {
         "task": "$.detail.taskArn",
@@ -524,7 +534,7 @@ def check_p0_monitoring_plan(changes):
             )):
         fail("P0 API stop target must publish only the reviewed redacted fields")
 
-    policy = created["aws_sns_topic_policy.alerts_with_ecs_events"]
+    policy = reviewed["aws_sns_topic_policy.alerts_with_ecs_events"]
     try:
         document = json.loads(policy.get("policy") or "")
     except ValueError:
@@ -554,7 +564,7 @@ def check_p0_monitoring_plan(changes):
             or extra.get("Resource") != P0_TOPIC
             or extra.get("Condition") != {"ArnEquals": {"aws:SourceArn": P0_RULE_ARN}}):
         fail("P0 alert topic policy changes owner access or grants unreviewed publish rights")
-    print(json.dumps({"phase": "production-monitoring", "p0_alert_creates": 5}, sort_keys=True))
+    print(json.dumps({"phase": "production-monitoring", "p0_alert_creates": len(created)}, sort_keys=True))
 
 
 def check_production_monitoring_plan(changes):
@@ -566,7 +576,8 @@ def check_production_monitoring_plan(changes):
     """
     requested = {change["address"] for change in changes
                  if change["change"]["actions"] != ["no-op"]}
-    if requested == set(P0_MONITORING_CREATES):
+    partial = set(P0_MONITORING_CREATES) - {"aws_cloudwatch_metric_alarm.api_memory", "aws_sns_topic_policy.alerts_with_ecs_events"}
+    if requested in (set(P0_MONITORING_CREATES), partial):
         check_p0_monitoring_plan(changes)
         return
     created = {}

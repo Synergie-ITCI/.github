@@ -567,6 +567,27 @@ class PlanSafetyTest(unittest.TestCase):
     def test_p0_monitoring_accepts_only_reviewed_additions(self):
         self.verify(self.p0_monitoring_plan(), "production-monitoring")
 
+    def test_p0_monitoring_partial_apply_continuation_requires_exact_existing_resources(self):
+        partial = self.p0_monitoring_plan()
+        for index in (1, 4):
+            partial[index]["change"]["actions"] = ["no-op"]
+            partial[index]["change"]["before"] = partial[index]["change"]["after"]
+        self.verify(partial, "production-monitoring")
+
+        cases = {
+            "missing memory alarm": [change for change in partial if change["address"] != "aws_cloudwatch_metric_alarm.api_memory"],
+            "missing topic policy": [change for change in partial if change["address"] != "aws_sns_topic_policy.alerts_with_ecs_events"],
+            "duplicate memory alarm": partial + [json.loads(json.dumps(partial[1]))],
+            "memory alarm update": json.loads(json.dumps(partial)),
+            "changed topic policy": json.loads(json.dumps(partial)),
+        }
+        cases["memory alarm update"][1]["change"]["actions"] = ["update"]
+        cases["changed topic policy"][4]["change"]["after"]["policy"] = "{}"
+        cases["changed topic policy"][4]["change"]["before"] = cases["changed topic policy"][4]["change"]["after"]
+        for name, changes in cases.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.verify(changes, "production-monitoring")
+
     def test_p0_monitoring_rejects_broader_alerts_permissions_and_mutations(self):
         baseline = self.p0_monitoring_plan()
         variants = {
