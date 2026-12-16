@@ -576,6 +576,8 @@ class PlanSafetyTest(unittest.TestCase):
             "disabled alarm actions": (0, "actions_enabled", False),
             "wrong event bus": (2, "event_bus_name", "custom-bus"),
             "wrong target bus": (3, "event_bus_name", "custom-bus"),
+            "unreviewed dead-letter route": (3, "dead_letter_config", [{"arn": "arn:aws:sqs:ap-south-1:918870682888:other"}]),
+            "unreviewed retry override": (3, "retry_policy", [{"maximum_retry_attempts": 0}]),
             "other target ARN": (3, "arn", "arn:aws:sns:ap-south-1:918870682888:other"),
             "wildcard event source": (2, "event_pattern", json.dumps({"source": ["aws.ecs"]})),
             "unverifiable policy": (4, "policy", ""),

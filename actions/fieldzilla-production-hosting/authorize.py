@@ -514,6 +514,8 @@ def check_p0_monitoring_plan(changes):
             or target.get("role_arn") not in (None, "")
             or target.get("input") not in (None, "")
             or target.get("input_path") not in (None, "")
+            or target.get("dead_letter_config") not in (None, [])
+            or target.get("retry_policy") not in (None, [])
             or len(transformers) != 1
             or transformers[0].get("input_paths") != expected_paths
             or transformers[0].get("input_template") != (
