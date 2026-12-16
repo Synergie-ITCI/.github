@@ -508,6 +508,85 @@ class PlanSafetyTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 self.verify(changes, "production-monitoring")
 
+    def p0_monitoring_plan(self):
+        topic = authorize.P0_TOPIC
+        alarm_fields = {
+            "comparison_operator": "GreaterThanOrEqualToThreshold",
+            "evaluation_periods": 2,
+            "period": 60,
+            "treat_missing_data": "notBreaching",
+            "alarm_actions": [topic],
+            "ok_actions": [topic],
+        }
+        alb = self.change("aws_cloudwatch_metric_alarm.alb_5xx", "aws_cloudwatch_metric_alarm", after={
+            **alarm_fields, "alarm_name": "fieldzilla-production-api-alb-5xx",
+            "metric_name": "HTTPCode_ELB_5XX_Count", "namespace": "AWS/ApplicationELB",
+            "statistic": "Sum", "threshold": 5,
+            "dimensions": {"LoadBalancer": "app/fieldzilla/abd764c361a9627c"},
+        })
+        memory = self.change("aws_cloudwatch_metric_alarm.api_memory", "aws_cloudwatch_metric_alarm", after={
+            **alarm_fields, "alarm_name": "fieldzilla-production-api-memory-high",
+            "metric_name": "MemoryUtilization", "namespace": "AWS/ECS",
+            "statistic": "Maximum", "threshold": 80,
+            "dimensions": {"ClusterName": "fieldzilla-production", "ServiceName": "fieldzilla-production-api"},
+        })
+        pattern = {
+            "source": ["aws.ecs"], "detail-type": ["ECS Task State Change"],
+            "detail": {"clusterArn": [authorize.P0_CLUSTER],
+                       "group": ["service:fieldzilla-production-api"],
+                       "lastStatus": ["STOPPED"],
+                       "stopCode": ["EssentialContainerExited", "TaskFailedToStart"]},
+        }
+        rule = self.change("aws_cloudwatch_event_rule.api_unexpected_stop", "aws_cloudwatch_event_rule",
+                           after={"name": authorize.P0_RULE, "event_pattern": json.dumps(pattern), "is_enabled": True})
+        target = self.change("aws_cloudwatch_event_target.api_unexpected_stop", "aws_cloudwatch_event_target",
+                             after={"rule": authorize.P0_RULE, "arn": topic, "role_arn": None,
+                                    "input_transformer": [{"input_paths": {
+                                        "task": "$.detail.taskArn", "stopped_reason": "$.detail.stoppedReason",
+                                        "exit_code": "$.detail.containers[0].exitCode",
+                                        "container_reason": "$.detail.containers[0].reason"},
+                                        "input_template": "Task <task> stopped: <container_reason>"}]})
+        policy = {
+            "Id": "__default_policy_ID", "Version": "2012-10-17", "Statement": [
+                {"Sid": "__default_statement_ID", "Effect": "Allow", "Principal": {"AWS": "*"},
+                 "Action": ["SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
+                            "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
+                            "SNS:ListSubscriptionsByTopic", "SNS:Publish"],
+                 "Resource": topic, "Condition": {"StringEquals": {"AWS:SourceOwner": "918870682888"}}},
+                {"Sid": "AllowFieldZillaApiStopEvent", "Effect": "Allow",
+                 "Principal": {"Service": "events.amazonaws.com"}, "Action": "SNS:Publish",
+                 "Resource": topic, "Condition": {"ArnEquals": {"aws:SourceArn": authorize.P0_RULE_ARN}}},
+            ],
+        }
+        topic_policy = self.change("aws_sns_topic_policy.alerts_with_ecs_events", "aws_sns_topic_policy",
+                                   after={"arn": topic, "policy": json.dumps(policy)})
+        quiet = self.change("aws_db_instance.production", "aws_db_instance", ["no-op"], {"id": "existing"})
+        return [alb, memory, rule, target, topic_policy, quiet]
+
+    def test_p0_monitoring_accepts_only_reviewed_additions(self):
+        self.verify(self.p0_monitoring_plan(), "production-monitoring")
+
+    def test_p0_monitoring_rejects_broader_alerts_permissions_and_mutations(self):
+        baseline = self.p0_monitoring_plan()
+        variants = {
+            "lower alert threshold": (0, "threshold", 0),
+            "other target ARN": (3, "arn", "arn:aws:sns:ap-south-1:918870682888:other"),
+            "wildcard event source": (2, "event_pattern", json.dumps({"source": ["aws.ecs"]})),
+            "unverifiable policy": (4, "policy", ""),
+        }
+        for name, (index, key, value) in variants.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                changed = json.loads(json.dumps(baseline))
+                changed[index]["change"]["after"][key] = value
+                self.verify(changed, "production-monitoring")
+        for name, changed in {
+            "missing alarm": baseline[1:],
+            "extra resource": baseline + [self.change("aws_s3_bucket.extra")],
+            "database update": baseline + [self.change("aws_db_instance.production", "aws_db_instance", ["update"])],
+        }.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.verify(changed, "production-monitoring")
+
     def capacity_plan(self):
         template_id = "lt-091c01b8d831cae36"
         template_before = {"id": template_id, "instance_type": "c6g.medium", "image_id": "ami-current", "default_version": 1, "latest_version": 1}

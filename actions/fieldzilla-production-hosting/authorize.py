@@ -339,6 +339,21 @@ MONITORING_CREATES = {
 }
 MONITORING_UPDATE = "aws_lb_target_group.api"
 
+# Incremental P0 alert additions have their own exact plan shape. The
+# original monitoring bootstrap contract remains unchanged.
+P0_MONITORING_CREATES = {
+    "aws_cloudwatch_metric_alarm.alb_5xx": "aws_cloudwatch_metric_alarm",
+    "aws_cloudwatch_metric_alarm.api_memory": "aws_cloudwatch_metric_alarm",
+    "aws_cloudwatch_event_rule.api_unexpected_stop": "aws_cloudwatch_event_rule",
+    "aws_cloudwatch_event_target.api_unexpected_stop": "aws_cloudwatch_event_target",
+    "aws_sns_topic_policy.alerts_with_ecs_events": "aws_sns_topic_policy",
+}
+P0_TOPIC = "arn:aws:sns:ap-south-1:918870682888:synergie-fieldzilla-production-alerts"
+P0_RULE = "fieldzilla-production-api-unexpected-stop"
+P0_RULE_ARN = f"arn:aws:events:ap-south-1:918870682888:rule/{P0_RULE}"
+P0_CLUSTER = "arn:aws:ecs:ap-south-1:918870682888:cluster/fieldzilla-production"
+
+
 
 def check_production_capacity_plan(changes):
     """Permit only the reviewed two-host CPU increase; preserve every other resource."""
@@ -406,6 +421,128 @@ def check_production_capacity_plan(changes):
     print(json.dumps({"phase": "production-capacity", "updates": 2}, sort_keys=True))
 
 
+def check_p0_monitoring_plan(changes):
+    """Permit only the incident-driven alert additions, with no existing updates."""
+    created = {}
+    for change in changes:
+        address = change["address"]
+        operation = change["change"]["actions"]
+        if change.get("previous_address") or change["change"].get("importing"):
+            fail(f"P0 monitoring plan contains a state move or import: {address}")
+        if "staging" in address.lower():
+            fail(f"staging resource in P0 monitoring plan: {address}")
+        if operation == ["no-op"]:
+            if change["change"].get("before") != change["change"].get("after"):
+                fail(f"inconsistent P0 monitoring no-op: {address}")
+            continue
+        if (operation != ["create"] or address not in P0_MONITORING_CREATES
+                or address in created or change["type"] != P0_MONITORING_CREATES[address]):
+            fail(f"unreviewed P0 monitoring action: {address}: {operation}")
+        created[address] = change["change"].get("after") or {}
+    if set(created) != set(P0_MONITORING_CREATES):
+        fail("P0 monitoring plan must create exactly the five reviewed resources")
+
+    for address, expected in {
+        "aws_cloudwatch_metric_alarm.alb_5xx": {
+            "alarm_name": "fieldzilla-production-api-alb-5xx",
+            "metric_name": "HTTPCode_ELB_5XX_Count",
+            "namespace": "AWS/ApplicationELB",
+            "period": 60,
+            "statistic": "Sum",
+            "threshold": 5,
+            "evaluation_periods": 2,
+            "comparison_operator": "GreaterThanOrEqualToThreshold",
+            "treat_missing_data": "notBreaching",
+            "dimensions": {"LoadBalancer": "app/fieldzilla/abd764c361a9627c"},
+        },
+        "aws_cloudwatch_metric_alarm.api_memory": {
+            "alarm_name": "fieldzilla-production-api-memory-high",
+            "metric_name": "MemoryUtilization",
+            "namespace": "AWS/ECS",
+            "period": 60,
+            "statistic": "Maximum",
+            "threshold": 80,
+            "evaluation_periods": 2,
+            "comparison_operator": "GreaterThanOrEqualToThreshold",
+            "treat_missing_data": "notBreaching",
+            "dimensions": {"ClusterName": "fieldzilla-production", "ServiceName": "fieldzilla-production-api"},
+        },
+    }.items():
+        after = created[address]
+        if any(after.get(key) != value for key, value in expected.items()):
+            fail(f"P0 alarm differs from reviewed metric/threshold: {address}")
+        if after.get("alarm_actions") != [P0_TOPIC] or after.get("ok_actions") != [P0_TOPIC]:
+            fail(f"P0 alarm must notify the existing owner topic: {address}")
+        if (after.get("insufficient_data_actions") not in (None, [])
+                or after.get("datapoints_to_alarm") not in (None, 2)):
+            fail(f"P0 alarm changes reviewed evaluation or notification: {address}")
+
+    rule = created["aws_cloudwatch_event_rule.api_unexpected_stop"]
+    expected_pattern = {
+        "source": ["aws.ecs"],
+        "detail-type": ["ECS Task State Change"],
+        "detail": {
+            "clusterArn": [P0_CLUSTER],
+            "group": ["service:fieldzilla-production-api"],
+            "lastStatus": ["STOPPED"],
+            "stopCode": ["EssentialContainerExited", "TaskFailedToStart"],
+        },
+    }
+    try:
+        pattern = json.loads(rule.get("event_pattern") or "")
+    except ValueError:
+        fail("P0 API stop rule has no valid event pattern")
+    if (rule.get("name") != P0_RULE or pattern != expected_pattern
+            or rule.get("is_enabled") is not True
+            or rule.get("schedule_expression") not in (None, "")):
+        fail("P0 API stop rule is not scoped to unexpected production API exits")
+
+    target = created["aws_cloudwatch_event_target.api_unexpected_stop"]
+    transformers = target.get("input_transformer") or []
+    expected_paths = {
+        "task": "$.detail.taskArn",
+        "stopped_reason": "$.detail.stoppedReason",
+        "exit_code": "$.detail.containers[0].exitCode",
+        "container_reason": "$.detail.containers[0].reason",
+    }
+    if (target.get("rule") != P0_RULE or target.get("arn") != P0_TOPIC
+            or target.get("role_arn") not in (None, "")
+            or target.get("input") not in (None, "")
+            or target.get("input_path") not in (None, "")
+            or len(transformers) != 1
+            or transformers[0].get("input_paths") != expected_paths
+            or "<task>" not in transformers[0].get("input_template", "")
+            or "<container_reason>" not in transformers[0].get("input_template", "")):
+        fail("P0 API stop target must publish only the reviewed redacted fields")
+
+    policy = created["aws_sns_topic_policy.alerts_with_ecs_events"]
+    try:
+        document = json.loads(policy.get("policy") or "")
+    except ValueError:
+        fail("P0 alert topic policy is not plan-verifiable")
+    statements = {item.get("Sid"): item for item in document.get("Statement", [])}
+    owner_actions = {
+        "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
+        "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
+        "SNS:ListSubscriptionsByTopic", "SNS:Publish",
+    }
+    original = statements.get("__default_statement_ID", {})
+    extra = statements.get("AllowFieldZillaApiStopEvent", {})
+    if (policy.get("arn") != P0_TOPIC or document.get("Id") != "__default_policy_ID"
+            or set(statements) != {"__default_statement_ID", "AllowFieldZillaApiStopEvent"}
+            or original.get("Effect") != "Allow" or original.get("Principal") != {"AWS": "*"}
+            or set(original.get("Action", [])) != owner_actions
+            or original.get("Resource") != P0_TOPIC
+            or original.get("Condition") != {"StringEquals": {"AWS:SourceOwner": "918870682888"}}
+            or extra.get("Effect") != "Allow"
+            or extra.get("Principal") != {"Service": "events.amazonaws.com"}
+            or extra.get("Action") != "SNS:Publish"
+            or extra.get("Resource") != P0_TOPIC
+            or extra.get("Condition") != {"ArnEquals": {"aws:SourceArn": P0_RULE_ARN}}):
+        fail("P0 alert topic policy changes owner access or grants unreviewed publish rights")
+    print(json.dumps({"phase": "production-monitoring", "p0_alert_creates": 5}, sort_keys=True))
+
+
 def check_production_monitoring_plan(changes):
     """Allow only the reviewed alarm/SNS additions and the one API health-path update.
 
@@ -413,6 +550,11 @@ def check_production_monitoring_plan(changes):
     be created is the designated owner address, and every alarm must notify on alarm and
     recovery. No deletion, replacement, move or import is accepted.
     """
+    requested = {change["address"] for change in changes
+                 if change["change"]["actions"] != ["no-op"]}
+    if requested == set(P0_MONITORING_CREATES):
+        check_p0_monitoring_plan(changes)
+        return
     created = {}
     updated = None
     for change in changes:
