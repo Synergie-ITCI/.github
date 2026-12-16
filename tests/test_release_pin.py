@@ -97,9 +97,9 @@ class ReleasePinTests(unittest.TestCase):
         verify.assert_called_once()
         self.assertEqual(self.manifest["consumer_release_selection"]["default"]["release"], "pr-qa-v1-rc216")
 
-    def test_fieldzilla_delegates_from_exact_issued_rc561_release(self):
+    def test_fieldzilla_delegates_from_protected_rc550_floor(self):
         selected = self.manifest["consumer_release_selection"]["repositories"]["Synergie-ITCI/programme-management-platform"]
-        self.assertEqual(selected, {"release": "pr-qa-v1-rc561", "commit": "d8e74b4a1e6ec65f674ba9034ed12f1bdbcc6dd1", "protected_main_selection": True})
+        self.assertEqual(selected, {"release": "pr-qa-v1-rc550", "commit": "ac191aa693dc55e4a7d2300412760d0fb3e97ce0", "protected_main_selection": True})
         with patch("release_pin.protected_consumer_release", return_value={"release": selected["release"], "commit": selected["commit"]}), patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(self.manifest, "Synergie-ITCI/programme-management-platform")
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
