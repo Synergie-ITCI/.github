@@ -475,7 +475,8 @@ def check_p0_monitoring_plan(changes):
                 or after.get("alarm_actions") != [P0_TOPIC]
                 or after.get("ok_actions") != [P0_TOPIC]):
             fail(f"P0 alarm must notify the existing owner topic: {address}")
-        if (after.get("insufficient_data_actions") not in (None, [])
+        if (after.get("unit") not in (None, "")
+                or after.get("insufficient_data_actions") not in (None, [])
                 or after.get("datapoints_to_alarm") not in (None, 2)):
             fail(f"P0 alarm changes reviewed evaluation or notification: {address}")
 

@@ -571,6 +571,8 @@ class PlanSafetyTest(unittest.TestCase):
         baseline = self.p0_monitoring_plan()
         variants = {
             "lower alert threshold": (0, "threshold", 0),
+            "mismatched ALB unit": (0, "unit", "Percent"),
+            "mismatched memory unit": (1, "unit", "Count"),
             "disabled alarm actions": (0, "actions_enabled", False),
             "wrong event bus": (2, "event_bus_name", "custom-bus"),
             "wrong target bus": (3, "event_bus_name", "custom-bus"),
