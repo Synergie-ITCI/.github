@@ -512,6 +512,7 @@ class PlanSafetyTest(unittest.TestCase):
         topic = authorize.P0_TOPIC
         alarm_fields = {
             "comparison_operator": "GreaterThanOrEqualToThreshold",
+            "actions_enabled": True,
             "evaluation_periods": 2,
             "period": 60,
             "treat_missing_data": "notBreaching",
@@ -538,9 +539,9 @@ class PlanSafetyTest(unittest.TestCase):
                        "stopCode": ["EssentialContainerExited", "TaskFailedToStart"]},
         }
         rule = self.change("aws_cloudwatch_event_rule.api_unexpected_stop", "aws_cloudwatch_event_rule",
-                           after={"name": authorize.P0_RULE, "event_pattern": json.dumps(pattern), "is_enabled": True})
+                           after={"name": authorize.P0_RULE, "event_pattern": json.dumps(pattern), "is_enabled": True, "event_bus_name": "default"})
         target = self.change("aws_cloudwatch_event_target.api_unexpected_stop", "aws_cloudwatch_event_target",
-                             after={"rule": authorize.P0_RULE, "arn": topic, "role_arn": None,
+                             after={"rule": authorize.P0_RULE, "arn": topic, "role_arn": None, "event_bus_name": "default",
                                     "input_transformer": [{"input_paths": {
                                         "task": "$.detail.taskArn", "stopped_reason": "$.detail.stoppedReason",
                                         "exit_code": "$.detail.containers[0].exitCode",
@@ -570,6 +571,9 @@ class PlanSafetyTest(unittest.TestCase):
         baseline = self.p0_monitoring_plan()
         variants = {
             "lower alert threshold": (0, "threshold", 0),
+            "disabled alarm actions": (0, "actions_enabled", False),
+            "wrong event bus": (2, "event_bus_name", "custom-bus"),
+            "wrong target bus": (3, "event_bus_name", "custom-bus"),
             "other target ARN": (3, "arn", "arn:aws:sns:ap-south-1:918870682888:other"),
             "wildcard event source": (2, "event_pattern", json.dumps({"source": ["aws.ecs"]})),
             "unverifiable policy": (4, "policy", ""),

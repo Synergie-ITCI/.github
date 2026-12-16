@@ -471,7 +471,9 @@ def check_p0_monitoring_plan(changes):
         after = created[address]
         if any(after.get(key) != value for key, value in expected.items()):
             fail(f"P0 alarm differs from reviewed metric/threshold: {address}")
-        if after.get("alarm_actions") != [P0_TOPIC] or after.get("ok_actions") != [P0_TOPIC]:
+        if (after.get("actions_enabled") is not True
+                or after.get("alarm_actions") != [P0_TOPIC]
+                or after.get("ok_actions") != [P0_TOPIC]):
             fail(f"P0 alarm must notify the existing owner topic: {address}")
         if (after.get("insufficient_data_actions") not in (None, [])
                 or after.get("datapoints_to_alarm") not in (None, 2)):
@@ -493,6 +495,7 @@ def check_p0_monitoring_plan(changes):
     except ValueError:
         fail("P0 API stop rule has no valid event pattern")
     if (rule.get("name") != P0_RULE or pattern != expected_pattern
+            or rule.get("event_bus_name") != "default"
             or rule.get("is_enabled") is not True
             or rule.get("schedule_expression") not in (None, "")):
         fail("P0 API stop rule is not scoped to unexpected production API exits")
@@ -506,6 +509,7 @@ def check_p0_monitoring_plan(changes):
         "container_reason": "$.detail.containers[0].reason",
     }
     if (target.get("rule") != P0_RULE or target.get("arn") != P0_TOPIC
+            or target.get("event_bus_name") != "default"
             or target.get("role_arn") not in (None, "")
             or target.get("input") not in (None, "")
             or target.get("input_path") not in (None, "")
