@@ -4858,6 +4858,13 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
             )
             safe_paths.add(path)
             continue
+        if fieldzilla_p0_staging_probe_details(ctx, path, text):
+            details.append(
+                f"{path}: FIELDZILLA_P0_STAGING_PROBE exact reviewed protected-branch "
+                "synthetic HTTP test workflow and script; no deployment or AWS authority."
+            )
+            safe_paths.add(path)
+            continue
         if roadsense_oidc_identity_probe_details(ctx, path, text):
             details.append(f"{path}: ROADSENSE_OIDC_PROBE exact reviewed non-deploying caller and protected release verified.")
             safe_paths.add(path)
@@ -4941,6 +4948,27 @@ def fieldzilla_ios_release_details(ctx: PRContext, path: str, text: str) -> bool
     script = ctx.repo / FIELDZILLA_IOS_RELEASE_SCRIPT_PATH
     return (script.is_file()
             and hashlib.sha256(script.read_bytes()).hexdigest() == FIELDZILLA_IOS_RELEASE_SCRIPT_SHA256)
+
+
+FIELDZILLA_P0_PROBE_WORKFLOW_PATH = ".github/workflows/fieldzilla-p0-staging-acceptance.yml"
+FIELDZILLA_P0_PROBE_SCRIPT_PATH = "apps/api/scripts/staging_reliability_acceptance.py"
+FIELDZILLA_P0_PROBE_WORKFLOW_SHA256 = "e1e91ccf83b8fbfcca748d87d7b867c2fc3caed3e371b3221c4577ed3c0433bc"
+FIELDZILLA_P0_PROBE_SCRIPT_SHA256 = "6671dd17c016981e79a80c6bbfdd156ddcec2f02eb347c855f8e953735e1b1dd"
+
+
+def fieldzilla_p0_staging_probe_details(ctx: PRContext, path: str, text: str) -> bool:
+    """Recognize only the reviewed synthetic staging HTTP probe, not a deploy lane.
+
+    Both executable files are content-bound. Any workflow or script change needs
+    fresh central review; the existing Gate D classifier remains unchanged.
+    """
+    if (resolve_repository_name(ctx) != "Synergie-ITCI/programme-management-platform"
+            or path != FIELDZILLA_P0_PROBE_WORKFLOW_PATH
+            or hashlib.sha256(text.encode("utf-8")).hexdigest() != FIELDZILLA_P0_PROBE_WORKFLOW_SHA256):
+        return False
+    script = ctx.repo / FIELDZILLA_P0_PROBE_SCRIPT_PATH
+    return (script.is_file()
+            and hashlib.sha256(script.read_bytes()).hexdigest() == FIELDZILLA_P0_PROBE_SCRIPT_SHA256)
 
 
 ROADSENSE_OIDC_PROBE_PATH = ".github/workflows/roadsense-oidc-identity-probe.yml"
