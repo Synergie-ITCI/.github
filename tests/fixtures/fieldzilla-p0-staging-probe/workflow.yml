@@ -1,0 +1,25 @@
+name: FieldZilla P0 staging traffic probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: fieldzilla-api-staging
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run bounded authenticated synthetic traffic probe
+        env:
+          FZ_P0_SYNTHETIC_PASSWORD: ${{ secrets.FZ_P0_SYNTHETIC_PASSWORD }}
+        run: python apps/api/scripts/staging_reliability_acceptance.py
