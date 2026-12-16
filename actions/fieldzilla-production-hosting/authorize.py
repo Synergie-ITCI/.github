@@ -444,7 +444,7 @@ def check_p0_monitoring_plan(changes):
 
     for address, expected in {
         "aws_cloudwatch_metric_alarm.alb_5xx": {
-            "alarm_name": "fieldzilla-production-api-alb-5xx",
+            "alarm_name": "fieldzilla-shared-alb-generated-5xx",
             "metric_name": "HTTPCode_ELB_5XX_Count",
             "namespace": "AWS/ApplicationELB",
             "period": 60,

@@ -519,7 +519,7 @@ class PlanSafetyTest(unittest.TestCase):
             "ok_actions": [topic],
         }
         alb = self.change("aws_cloudwatch_metric_alarm.alb_5xx", "aws_cloudwatch_metric_alarm", after={
-            **alarm_fields, "alarm_name": "fieldzilla-production-api-alb-5xx",
+            **alarm_fields, "alarm_name": "fieldzilla-shared-alb-generated-5xx",
             "metric_name": "HTTPCode_ELB_5XX_Count", "namespace": "AWS/ApplicationELB",
             "statistic": "Sum", "threshold": 5,
             "dimensions": {"LoadBalancer": "app/fieldzilla/abd764c361a9627c"},
