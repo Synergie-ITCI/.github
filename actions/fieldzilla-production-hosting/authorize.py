@@ -479,6 +479,9 @@ def check_p0_monitoring_plan(changes):
         },
     }.items():
         after = reviewed[address]
+        # The AWS provider reads an omitted all-period default back as zero.
+        # Accept that representation only for the already installed no-op alarm.
+        allowed_datapoints = (None, 0, 2) if address in existing else (None, 2)
         if any(after.get(key) != value for key, value in expected.items()):
             fail(f"P0 alarm differs from reviewed metric/threshold: {address}")
         if (after.get("actions_enabled") is not True
@@ -487,7 +490,7 @@ def check_p0_monitoring_plan(changes):
             fail(f"P0 alarm must notify the existing owner topic: {address}")
         if (after.get("unit") not in (None, "")
                 or after.get("insufficient_data_actions") not in (None, [])
-                or after.get("datapoints_to_alarm") not in (None, 2)):
+                or after.get("datapoints_to_alarm") not in allowed_datapoints):
             fail(f"P0 alarm changes reviewed evaluation or notification: {address}")
 
     rule = reviewed["aws_cloudwatch_event_rule.api_unexpected_stop"]

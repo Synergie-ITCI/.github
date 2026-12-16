@@ -572,6 +572,8 @@ class PlanSafetyTest(unittest.TestCase):
         for index in (1, 4):
             partial[index]["change"]["actions"] = ["no-op"]
             partial[index]["change"]["before"] = partial[index]["change"]["after"]
+        partial[1]["change"]["after"]["datapoints_to_alarm"] = 0
+        partial[1]["change"]["before"] = partial[1]["change"]["after"]
         self.verify(partial, "production-monitoring")
 
         cases = {
@@ -579,9 +581,12 @@ class PlanSafetyTest(unittest.TestCase):
             "missing topic policy": [change for change in partial if change["address"] != "aws_sns_topic_policy.alerts_with_ecs_events"],
             "duplicate memory alarm": partial + [json.loads(json.dumps(partial[1]))],
             "memory alarm update": json.loads(json.dumps(partial)),
+            "one of two alarm datapoints": json.loads(json.dumps(partial)),
             "changed topic policy": json.loads(json.dumps(partial)),
         }
         cases["memory alarm update"][1]["change"]["actions"] = ["update"]
+        cases["one of two alarm datapoints"][1]["change"]["after"]["datapoints_to_alarm"] = 1
+        cases["one of two alarm datapoints"][1]["change"]["before"] = cases["one of two alarm datapoints"][1]["change"]["after"]
         cases["changed topic policy"][4]["change"]["after"]["policy"] = "{}"
         cases["changed topic policy"][4]["change"]["before"] = cases["changed topic policy"][4]["change"]["after"]
         for name, changes in cases.items():
@@ -594,6 +599,7 @@ class PlanSafetyTest(unittest.TestCase):
             "lower alert threshold": (0, "threshold", 0),
             "mismatched ALB unit": (0, "unit", "Percent"),
             "mismatched memory unit": (1, "unit", "Count"),
+            "created alarm default zero": (1, "datapoints_to_alarm", 0),
             "disabled alarm actions": (0, "actions_enabled", False),
             "wrong event bus": (2, "event_bus_name", "custom-bus"),
             "wrong target bus": (3, "event_bus_name", "custom-bus"),
