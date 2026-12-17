@@ -1,7 +1,7 @@
 {
   "repository": "Synergie-ITCI/scholarships",
   "pr_number": 148,
-  "head_sha": "71080e6816d9d82e1297740c6bee13187cc814e5",
+  "head_sha": "3b340705cb03d50c73fb8822a75e3d131499c660",
   "base_ref": "main",
   "head_ref": "fix/scholarships-backup-volume-guard",
   "technical_certification_owner": "SaurabhVermaIN",
@@ -9,6 +9,9 @@
   "files": {
     ".github/workflows/scholarships-gate-d-release.yml": "6204536fe5ce33f95e278a05963672543daa30a67f4c70f9c1f39372ba28649a",
     "deploy/README.md": "a7ec1eac29f70da08ce00547fc84ee974b66a7410a9913ba44af65a7e7a4d350",
+    "deploy/compile-first-current-cutover-document.py": "5f7f5cab50169e289c501b7c56c3e7e70afc068176297dcfa83a681ba073f941",
+    "deploy/compile-ssm-document-v2.py": "69afd4374ebe4d23aaac5bae036319b767886f78dc85d443c770262f2090133a",
+    "deploy/compile-ssm-document-v3.py": "ecdc6dd5cd672170817f8566f8cffb274350d3c2635b750987b1b2e6e6c2798b",
     "deploy/compile-ssm-document-v4.py": "e94ce74d4474acfb20020f862640c1a4a071b1738318e621a5446e0d51756e1b",
     "deploy/compile-ssm-document-v5.py": "d5581f6bc7ae5ea090bea8574c8acaf2eed01f3b78ae6290ffc60d4009e80cbd",
     "deploy/gate-d-owner-receipt.py": "213a60cc2f79fe13cb4322b91665a350d95d7ac48b4d7ef92d284c65c329bceb",
