@@ -147,7 +147,7 @@
       "approved_rulesets": [
         {
           "ruleset_id": 25061784,
-          "ruleset_updated_at": "2026-10-14T13:19:05.354+05:30",
+          "ruleset_updated_at": "2026-10-14T08:49:05.354+01:00",
           "target": "tag",
           "enforcement": "active",
           "include": ["refs/tags/pr-qa-v1-rc*"],
