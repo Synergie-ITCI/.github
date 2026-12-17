@@ -744,6 +744,9 @@ def verify_gate_d_pr148_backup_volume(repo: Path, changed: list[str], head: str,
     expected = {
         '.github/workflows/scholarships-gate-d-release.yml',
         'deploy/README.md',
+        'deploy/compile-first-current-cutover-document.py',
+        'deploy/compile-ssm-document-v2.py',
+        'deploy/compile-ssm-document-v3.py',
         'deploy/compile-ssm-document-v4.py',
         'deploy/compile-ssm-document-v5.py',
         'deploy/gate-d-owner-receipt.py',
@@ -777,6 +780,11 @@ def verify_gate_d_pr148_backup_volume(repo: Path, changed: list[str], head: str,
         errors.append('owner-led PR #148 technical certification is absent')
     workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
     receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    for legacy_compiler in ('compile-first-current-cutover-document.py',
+                            'compile-ssm-document-v2.py', 'compile-ssm-document-v3.py'):
+        compiler_text = (repo / 'deploy' / legacy_compiler).read_text()
+        if compiler_text.count('production-release-v4.sh') != 1 or 'production-release.sh' in compiler_text:
+            errors.append(f'PR #148 historical document compiler changed: {legacy_compiler}')
     release = (repo / 'deploy/production-release.sh').read_bytes()
     prior = (repo / 'deploy/production-release-v4.sh').read_bytes()
     uuid = '05ec9d13-bc6f-43c6-ac36-edd4749f9d96'
