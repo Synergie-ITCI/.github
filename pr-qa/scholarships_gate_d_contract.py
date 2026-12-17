@@ -59,6 +59,7 @@ GATE_D_PR131_BOOTSTRAP_MANIFEST = Path(__file__).resolve().parents[1] / "policy/
 GATE_D_PR132_COMPILER_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr132-gate-d-v4-compiler.json"
 GATE_D_PR142_DOCUMENTS_ROUTE_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr142-documents-route.json"
 GATE_D_PR147_SECURITY_PROCESS_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr147-security-process.json"
+GATE_D_PR148_BACKUP_VOLUME_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr148-backup-volume.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
     127: Path(__file__).resolve().parents[1] / "policy/scholarships-pr127-isolated-upload-promotion.json",
@@ -730,6 +731,93 @@ def verify_gate_d_pr147_security_process(repo: Path, changed: list[str], head: s
             or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt
             or "OPERATION = 'gate-d-security-process-main'" not in receipt):
         errors.append('PR #147 security-process rollback source, artifact or operation changed')
+    return errors
+
+
+def verify_gate_d_pr148_backup_volume(repo: Path, changed: list[str], head: str,
+                                      comments: list[dict[str, Any]],
+                                      controlled_workflow: bool,
+                                      base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the reviewed backup-volume recovery at PR #148's exact head."""
+    manifest_path = GATE_D_PR148_BACKUP_VOLUME_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/README.md',
+        'deploy/compile-ssm-document-v4.py',
+        'deploy/compile-ssm-document-v5.py',
+        'deploy/gate-d-owner-receipt.py',
+        'deploy/production-release-v4.sh',
+        'deploy/production-release.sh',
+        'deploy/scholarships-gate-d-production-command-v5.json',
+        'tests/test_gate_d_contract.py',
+        'tests/test_gate_d_owner_receipt.py',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 148 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #148 backup-volume certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #148 backup-volume changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #148 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #148 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    release = (repo / 'deploy/production-release.sh').read_bytes()
+    prior = (repo / 'deploy/production-release-v4.sh').read_bytes()
+    uuid = '05ec9d13-bc6f-43c6-ac36-edd4749f9d96'
+    if (not controlled_workflow or 'environment: production' not in workflow
+            or 'AWS-RunShellScript' in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or workflow.count('--document-version 5') != 2
+            or 'DefaultVersion --output text)" = 5' not in workflow
+            or 'LatestVersion --output text)" = 5' not in workflow
+            or 'compile-ssm-document-v5.py' not in workflow
+            or 'scholarships-gate-d-production-command-v5.json' not in workflow):
+        errors.append('PR #148 protected Gate D v5 execution boundary changed')
+    if ("ROLLBACK_SOURCE = 'f158fc8693241396f254392b2d792d876359d58c'" not in receipt
+            or "ROLLBACK_ARTIFACT = '6d42e89e0d9b881b6e1cae9da45ff08e6c091f55e527f157c5580b80747a7ed9'" not in receipt
+            or "OPERATION = 'gate-d-security-process-main'" not in receipt
+            or 'scholarships-gate-d-production-command-v5.json' not in receipt):
+        errors.append('PR #148 rollback or approval manifest binding changed')
+    release_text = release.decode('utf-8')
+    if (hashlib.sha256(prior).hexdigest() != 'be70f1e132a8d4c8e0f1e76ca2512f9cd9ee9034abcce775c3fb4c8771acc641'
+            or release_text.count('mountpoint -q "$backups"') != 2
+            or release_text.count(uuid) != 2
+            or 'recorded rollback backup missing from mounted filesystem' not in release_text
+            or 'df -Pk "$APP_ROOT"' not in release_text
+            or 'df -Pk "$backups"' not in release_text
+            or 'root_free_kb > 2097152' not in release_text
+            or 'backup_free_kb > needed_kb + 2097152' not in release_text
+            or 'rsync -a --checksum --dry-run' not in release_text
+            or '--backup-only' not in release_text
+            or 'gzip -t' not in release_text):
+        errors.append('PR #148 backup mount, capacity, integrity or prior release guard changed')
+    document = _read_json(repo / 'deploy/scholarships-gate-d-production-command-v5.json')
+    commands = document.get('mainSteps', [{}])[0].get('inputs', {}).get('runCommand', [])
+    wrapper = commands[0] if len(commands) == 1 else ''
+    encoded = re.search(r'export REVIEWED_RELEASE_SCRIPT_B64=([A-Za-z0-9+/=]+)', wrapper)
+    digest = re.search(r'export REVIEWED_RELEASE_SCRIPT_SHA256=([0-9a-f]{64})', wrapper)
+    if (document.get('schemaVersion') != '2.2'
+            or document.get('mainSteps', [{}])[0].get('action') != 'aws:runShellScript'
+            or not encoded or not digest
+            or base64.b64decode(encoded.group(1)) != release
+            or digest.group(1) != hashlib.sha256(release).hexdigest()):
+        errors.append('PR #148 fixed SSM v5 document does not embed reviewed release script')
     return errors
 
 
