@@ -80,9 +80,9 @@ class ReleasePinTests(unittest.TestCase):
         verify.assert_called_once_with(selected["release"], selected["commit"], self.manifest,
                                        unittest.mock.ANY, unittest.mock.ANY)
 
-    def test_scholarships_uses_only_published_rc566(self):
+    def test_scholarships_uses_only_published_rc567(self):
         selected = self.manifest["consumer_release_selection"]["repositories"]["Synergie-ITCI/scholarships"]
-        self.assertEqual(selected, {"release": "pr-qa-v1-rc566", "commit": "bd80cf36df2c6aa1ac1ab170af6d7f9573b88ed9"})
+        self.assertEqual(selected, {"release": "pr-qa-v1-rc567", "commit": "c536c802344adba4f96679ae4b3d7ee30bc9e1aa"})
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(self.manifest, "Synergie-ITCI/scholarships")
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
