@@ -1,0 +1,14 @@
+{
+  "repository": "Synergie-ITCI/scholarships",
+  "pr_number": 147,
+  "head_sha": "5b09fa66f919746c87fa2fec115a65751c3a1ef2",
+  "head_ref": "feature/gate-d-security-process-main",
+  "base_ref": "main",
+  "technical_certification_owner": "SaurabhVermaIN",
+  "removed_paths": [],
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "dd552954ece020af0a275dfb7fb6478fca888bf28e3a48fbeeefaff24cfa1c2b",
+    "deploy/GATE_D_SECURITY_PROCESS_BACKUP_DECISION.md": "3b456e76960b4bb2077631f77276f1caa24e35364d9d2be31fe8a9edb65c8391",
+    "deploy/gate-d-owner-receipt.py": "8326514aee22323892a258fb0a4a608a4b26992c18e1e1094384b66a835d0b57"
+  }
+}
