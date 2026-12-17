@@ -86,7 +86,7 @@
     "staging_server": false,
     "database_rehearsal": true,
     "disclose_from_live": true,
-    "bootstrap_live_sha": "55762ed2b781e3685c6194ea581f1577ac9c96fd",
+    "bootstrap_live_sha": "3b5eacdb2b1351df07363df523fa1878efec634b",
     "caller": {
       "path": ".github/workflows/deploy.yml",
       "template": "examples/synergie-release-myscholar-caller.yml"
