@@ -118,7 +118,7 @@ jobs:
       postgres:
         # Central framework regression tests use fixtures, not a live database.
         # Keep the existing service for every consumer repository.
-        image: ${{ github.repository != 'Synergie-ITCI/.github' && 'postgres:16' || '' }}
+        image: ${{ github.repository != 'Synergie-ITCI/.github' && 'public.ecr.aws/docker/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811' || '' }}
         env:
           POSTGRES_DB: telepathy_test
           POSTGRES_HOST_AUTH_METHOD: trust

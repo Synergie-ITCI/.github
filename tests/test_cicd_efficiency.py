@@ -11,7 +11,7 @@ class CentralPostgresServiceTests(unittest.TestCase):
     def test_central_self_qa_skips_postgres_and_consumers_keep_it(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
-            "image: ${{ github.repository != 'Synergie-ITCI/.github' && 'postgres:16' || '' }}",
+            "image: ${{ github.repository != 'Synergie-ITCI/.github' && 'public.ecr.aws/docker/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811' || '' }}",
             workflow,
         )
         self.assertIn("POSTGRES_DB: telepathy_test", workflow)
