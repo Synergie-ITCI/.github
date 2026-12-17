@@ -4385,6 +4385,42 @@ def legacy_persistence_needs_sanitation(ctx: PRContext, head_manifest: dict[str,
     return repository_profile(ctx) == "application" and any(path.startswith((".github/workflows/", "deploy/", "deployment/")) for path in ctx.changed_files)
 
 
+DATAMATICS_PR27_GATE_D_PIPELINE_MANIFEST = (
+    Path(__file__).resolve().parents[1] / "policy/datamatics-pr27-gate-d-pipeline.json"
+)
+
+
+def verify_datamatics_gate_d_pipeline(repo: Path, changed: list[str]) -> list[str]:
+    """Exact-content certification for Datamatics PR #27 (first Gate D pipeline).
+
+    This is a content-only certification, deliberately weaker than the
+    controlled-shape recognition used elsewhere: the workflow has no runtime
+    certifier guard yet (the app runs on plain mod_php, not an isolated
+    FPM pool), so it cannot claim the fully controlled Gate D shape. It only
+    proves the changed privileged files exactly match what was reviewed.
+    Production activation and live controls remain separately gated.
+    """
+    try:
+        manifest = read_json(DATAMATICS_PR27_GATE_D_PIPELINE_MANIFEST)
+    except (OSError, ValueError, TypeError):
+        return ["manifest is unreadable or malformed"]
+    declared = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+    if not isinstance(declared, dict) or not declared:
+        return ["manifest declares no files"]
+    failures: list[str] = []
+    for path, expected_digest in declared.items():
+        if path not in changed:
+            continue
+        file_path = repo / path
+        if not file_path.is_file():
+            failures.append(f"`{path}` is declared but missing at HEAD")
+            continue
+        actual_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        if actual_digest != expected_digest:
+            failures.append(f"`{path}` content differs from the certified digest")
+    return failures
+
+
 def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[CheckResult]:
     deployment_patterns = [
         ".github/workflows/**",
@@ -4778,6 +4814,21 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                 "Deployment Risk", None,
                 "Exact Scholarships privileged release code has owner-led technical certification and bounded controls; installation and deployment remain separately gated.",
                 [f"head={head}", "technical-certification=owner-led", "live-controls=NOT_VERIFIED"],
+            )]
+    if resolve_repository_name(ctx) == "Synergie-ITCI/datamatics":
+        pr_number = extract_pr_number(ctx.event)
+        if pr_number == 27:
+            failures = verify_datamatics_gate_d_pipeline(ctx.repo, ctx.changed_files)
+            if failures:
+                return [failed(
+                    "Deployment Risk", None,
+                    "Datamatics Gate D pipeline differs from the exact certified scope.",
+                    failures[:30], score=20,
+                )]
+            return [warning(
+                "Deployment Risk", None,
+                "Exact Datamatics Gate D pipeline content certified; no runtime certifier guard yet (plain mod_php, not isolated FPM), so the controlled-shape check is not claimed. Production activation and live controls remain separately gated.",
+                ["pr=27", "technical-certification=content-only", "live-controls=NOT_VERIFIED"],
             )]
     governed_infra = [
         path for path in changed if governed_critical_infrastructure_authorization(ctx, path)
