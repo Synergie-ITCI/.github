@@ -1,0 +1,14 @@
+{
+  "repository": "Synergie-ITCI/datamatics",
+  "pull_request": 27,
+  "description": "First Gate D automated production release pipeline for Datamatics: owner-approval gate, reproducible artifact build, symlink-based release script, SSM document, and the GitHub Actions workflow. Production activation and live controls remain separately gated; this certifies exact reviewed content only.",
+  "files": {
+    ".github/workflows/datamatics-gate-d-release.yml": "36b9a9de7f9af0b6e81c86e4a9f272589d328f6b4741b72327a9249ccf9c3703",
+    "deploy/build-artifact.sh": "3450bb436896fa9aba689d257dbd3fabab50d626a412233612b0e7bc03a3becd",
+    "deploy/compile-ssm-document.py": "7909b2e9062f6fbcb0b04f71bd9bac30d5bb076cb376c8a5923bbe5dd3fd89e6",
+    "deploy/datamatics-gate-d-production-command-v1.json": "c5913d395563d06fb5a6edeba99d3a46bbeb8fcf84888bde3e1e9a237bc3203d",
+    "deploy/first_cutover_approval.py": "da43564da99af03aee0cb2e53671f445473102c886137dd3ef6a8cfbf4941dfc",
+    "deploy/gate-d-owner-receipt.py": "4707654b351a821241f9110648a6bad7689635aea14ca53219120775fdde555f",
+    "deploy/production-release.sh": "18c9113707dd0b814a2f5446ed1b165aa06a421c9b75a04f0c9265f1802f1ece"
+  }
+}
