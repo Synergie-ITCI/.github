@@ -16,8 +16,8 @@ class ScholarshipOpsQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/scholarship-ops-intelligence")
-        self.assertEqual(release, "pr-qa-v1-rc556")
-        self.assertEqual(entry, {"commit": "f8893eae47375ff51cebf87c51edd6638226b6c8"})
+        self.assertEqual(release, "pr-qa-v1-rc564")
+        self.assertEqual(entry, {"commit": "95598777fb71ce91108ad3900149b396687675ad"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
