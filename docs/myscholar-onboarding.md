@@ -35,7 +35,7 @@ Restores the files the release replaced from copies saved on the host before it 
 
 1. Work directory `/var/lib/synergie-release-myscholar`, owned by `www-data`, mode 700.
 2. A baseline copy of the current code (everything the first release will replace) under it, for the record.
-3. `live.sha` containing `bootstrap_live_sha` (`55762ed2b781e3685c6194ea581f1577ac9c96fd`): a label for the unmanaged code, since `live` must name a real commit.
+3. `live.sha` containing `bootstrap_live_sha` (`3b5eacdb2b1351df07363df523fa1878efec634b`): a label for the unmanaged code, since `live` must name a real commit.
 4. The `.env` described above, created from the values production already uses, mode 640 `www-data`.
 5. An Apache rule so `.env` is never served.
 
