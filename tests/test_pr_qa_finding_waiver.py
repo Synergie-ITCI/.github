@@ -3,8 +3,10 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -81,6 +83,63 @@ class FindingWaiverTests(unittest.TestCase):
             with mock.patch.object(self.engine, "github_api_get", return_value=comments):
                 with mock.patch.object(self.engine, "resolve_head_sha", return_value=HEAD_SHA):
                     return self.engine.apply_finding_waivers(ctx, results, {})
+
+    def run_main_with_preflight_waiver(self, revoked=False):
+        engine = self.engine
+        raw = self.make_results()[0]
+        waived = engine.CheckResult(gate=raw.gate, status=engine.WAIVED, message=raw.message,
+                                    details=raw.details, blocking=False)
+        tested = engine.CheckResult(gate='Tests', status='PASS', message='tests ran')
+        args = SimpleNamespace(repo='/tmp', policy='/tmp/policy.json', publish_pr_status_comment=False,
+                               detect_only=False, event_path='', base_ref='', head_ref='', detection_cache='',
+                               static_only=False, technical_baseline_key_out='', technical_baseline_verify_out='',
+                               repository_profile='', no_command_runs=False, command_timeout_minutes=1,
+                               out='/tmp/report.json', technical_baseline_in='', technical_baseline_out='')
+        waiver_inputs = []
+        def apply_waiver(ctx, results, git_context):
+            waiver_inputs.append(list(results))
+            if len(waiver_inputs) == 2 and revoked:
+                return results, [{'matched': False}]
+            return [waived if r.gate == raw.gate else r for r in results], [{'matched': True}]
+        def summarize(results, *unused):
+            return {'overall_result': 'FAIL' if any(r.is_blocking_failure() for r in results) else 'PASS'}
+        replacements = {
+            'parse_args': lambda: args,
+            'load_policy': lambda path: {},
+            'RepositoryFileInventory': lambda repo: object(),
+            'load_event': lambda path: {},
+            'gather_git_context': lambda *a: {'changed_files': []},
+            'load_effective_config': lambda *a: ({}, []),
+            'apply_repository_profile_override': lambda *a: [],
+            'detect_technologies_for_phase': lambda *a: {},
+            'run_static_preflight': lambda *a: [raw],
+            'apply_finding_waivers': apply_waiver,
+            'load_reusable_technical_baseline': lambda *a: (False, []),
+            'run_sandboxed_validation': lambda *a: [tested],
+            'write_technical_baseline_if_passed': lambda *a: None,
+            'run_governance': lambda *a: [],
+            'summarize': summarize,
+            'write_finding_waiver_audit': lambda *a: None,
+            'write_emergency_override_audit': lambda *a: None,
+            'write_reports': lambda *a: None,
+        }
+        with ExitStack() as stack:
+            for name, replacement in replacements.items():
+                stack.enter_context(mock.patch.object(engine, name, replacement))
+            skipped = stack.enter_context(mock.patch.object(engine, 'add_phase_skips'))
+            outcome = engine.main()
+            skipped.assert_not_called()
+        self.assertEqual(len(waiver_inputs), 2)
+        self.assertEqual(waiver_inputs[0][0].status, 'FAIL')
+        self.assertEqual(waiver_inputs[1][0].status, 'FAIL')
+        self.assertEqual(waiver_inputs[1][1].gate, 'Tests')
+        return outcome
+
+    def test_waived_preflight_runs_tests_and_revalidates_comment(self):
+        self.assertEqual(self.run_main_with_preflight_waiver(), 0)
+
+    def test_revoked_preflight_waiver_fails_after_tests(self):
+        self.assertEqual(self.run_main_with_preflight_waiver(revoked=True), 1)
 
     # 1. Valid scoped waiver: matches everything -> FAIL becomes WAIVED, not blocking.
     def test_valid_scoped_waiver_waives_only_named_gate(self):

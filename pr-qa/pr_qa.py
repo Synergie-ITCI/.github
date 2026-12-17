@@ -356,15 +356,17 @@ def main() -> int:
             handle.write(f"reusable={'true' if reusable else 'false'}\n")
         return 0
 
-    results: list[CheckResult] = []
-    results.extend(run_static_preflight(ctx, git_context, technologies, args.out))
+    raw_preflight_results = run_static_preflight(ctx, git_context, technologies, args.out)
+    if any(result.is_blocking_failure() for result in raw_preflight_results):
+        results, preflight_waiver_records = apply_finding_waivers(ctx, raw_preflight_results, git_context)
+    else:
+        results, preflight_waiver_records = raw_preflight_results, []
     static_failed = any(result.is_blocking_failure() for result in results)
 
     if args.static_only or static_failed:
         if static_failed and not args.static_only:
             add_phase_skips(results, "Phase 1 static preflight failed; no repository-controlled commands were executed.")
-        results, waiver_records = apply_finding_waivers(ctx, results, git_context)
-        write_finding_waiver_audit(args, ctx, waiver_records)
+        write_finding_waiver_audit(args, ctx, preflight_waiver_records)
         summary = summarize(results, technologies, ctx, git_context)
         write_emergency_override_audit(args, summary, results, ctx, git_context)
         write_reports(args, summary, results, ctx)
@@ -380,7 +382,10 @@ def main() -> int:
         results.extend(sandboxed_results)
         write_technical_baseline_if_passed(args.technical_baseline_out, ctx, git_context, technologies, policy, Path(args.policy), results)
     results.extend(run_governance(ctx, results, args))
-    results, waiver_records = apply_finding_waivers(ctx, results, git_context)
+    # Recheck the live comment against the original findings at the end. A removed,
+    # edited, or expired waiver must not turn a completed validation into PASS.
+    unwaived_results = raw_preflight_results + results[len(raw_preflight_results):]
+    results, waiver_records = apply_finding_waivers(ctx, unwaived_results, git_context)
     write_finding_waiver_audit(args, ctx, waiver_records)
     summary = summarize(results, technologies, ctx, git_context)
     write_emergency_override_audit(args, summary, results, ctx, git_context)
