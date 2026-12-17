@@ -1,0 +1,21 @@
+{
+  "repository": "Synergie-ITCI/scholarships",
+  "pr_number": 148,
+  "head_sha": "71080e6816d9d82e1297740c6bee13187cc814e5",
+  "base_ref": "main",
+  "head_ref": "fix/scholarships-backup-volume-guard",
+  "technical_certification_owner": "SaurabhVermaIN",
+  "removed_paths": [],
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "6204536fe5ce33f95e278a05963672543daa30a67f4c70f9c1f39372ba28649a",
+    "deploy/README.md": "a7ec1eac29f70da08ce00547fc84ee974b66a7410a9913ba44af65a7e7a4d350",
+    "deploy/compile-ssm-document-v4.py": "e94ce74d4474acfb20020f862640c1a4a071b1738318e621a5446e0d51756e1b",
+    "deploy/compile-ssm-document-v5.py": "d5581f6bc7ae5ea090bea8574c8acaf2eed01f3b78ae6290ffc60d4009e80cbd",
+    "deploy/gate-d-owner-receipt.py": "213a60cc2f79fe13cb4322b91665a350d95d7ac48b4d7ef92d284c65c329bceb",
+    "deploy/production-release-v4.sh": "be70f1e132a8d4c8e0f1e76ca2512f9cd9ee9034abcce775c3fb4c8771acc641",
+    "deploy/production-release.sh": "9bb76d4182c7b80a71954efa515fd8f3c170c635be431adfc1a41fa1dae1848a",
+    "deploy/scholarships-gate-d-production-command-v5.json": "62803a9f6e4137b4fa6969c01fc6b9660fa3de4eada57197e02229aef22c80e8",
+    "tests/test_gate_d_contract.py": "ac245a2854cca468718ecf6f496bf7ceb099e01781114e9d27440ddff6dd41c9",
+    "tests/test_gate_d_owner_receipt.py": "7aa15056ec06aad0129cdf91b32721cabe4fd9319a29374813f3b3982eb18891"
+  }
+}
