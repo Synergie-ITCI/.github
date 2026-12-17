@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -194,6 +195,66 @@ class MigrationPlanValidatorTests(unittest.TestCase):
         p = migration_only_plan()
         p["allowed_services"] = ["api", "admin-web"]
         self.assertFalse(self.migration_only_case(p=p)["pass"])
+
+    def test_only_exact_p0_mobile_audit_bytes_are_exempted(self) -> None:
+        path = "apps/mobile/package-lock.json"
+        p = migration_only_plan()
+        p["plan_id"] = validator.FIELDZILLA_P0_MOBILE_AUDIT_PLAN
+        p["baseline_ancestor_sha"] = validator.FIELDZILLA_P0_MOBILE_AUDIT_BASE
+        expected_bytes = b"reviewed patched lockfile"
+        with mock.patch.dict(
+            validator.FIELDZILLA_P0_MOBILE_AUDIT_SHA256,
+            {path: hashlib.sha256(expected_bytes).hexdigest()},
+        ), mock.patch.object(validator.subprocess, "run") as git_show:
+            git_show.return_value = subprocess.CompletedProcess([], 0, expected_bytes, b"")
+            self.assertTrue(validator.reviewed_fieldzilla_mobile_audit_path(
+                p, self.tree, SHA, path
+            ))
+            git_show.return_value = subprocess.CompletedProcess([], 0, b"changed", b"")
+            self.assertFalse(validator.reviewed_fieldzilla_mobile_audit_path(
+                p, self.tree, SHA, path
+            ))
+            git_show.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertFalse(validator.reviewed_fieldzilla_mobile_audit_path(
+                p, self.tree, SHA, path
+            ))
+            self.assertFalse(validator.reviewed_fieldzilla_mobile_audit_path(
+                p, self.tree, SHA, "apps/mobile/src/auth.ts"
+            ))
+            p["plan_id"] = "other-plan"
+            self.assertFalse(validator.reviewed_fieldzilla_mobile_audit_path(
+                p, self.tree, SHA, path
+            ))
+
+    def test_p0_mobile_audit_exemption_keeps_other_mobile_paths_forbidden(self) -> None:
+        path = "apps/mobile/package-lock.json"
+        p = migration_only_plan()
+        p["plan_id"] = validator.FIELDZILLA_P0_MOBILE_AUDIT_PLAN
+        p["baseline_ancestor_sha"] = validator.FIELDZILLA_P0_MOBILE_AUDIT_BASE
+        p["allowed_changed_paths"].append(path)
+        e = migration_only_evidence()
+        e["plan_id"] = p["plan_id"]
+        e["base_sha"] = p["baseline_ancestor_sha"]
+        e["changed_paths"].append({"status": "modified", "path": path})
+        with mock.patch.object(validator, "reviewed_fieldzilla_mobile_audit_path",
+                               return_value=True):
+            result = self.migration_only_case(
+                p=p, e=e, trusted_base=p["baseline_ancestor_sha"],
+                plan_id=p["plan_id"],
+            )
+        self.assertTrue(result["pass"], result)
+        e["changed_paths"].append(
+            {"status": "modified", "path": "apps/mobile/src/auth.ts"}
+        )
+        p["allowed_changed_paths"].append("apps/mobile/src/auth.ts")
+        with mock.patch.object(validator, "reviewed_fieldzilla_mobile_audit_path",
+                               side_effect=lambda _p, _t, _sha, candidate: candidate == path):
+            result = self.migration_only_case(
+                p=p, e=e, trusted_base=p["baseline_ancestor_sha"],
+                plan_id=p["plan_id"],
+            )
+        self.assertFalse(result["pass"])
+        self.assertFalse(result["checks"]["forbidden_paths"]["pass"])
 
     def test_valid_plan_passes(self) -> None:
         result = self.run_case(plan())

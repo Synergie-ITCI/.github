@@ -3416,6 +3416,8 @@ def fallback_line_is_low_confidence_noise(line: str) -> bool:
         return False
     if structural_runtime_env_lookup_present(line):
         return True
+    if inherited_php_getenv_interpolation_only(line):
+        return True
     if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])+", line) and re.search(r"\b(password|secret|token|api[_-]?(?:key|token)|access[_-]?token)\b", normalized, re.IGNORECASE):
         return True
     if re.search(r"\$result\s*\[", normalized):
@@ -3423,6 +3425,19 @@ def fallback_line_is_low_confidence_noise(line: str) -> bool:
     if re.search(r"['\"][A-Za-z0-9_.-]+['\"]\s*=>\s*['\"][A-Za-z0-9_.-]+['\"]", normalized):
         return True
     return False
+
+
+def inherited_php_getenv_interpolation_only(line: str) -> bool:
+    """Recognize only PHP string interpolation mistaken for a literal credential.
+
+    The caller separately requires an exact unchanged line in the PR base. A real
+    credential assignment on the same line must remain blocking.
+    """
+    matches = re.findall(
+        r"(?i)\b(?:password|passwd|secret|token|api[_-]?(?:key|token)|access[_-]?token)\b\s*[:=]\s*(['\"])([^'\"\s]{8,})\1",
+        line,
+    )
+    return bool(matches) and all(value == ".getenv(" for _quote, value in matches)
 
 
 def structural_runtime_env_lookup_present(line: str) -> bool:

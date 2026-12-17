@@ -5840,6 +5840,41 @@ exit 0
         self.assertEqual(report_json["summary"]["gate_statuses"]["Secrets"], "WARNING")
         self.assertIn("Historical inherited credential-shaped fallback findings", report)
 
+    def test_exact_inherited_php_getenv_credentials_warn_without_secret_exposure(self) -> None:
+        repo, base = self.init_repo("inherited-php-getenv-credentials")
+        inherited = (
+            '<?php\n'
+            'CURLOPT_POSTFIELDS => "userId=".getenv("MYSCHOLAR_SMS_USER").'
+            '"&password=".getenv("MYSCHOLAR_SMS_PASSWORD"),\n'
+            '"apikey: ".getenv("MYSCHOLAR_SMS_API_KEY"),\n'
+        )
+        self.write(repo / "application" / "controllers" / "applicant.php", inherited)
+        self.commit(repo, "feat: historical runtime SMS configuration")
+        base = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+
+        self.write(repo / "application" / "controllers" / "applicant.php", inherited + '// unrelated edit\n')
+        self.commit(repo, "fix: unrelated controller change")
+        code, report, report_json, _ = self.run_engine_with_artifacts(repo, base, static_only=True)
+
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report_json["summary"]["gate_statuses"]["Secrets"], "WARNING")
+        self.assertIn("Historical inherited credential-shaped fallback findings", report)
+
+    def test_inherited_php_getenv_line_with_literal_secret_still_fails(self) -> None:
+        repo, base = self.init_repo("inherited-php-getenv-with-literal")
+        inherited = '<?php\n$password = "verylongsecret"; getenv("MYSCHOLAR_SMS_PASSWORD");\n'
+        self.write(repo / "application" / "controllers" / "applicant.php", inherited)
+        self.commit(repo, "feat: historical literal secret")
+        base = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+
+        self.write(repo / "application" / "controllers" / "applicant.php", inherited + '// unrelated edit\n')
+        self.commit(repo, "fix: unrelated controller change")
+        code, report, report_json, _ = self.run_engine_with_artifacts(repo, base, static_only=True)
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(report_json["summary"]["gate_statuses"]["Secrets"], "FAIL")
+        self.assertIn("High-confidence secret indicators found", report)
+
     def test_new_or_modified_fallback_secret_literal_still_fails(self) -> None:
         repo, base = self.init_repo("new-fallback-secret-literal")
         self.write(repo / "application" / "controllers" / "training.php", "<?php\n$password = 'new-secret-value';\n")

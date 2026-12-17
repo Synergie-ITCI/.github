@@ -930,7 +930,7 @@ class RegistrationTests(unittest.TestCase):
         registry = json.loads(run.APPLICATIONS.read_text())
         flagged = [name for name, entry in registry.items()
                    for item in (entry if isinstance(entry, list) else [entry]) if "disclose_from_live" in item]
-        self.assertEqual(flagged, [REPOSITORY])
+        self.assertEqual(flagged, [REPOSITORY, "Synergie-ITCI/myscholar"])
         entry = run.application(REPOSITORY, "loginsso")
         self.assertEqual((entry["adapter"], entry["target"]), ("loginsso", "ssm-host"))
         self.assertFalse(run.has_staging_server(entry))
@@ -943,13 +943,13 @@ class RegistrationTests(unittest.TestCase):
         registry = json.loads(run.APPLICATIONS.read_text())
         opted = [name for name, entry in registry.items()
                  for item in (entry if isinstance(entry, list) else [entry]) if "database_rehearsal" in item]
-        self.assertEqual(opted, [REPOSITORY])
+        self.assertEqual(opted, [REPOSITORY, "Synergie-ITCI/myscholar"])
         for entry in ({}, {"database_rehearsal": "true"}, {"staging_server": False}):
             self.assertFalse(run.rehearses_database(entry))
         with self.assertRaisesRegex(run.Refused, "without a staging server"):
             run.rehearses_database({"database_rehearsal": True})
         for path in (ROOT / "examples").glob("synergie-release-*-caller.yml"):
-            self.assertEqual("database_rehearsal" in path.read_text(), "loginsso" in path.name, path.name)
+            self.assertEqual("database_rehearsal" in path.read_text(), "loginsso" in path.name or "myscholar" in path.name, path.name)
 
     def test_the_rehearsal_job_has_no_cloud_access_and_gates_only_those_who_ask(self):
         workflow = (ROOT / ".github/workflows/synergie-release.yml").read_text()
