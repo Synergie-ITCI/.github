@@ -29,6 +29,7 @@ from release_pin import (  # noqa: E402
     approved_wildcard_policy,
     evidence_from_annotated_tag,
     ruleset_config_fingerprint,
+    same_timestamp,
     verify_bound_release,
     verify_release_provenance,
 )
@@ -55,7 +56,7 @@ def validate_ruleset(release: str, ruleset_id: int, org: dict, repo: dict) -> st
     ref = f"refs/tags/{release}"
     if org.get("id") != ruleset_id or repo.get("id") != ruleset_id:
         raise ValueError("Ruleset ID mismatch")
-    if org.get("updated_at") != repo.get("updated_at"):
+    if not same_timestamp(org.get("updated_at"), repo.get("updated_at")):
         raise ValueError("Ruleset timestamp mismatch")
     if org.get("target") != "tag" or repo.get("target") != "tag":
         raise ValueError("Ruleset is not tag protection")
@@ -85,7 +86,8 @@ def validate_protection(release: str, ruleset_id: int, org: dict, repo: dict) ->
     policy = approved_wildcard_policy(release, {"ruleset_id": ruleset_id}, manifest)
     if org.get("id") != ruleset_id or repo.get("id") != ruleset_id:
         raise ValueError("Wildcard ruleset ID mismatch")
-    if org.get("updated_at") != policy["ruleset_updated_at"] or repo.get("updated_at") != org.get("updated_at"):
+    if (not same_timestamp(org.get("updated_at"), policy["ruleset_updated_at"])
+            or not same_timestamp(repo.get("updated_at"), org.get("updated_at"))):
         raise ValueError("Wildcard ruleset changed since central review")
     expected_org = {
         "ref_name": {"include": policy["include"], "exclude": policy["exclude"]},

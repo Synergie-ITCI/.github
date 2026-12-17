@@ -199,6 +199,62 @@ class PublishReleaseTests(unittest.TestCase):
             release.validate_protection("other-v1", 25061784,
                                         wildcard_ruleset(organization=True), wildcard_ruleset())
 
+    def test_wildcard_accepts_equivalent_timezone_representation(self) -> None:
+        # Same instant as the recorded 2026-10-14T08:49:05.354+01:00, written
+        # with a different UTC offset (as GitHub has been observed to do).
+        org = wildcard_ruleset(organization=True)
+        org["updated_at"] = "2026-10-14T00:49:05.354-07:00"
+        repo = wildcard_ruleset()
+        repo["updated_at"] = "2026-10-14T13:19:05.354+05:30"
+        self.assertEqual(
+            release.validate_protection("pr-qa-v1-rc219", 25061784, org, repo),
+            ("2026-10-14T00:49:05.354-07:00", "wildcard_namespace"),
+        )
+
+    def test_wildcard_rejects_genuinely_different_timestamp_instant(self) -> None:
+        org = wildcard_ruleset(organization=True)
+        org["updated_at"] = "2026-10-14T08:49:06.354+01:00"  # one second later
+        with self.assertRaisesRegex(ValueError, "changed since central review"):
+            release.validate_protection("pr-qa-v1-rc219", 25061784, org, wildcard_ruleset())
+
+    def test_wildcard_rejects_malformed_timestamp(self) -> None:
+        org = wildcard_ruleset(organization=True)
+        org["updated_at"] = "not-a-timestamp"
+        with self.assertRaisesRegex(ValueError, "changed since central review"):
+            release.validate_protection("pr-qa-v1-rc219", 25061784, org, wildcard_ruleset())
+
+    def test_wildcard_rejects_timestamp_missing_timezone(self) -> None:
+        org = wildcard_ruleset(organization=True)
+        org["updated_at"] = "2026-10-14T07:49:05.354"  # naive, no offset
+        with self.assertRaisesRegex(ValueError, "changed since central review"):
+            release.validate_protection("pr-qa-v1-rc219", 25061784, org, wildcard_ruleset())
+
+    def test_exact_ruleset_accepts_equivalent_timezone_representation(self) -> None:
+        org = ruleset(organization=True)
+        org["updated_at"] = "2026-10-19T05:09:14.856+00:00"
+        repo = ruleset()
+        repo["updated_at"] = "2026-10-19T10:39:14.856+05:30"
+        self.assertEqual(
+            release.validate_ruleset("pr-qa-v1-rc192", 42, org, repo),
+            "2026-10-19T05:09:14.856+00:00",
+        )
+
+    def test_exact_ruleset_rejects_genuinely_different_timestamp_instant(self) -> None:
+        org = ruleset(organization=True)
+        repo = ruleset()
+        repo["updated_at"] = "2026-10-19T10:39:15.856+05:30"  # one second later
+        with self.assertRaisesRegex(ValueError, "Ruleset timestamp mismatch"):
+            release.validate_ruleset("pr-qa-v1-rc192", 42, org, repo)
+
+    def test_exact_ruleset_rejects_malformed_or_naive_timestamp(self) -> None:
+        for value in ("not-a-timestamp", "2026-10-19T10:39:14.856"):
+            with self.subTest(value=value):
+                org = ruleset(organization=True)
+                repo = ruleset()
+                repo["updated_at"] = value
+                with self.assertRaisesRegex(ValueError, "Ruleset timestamp mismatch"):
+                    release.validate_ruleset("pr-qa-v1-rc192", 42, org, repo)
+
     def test_wildcard_api_evidence_unavailable_fails_closed(self) -> None:
         with patch.object(release, "api", side_effect=ValueError("GitHub API unavailable")):
             with self.assertRaisesRegex(ValueError, "GitHub API unavailable"):
