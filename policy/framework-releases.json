@@ -16,7 +16,7 @@
       "Synergie-ITCI/muskaan": {"release": "pr-qa-v1-rc549", "commit": "f122b448fd3173fc4b3354b568013e22bddd06d6"},
       "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"},
       "Synergie-ITCI/LoginSSO": {"release": "pr-qa-v1-rc554", "commit": "c063975e61df6e8f6612948078921d65921056d1"},
-      "Synergie-ITCI/myscholar": {"release": "pr-qa-v1-rc570", "commit": "64f38b46239f8c5f2bb0efce0478c6630fd2184a"},
+      "Synergie-ITCI/myscholar": {"release": "pr-qa-v1-rc572", "commit": "1c35f8231e3b6c65d028868517d2e75125f635be"},
       "Synergie-ITCI/scholarship-ops-intelligence": {"release": "pr-qa-v1-rc564", "commit": "95598777fb71ce91108ad3900149b396687675ad"}
     }
   },
