@@ -20,6 +20,23 @@ DIGEST = "sha256:" + "c" * 64
 BASE = "b" * 40
 REGISTRY = "example.dkr.ecr.ap-south-1.amazonaws.com"
 REPO = "synergie/example/api"
+FIELDZILLA_REPO = "Synergie-ITCI/programme-management-platform"
+FIELDZILLA_ENV = "synergie-app-staging"
+FIELDZILLA_REGISTRY = "918870682888.dkr.ecr.ap-south-1.amazonaws.com"
+RUNNING = {
+    service: {
+        "source_sha": source,
+        "image_digest": "sha256:" + digest * 64,
+        "task_definition_arn": (
+            "arn:aws:ecs:ap-south-1:918870682888:"
+            f"task-definition/fieldzilla-staging-{service}:{revision}"
+        ),
+    }
+    for service, source, digest, revision in (
+        ("api", "d" * 40, "e", 137),
+        ("admin-web", "f" * 40, "1", 164),
+    )
+}
 
 
 def plan() -> dict:
@@ -60,6 +77,48 @@ def evidence() -> dict:
     }
 
 
+def migration_only_plan() -> dict:
+    p = plan()
+    p.update({
+        "schema_version": 2,
+        "repository": FIELDZILLA_REPO,
+        "environment": FIELDZILLA_ENV,
+        "migration_runner": "fieldzilla-staging-migration",
+        "deployment_mode": "migration_only",
+        "baseline_ancestor_sha": BASE,
+        "running_services": copy.deepcopy(RUNNING),
+        "forbidden_paths": [
+            "deploy/staging/deploy.sh", "deploy/staging/docker-compose.yml",
+            "infra/aws/**", "apps/admin-web/**", "apps/mobile/**",
+        ],
+        "image_rule": {
+            "registries": [FIELDZILLA_REGISTRY],
+            "repositories": {"api": "synergie/fieldzilla/staging/api"},
+            "task_definition_families": {"api": "fieldzilla-staging-migration"},
+        },
+    })
+    return p
+
+
+def migration_only_evidence() -> dict:
+    e = evidence()
+    e.update({
+        "evidence_schema_version": 2,
+        "repository": FIELDZILLA_REPO,
+        "environment": FIELDZILLA_ENV,
+        "migration_runner": "fieldzilla-staging-migration",
+        "running_services": copy.deepcopy(RUNNING),
+        "service_rollout": False,
+        "task_definition_diff": [],
+        "image_evidence": [{
+            "service": "api", "registry": FIELDZILLA_REGISTRY,
+            "repository": "synergie/fieldzilla/staging/api",
+            "tag": SHA, "digest": DIGEST,
+        }],
+    })
+    return e
+
+
 class MigrationPlanValidatorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -69,7 +128,8 @@ class MigrationPlanValidatorTests(unittest.TestCase):
         self.plan_dir.mkdir(parents=True)
 
     def run_case(self, p=None, e=None, *, trusted_sha=SHA, trusted_base=BASE,
-                 tree_head=SHA, plan_id="migration-0060") -> dict:
+                 tree_head=SHA, plan_id="migration-0060", repository="Synergie-ITCI/example",
+                 environment="staging", actual_changes=None) -> dict:
         if p is not None:
             (self.plan_dir / f"{plan_id}.json").write_text(json.dumps(p))
         evidence_file = self.tree / "evidence.json"
@@ -81,13 +141,59 @@ class MigrationPlanValidatorTests(unittest.TestCase):
             return json.loads(path.read_text())
 
         with mock.patch.object(validator, "load_plan_from_commit", side_effect=local_plan), \
-             mock.patch.object(validator, "check_ancestor", return_value=True), \
-             mock.patch.object(validator, "actual_artifact_paths", return_value=[]):
+             mock.patch.object(
+                 validator, "check_ancestor",
+                 side_effect=lambda _tree, ancestor, _descendant:
+                     ancestor not in {RUNNING["api"]["source_sha"],
+                                      RUNNING["admin-web"]["source_sha"]},
+             ), \
+             mock.patch.object(validator, "commit_exists", return_value=True), \
+             mock.patch.object(validator, "actual_artifact_paths", return_value=[]), \
+             mock.patch.object(validator, "actual_changed_paths",
+                               return_value=actual_changes if actual_changes is not None
+                               else (e or evidence())["changed_paths"]):
             return validator.run(Namespace(tree=str(self.tree), plan_id=plan_id,
                                            evidence=str(evidence_file), workflow_sha=trusted_sha,
                                            tree_head=tree_head, base_sha=trusted_base,
-                                           repository="Synergie-ITCI/example", environment="staging",
+                                           repository=repository, environment=environment,
                                            service="api"))
+
+    def migration_only_case(self, p=None, e=None, **kwargs) -> dict:
+        return self.run_case(
+            migration_only_plan() if p is None else p,
+            migration_only_evidence() if e is None else e,
+            repository=FIELDZILLA_REPO, environment=FIELDZILLA_ENV, **kwargs,
+        )
+
+    def test_fieldzilla_migration_only_plan_passes_without_service_rollout(self) -> None:
+        result = self.migration_only_case()
+        self.assertTrue(result["pass"], result)
+        self.assertEqual(result["validator_version"], "2")
+
+    def test_migration_only_rejects_running_service_or_task_change(self) -> None:
+        for mutation in ("source_sha", "image_digest", "task_definition_arn"):
+            with self.subTest(mutation=mutation):
+                e = migration_only_evidence()
+                e["running_services"]["api"][mutation] = RUNNING["admin-web"][mutation]
+                self.assertFalse(self.migration_only_case(e=e)["pass"])
+        e = migration_only_evidence()
+        e["service_rollout"] = True
+        self.assertFalse(self.migration_only_case(e=e)["pass"])
+        e = migration_only_evidence()
+        e["task_definition_diff"] = evidence()["task_definition_diff"]
+        self.assertFalse(self.migration_only_case(e=e)["pass"])
+
+    def test_migration_only_rejects_unreviewed_paths_and_scope(self) -> None:
+        e = migration_only_evidence()
+        self.assertFalse(self.migration_only_case(
+            e=e, actual_changes=[{"status": "added", "path": "infra/aws/compute.tf"}],
+        )["pass"])
+        p = migration_only_plan()
+        p["repository"] = "Synergie-ITCI/other"
+        self.assertFalse(self.migration_only_case(p=p)["pass"])
+        p = migration_only_plan()
+        p["allowed_services"] = ["api", "admin-web"]
+        self.assertFalse(self.migration_only_case(p=p)["pass"])
 
     def test_valid_plan_passes(self) -> None:
         result = self.run_case(plan())

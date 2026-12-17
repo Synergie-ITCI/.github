@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 VERSION = "1"
+MIGRATION_ONLY_VERSION = "2"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
@@ -28,6 +29,17 @@ EVIDENCE_KEYS = {
     "changed_paths", "live_db_head", "target_head", "image_evidence",
     "task_definition_diff",
 }
+MIGRATION_ONLY_PLAN_KEYS = PLAN_KEYS | {
+    "baseline_ancestor_sha", "deployment_mode", "running_services",
+}
+MIGRATION_ONLY_EVIDENCE_KEYS = EVIDENCE_KEYS | {
+    "running_services", "service_rollout",
+}
+FIELDZILLA_REPOSITORY = "Synergie-ITCI/programme-management-platform"
+FIELDZILLA_ENVIRONMENT = "synergie-app-staging"
+FIELDZILLA_RUNNING_SERVICES = {"api", "admin-web"}
+FIELDZILLA_ACCOUNT = "918870682888"
+FIELDZILLA_REGION = "ap-south-1"
 
 
 def object_keys(value: object, required: set[str], optional: set[str] = frozenset()) -> bool:
@@ -119,6 +131,8 @@ def load_plan_from_commit(tree: Path, workflow_sha: str, plan_id: str) -> object
 
 
 def valid_plan(plan: object) -> list[str]:
+    if isinstance(plan, dict) and plan.get("schema_version") == 2:
+        return valid_migration_only_plan(plan)
     if not object_keys(plan, PLAN_KEYS, {"baseline_ancestor_sha"}):
         return ["plan fields are missing or unknown"]
     errors = []
@@ -162,11 +176,64 @@ def valid_plan(plan: object) -> list[str]:
     return errors
 
 
+def valid_running_services(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != FIELDZILLA_RUNNING_SERVICES:
+        return False
+    for service, item in value.items():
+        family = f"fieldzilla-staging-{service}"
+        if not object_keys(item, {"source_sha", "image_digest", "task_definition_arn"}):
+            return False
+        if not SHA.fullmatch(str(item["source_sha"])) or not DIGEST.fullmatch(str(item["image_digest"])):
+            return False
+        if not re.fullmatch(
+            rf"arn:aws:ecs:{FIELDZILLA_REGION}:{FIELDZILLA_ACCOUNT}:task-definition/{family}:[1-9][0-9]*",
+            str(item["task_definition_arn"]),
+        ):
+            return False
+    return True
+
+
+def valid_migration_only_plan(plan: dict) -> list[str]:
+    if not object_keys(plan, MIGRATION_ONLY_PLAN_KEYS):
+        return ["migration-only plan fields are missing or unknown"]
+    legacy = {key: plan[key] for key in PLAN_KEYS}
+    legacy["schema_version"] = 1
+    errors = valid_plan(legacy)
+    if plan["deployment_mode"] != "migration_only":
+        errors.append("migration-only mode is required")
+    if plan["repository"] != FIELDZILLA_REPOSITORY or plan["environment"] != FIELDZILLA_ENVIRONMENT:
+        errors.append("migration-only contract is restricted to FieldZilla staging")
+    if plan["allowed_services"] != ["api"] or plan["service"] != "api":
+        errors.append("migration-only service must be the API migration runner")
+    if plan["migration_runner"] != "fieldzilla-staging-migration":
+        errors.append("migration-only runner is not approved")
+    if plan["image_rule"] != {
+        "registries": [f"{FIELDZILLA_ACCOUNT}.dkr.ecr.{FIELDZILLA_REGION}.amazonaws.com"],
+        "repositories": {"api": "synergie/fieldzilla/staging/api"},
+        "task_definition_families": {"api": "fieldzilla-staging-migration"},
+    }:
+        errors.append("migration-only image and task family are not approved")
+    required_forbidden = {
+        "deploy/staging/deploy.sh", "deploy/staging/docker-compose.yml",
+        "infra/aws/**", "apps/admin-web/**", "apps/mobile/**",
+    }
+    if not required_forbidden <= set(plan["forbidden_paths"]):
+        errors.append("migration-only plan omits required forbidden paths")
+    if not SHA.fullmatch(str(plan["baseline_ancestor_sha"])):
+        errors.append("invalid schema source baseline")
+    if not valid_running_services(plan["running_services"]):
+        errors.append("invalid pinned running services")
+    return errors
+
+
 def valid_evidence(evidence: object) -> list[str]:
-    if not object_keys(evidence, EVIDENCE_KEYS):
+    migration_only = isinstance(evidence, dict) and evidence.get("evidence_schema_version") == 2
+    required = MIGRATION_ONLY_EVIDENCE_KEYS if migration_only else EVIDENCE_KEYS
+    if not object_keys(evidence, required):
         return ["evidence fields are missing or unknown"]
     errors = []
-    if type(evidence["evidence_schema_version"]) is not int or evidence["evidence_schema_version"] != 1:
+    expected_version = 2 if migration_only else 1
+    if type(evidence["evidence_schema_version"]) is not int or evidence["evidence_schema_version"] != expected_version:
         errors.append("unknown evidence schema version")
     for key in ("plan_id", "repository", "environment", "service", "migration_tool", "migration_runner"):
         if not nonempty(evidence[key]):
@@ -203,20 +270,35 @@ def valid_evidence(evidence: object) -> list[str]:
     ):
         errors.append("invalid image_evidence")
     diffs = evidence["task_definition_diff"]
-    if not isinstance(diffs, list) or not diffs or not all(
+    if migration_only and diffs != []:
+        errors.append("migration-only evidence cannot propose a task-definition change")
+    elif not migration_only and (not isinstance(diffs, list) or not diffs or not all(
         object_keys(item, {"service", "family", "changes"}) and nonempty(item["service"]) and
         nonempty(item["family"]) and isinstance(item["changes"], list) and item["changes"] and
         all(object_keys(change, {"path", "before", "after"}) and
             all(isinstance(change[k], str) for k in ("path", "before", "after")) for change in item["changes"])
         for item in diffs
-    ):
+    )):
         errors.append("invalid task_definition_diff")
+    if migration_only:
+        if evidence["service_rollout"] is not False:
+            errors.append("migration-only evidence cannot propose a service rollout")
+        if not valid_running_services(evidence["running_services"]):
+            errors.append("invalid observed running services")
     return errors
 
 
 def check_ancestor(tree: Path, ancestor: str, workflow_sha: str) -> bool:
     result = subprocess.run(
         ["git", "-C", str(tree), "merge-base", "--is-ancestor", ancestor, workflow_sha],
+        capture_output=True, check=False,
+    )
+    return result.returncode == 0
+
+
+def commit_exists(tree: Path, sha: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(tree), "cat-file", "-e", f"{sha}^{{commit}}"],
         capture_output=True, check=False,
     )
     return result.returncode == 0
@@ -230,6 +312,90 @@ def actual_artifact_paths(tree: Path, artifact_sha: str, workflow_sha: str) -> l
     if result.returncode:
         raise ValueError("artifact-to-workflow git diff unavailable")
     return sorted(path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
+
+
+def actual_changed_paths(tree: Path, base_sha: str, artifact_sha: str) -> list[dict[str, str]]:
+    result = subprocess.run(
+        ["git", "-C", str(tree), "diff", "--name-status", "-z", "--no-renames",
+         base_sha, artifact_sha], capture_output=True, check=False,
+    )
+    if result.returncode:
+        raise ValueError("schema-baseline-to-artifact git diff unavailable")
+    parts = [part.decode("utf-8") for part in result.stdout.split(b"\0") if part]
+    if not parts or len(parts) % 2:
+        raise ValueError("schema-baseline-to-artifact git diff is empty or malformed")
+    statuses = {"A": "added", "M": "modified", "D": "deleted"}
+    try:
+        return [
+            {"status": statuses[parts[index]], "path": parts[index + 1]}
+            for index in range(0, len(parts), 2)
+        ]
+    except KeyError as error:
+        raise ValueError("schema-baseline-to-artifact git diff has an unsupported status") from error
+
+
+def validate_migration_only(plan: dict, evidence: dict, *, tree: Path, workflow_sha: str,
+                            base_sha: str, repository: str, environment: str,
+                            service: str) -> dict:
+    checks: dict[str, dict[str, object]] = {}
+
+    def check(name: str, condition: bool, reason: str) -> None:
+        checks[name] = {"pass": bool(condition), "reason": "" if condition else reason}
+
+    check("identity", plan["plan_id"] == evidence["plan_id"] and
+          plan["repository"] == evidence["repository"] == repository == FIELDZILLA_REPOSITORY and
+          plan["environment"] == evidence["environment"] == environment == FIELDZILLA_ENVIRONMENT and
+          plan["service"] == evidence["service"] == service == "api" and
+          plan["migration_tool"] == evidence["migration_tool"] == "alembic",
+          "FieldZilla staging plan/evidence/trusted identity mismatch")
+    check("workflow_sha", evidence["workflow_sha"] == workflow_sha,
+          "evidence workflow SHA differs from trusted github.sha")
+    check("artifact_ancestry", evidence["artifact_is_ancestor_of_workflow"] is True,
+          "artifact is not an ancestor of workflow")
+    check("artifact_paths", all(
+        centrally_non_runtime(path) and
+        any(path_matches(path, pattern) for pattern in plan["allowed_non_runtime_paths"])
+        for path in evidence["paths_changed_between_artifact_and_workflow"]),
+        "runtime or unapproved artifact-to-workflow path changed")
+    check("schema_baseline", base_sha == evidence["base_sha"] == plan["baseline_ancestor_sha"] and
+          base_sha != workflow_sha and check_ancestor(tree, base_sha, evidence["artifact_sha"]),
+          "schema source baseline differs from reviewed ancestor")
+    actual_paths = actual_changed_paths(tree, base_sha, evidence["artifact_sha"])
+    check("changed_paths_exact", actual_paths == evidence["changed_paths"],
+          "schema-baseline-to-artifact path diff differs from git")
+    paths = [change["path"] for change in actual_paths]
+    check("changed_paths_allowed", all(
+        any(path_matches(path, allowed) for allowed in plan["allowed_changed_paths"])
+        for path in paths), "changed path outside reviewed allowlist")
+    check("forbidden_paths", not any(
+        path_matches(path, forbidden) for path in paths
+        for forbidden in plan["forbidden_paths"]), "forbidden path changed")
+    check("heads", evidence["live_db_head"] == plan["expected_pre_head"] and
+          evidence["target_head"] == plan["expected_post_head"],
+          "migration heads differ from reviewed plan")
+    check("runner", evidence["migration_runner"] == plan["migration_runner"],
+          "migration runner mismatch")
+    images = evidence["image_evidence"]
+    check("migration_image", len(images) == 1 and images[0]["service"] == "api" and
+          images[0]["registry"] in plan["image_rule"]["registries"] and
+          images[0]["repository"] == plan["image_rule"]["repositories"]["api"] and
+          images[0]["tag"] == evidence["artifact_sha"],
+          "migration image identity differs from exact reviewed source")
+    check("running_services_unchanged",
+          evidence["running_services"] == plan["running_services"] and
+          evidence["service_rollout"] is False and evidence["task_definition_diff"] == [],
+          "running service identity changed or a rollout was proposed")
+    check("running_source_commits", all(
+        commit_exists(tree, item["source_sha"])
+        for item in evidence["running_services"].values()),
+        "a pinned running source commit is unavailable")
+    check("divergent_runtime_isolation", any(
+        not check_ancestor(tree, item["source_sha"], evidence["artifact_sha"])
+        for item in evidence["running_services"].values()),
+        "migration-only exception is unnecessary for ancestor runtime sources")
+    return {"validator_version": MIGRATION_ONLY_VERSION, "plan_id": plan["plan_id"],
+            "evidence_schema_version": evidence["evidence_schema_version"], "checks": checks,
+            "pass": all(item["pass"] for item in checks.values())}
 
 
 def validate(plan: dict, evidence: dict, *, tree: Path, workflow_sha: str,
@@ -314,10 +480,11 @@ def run(args: argparse.Namespace) -> dict:
             evidence["paths_changed_between_artifact_and_workflow"]
         ):
             raise ValueError("artifact-to-workflow path diff differs from git")
-        report = validate(plan, evidence, tree=tree, workflow_sha=args.workflow_sha,
-                          base_sha=args.base_sha,
-                          repository=args.repository, environment=args.environment,
-                          service=args.service)
+        validator = validate_migration_only if plan["schema_version"] == 2 else validate
+        report = validator(plan, evidence, tree=tree, workflow_sha=args.workflow_sha,
+                           base_sha=args.base_sha,
+                           repository=args.repository, environment=args.environment,
+                           service=args.service)
         report["reasons"] = [item["reason"] for item in report["checks"].values() if not item["pass"]]
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, KeyError) as exc:
         report["reasons"] = [str(exc)]

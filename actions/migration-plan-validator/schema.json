@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Synergie-ITCI/.github/actions/migration-plan-validator/schema.json",
-  "title": "Migration plan and runtime evidence v1",
+  "title": "Migration plan and runtime evidence v1 and FieldZilla staging migration-only v2",
   "$defs": {
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "head": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_]+$"},
@@ -104,6 +104,65 @@
             }
           }
         }
+      }
+    },
+    "migration_only_running_service": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source_sha", "image_digest", "task_definition_arn"],
+      "properties": {
+        "source_sha": {"$ref": "#/$defs/sha"},
+        "image_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "task_definition_arn": {"type": "string", "minLength": 1}
+      }
+    },
+    "migration_only_running_services": {
+      "type": "object", "additionalProperties": false, "required": ["api", "admin-web"],
+      "properties": {
+        "api": {"$ref": "#/$defs/migration_only_running_service"},
+        "admin-web": {"$ref": "#/$defs/migration_only_running_service"}
+      }
+    },
+    "migration_only_plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "deployment_mode", "plan_id", "repository", "environment", "service", "migration_tool", "expected_pre_head", "expected_post_head", "allowed_changed_paths", "allowed_non_runtime_paths", "forbidden_paths", "migration_runner", "allowed_services", "image_rule", "rollback_note", "baseline_ancestor_sha", "running_services"],
+      "properties": {
+        "schema_version": {"const": 2}, "deployment_mode": {"const": "migration_only"},
+        "plan_id": {"$ref": "#/$defs/plan/properties/plan_id"},
+        "repository": {"const": "Synergie-ITCI/programme-management-platform"},
+        "environment": {"const": "synergie-app-staging"}, "service": {"const": "api"},
+        "migration_tool": {"const": "alembic"},
+        "expected_pre_head": {"$ref": "#/$defs/head"},
+        "expected_post_head": {"$ref": "#/$defs/head"},
+        "allowed_changed_paths": {"$ref": "#/$defs/plan/properties/allowed_changed_paths"},
+        "allowed_non_runtime_paths": {"$ref": "#/$defs/plan/properties/allowed_non_runtime_paths"},
+        "forbidden_paths": {"$ref": "#/$defs/plan/properties/forbidden_paths"},
+        "migration_runner": {"const": "fieldzilla-staging-migration"},
+        "allowed_services": {"const": ["api"]},
+        "image_rule": {"$ref": "#/$defs/plan/properties/image_rule"},
+        "rollback_note": {"$ref": "#/$defs/plan/properties/rollback_note"},
+        "baseline_ancestor_sha": {"$ref": "#/$defs/sha"},
+        "running_services": {"$ref": "#/$defs/migration_only_running_services"}
+      }
+    },
+    "migration_only_evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["evidence_schema_version", "plan_id", "workflow_sha", "artifact_sha", "artifact_is_ancestor_of_workflow", "paths_changed_between_artifact_and_workflow", "repository", "environment", "service", "migration_tool", "migration_runner", "base_sha", "changed_paths", "live_db_head", "target_head", "image_evidence", "task_definition_diff", "running_services", "service_rollout"],
+      "properties": {
+        "evidence_schema_version": {"const": 2},
+        "plan_id": {"$ref": "#/$defs/evidence/properties/plan_id"},
+        "workflow_sha": {"$ref": "#/$defs/sha"}, "artifact_sha": {"$ref": "#/$defs/sha"},
+        "artifact_is_ancestor_of_workflow": {"const": true},
+        "paths_changed_between_artifact_and_workflow": {"$ref": "#/$defs/evidence/properties/paths_changed_between_artifact_and_workflow"},
+        "repository": {"const": "Synergie-ITCI/programme-management-platform"},
+        "environment": {"const": "synergie-app-staging"}, "service": {"const": "api"},
+        "migration_tool": {"const": "alembic"}, "migration_runner": {"const": "fieldzilla-staging-migration"},
+        "base_sha": {"$ref": "#/$defs/sha"},
+        "changed_paths": {"$ref": "#/$defs/evidence/properties/changed_paths"},
+        "live_db_head": {"$ref": "#/$defs/head"}, "target_head": {"$ref": "#/$defs/head"},
+        "image_evidence": {"$ref": "#/$defs/evidence/properties/image_evidence"},
+        "task_definition_diff": {"type": "array", "maxItems": 0},
+        "running_services": {"$ref": "#/$defs/migration_only_running_services"},
+        "service_rollout": {"const": false}
       }
     }
   }
