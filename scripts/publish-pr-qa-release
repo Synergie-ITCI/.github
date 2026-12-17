@@ -420,6 +420,110 @@ def recover_unpublished_rc527(*, check_only: bool) -> None:
     print(f"Recovered and verified {release} at {commit}; provenance run {run_id}")
 
 
+def recover_unpublished_rc569_wrong_source(*, check_only: bool) -> None:
+    """One reviewed continuation after rc569 provenance used the wrong main SHA.
+
+    The wrong source branch and run are retained as evidence. A distinct exact
+    source branch allows one new provenance dispatch; no previous run or tag is
+    overwritten, and a failed/uncertain dispatch is never repeated.
+    """
+    release = "pr-qa-v1-rc569"
+    commit = "64f38b46239f8c5f2bb0efce0478c6630fd2184a"
+    wrong_commit = "eddc191834ab6167aa966ab8a47925a6db08f204"
+    wrong_run_id = 50063280117
+    ruleset_id = 25061784
+    actor = "SaurabhVermaIN"
+    wrong_branch = f"pr-qa-release-source/{release}"
+    corrected_branch = f"{wrong_branch}-authorized-64f38b4"
+    corrected_ref = f"refs/heads/{corrected_branch}"
+
+    if command("git", "remote", "get-url", "origin").stdout.strip() != ORIGIN:
+        raise ValueError("Rc569 recovery checkout is not the central repository")
+    if command("git", "status", "--porcelain").stdout.strip():
+        raise ValueError("Rc569 recovery checkout is not clean")
+    if str(api("user")["login"]) != actor:
+        raise ValueError("Rc569 recovery actor is not the approved release owner")
+    verify_source_on_main(commit)
+    if (command("git", "branch", "--show-current").stdout.strip() != "main"
+            or command("git", "rev-parse", "HEAD").stdout.strip()
+            != command("git", "rev-parse", "refs/remotes/origin/main").stdout.strip()):
+        raise ValueError("Rc569 recovery must run from current protected main")
+    if command("git", "ls-remote", "origin", f"refs/heads/{wrong_branch}").stdout.split() != [
+        wrong_commit, f"refs/heads/{wrong_branch}",
+    ]:
+        raise ValueError("Original rc569 wrong source branch changed")
+    wrong_run = completed_provenance(release, wrong_commit, actor, wrong_branch)
+    if wrong_run["id"] != wrong_run_id:
+        raise ValueError("Original rc569 wrong-source provenance differs")
+    if remote_tag_object(release) is not None:
+        raise ValueError("Rc569 tag already exists; use read-only published recovery")
+    missing = command("gh", "api", f"repos/{REPOSITORY}/git/ref/tags/{release}", check=False)
+    if missing.returncode == 0 or "HTTP 404" not in missing.stderr:
+        raise ValueError("GitHub API did not independently confirm rc569 tag absence")
+    if command("git", "show-ref", "--verify", f"refs/tags/{release}", check=False).returncode == 0:
+        raise ValueError("Local rc569 tag already exists")
+    refs = api(f"repos/{REPOSITORY}/git/matching-refs/tags/pr-qa-v1-rc")
+    if next_release(refs) != release:
+        raise ValueError("Rc569 is no longer the next available release")
+    protection = verify_protection(release, ruleset_id)
+    active = command("python3", "pr-qa/release_pin.py", "--resolve-active").stdout
+    bound = re.fullmatch(r"Resolved active release (pr-qa-v1-rc[1-9][0-9]*) at ([0-9a-f]{40})\s*", active)
+    if bound is None or bound.group(1) != "pr-qa-v1-rc568":
+        raise ValueError("Active release is not rc569's immediate predecessor")
+    ensure_local_active_tag(bound.group(1), bound.group(2))
+    command(*preflight_command(bound.group(1), bound.group(2), check_only))
+
+    source = command("git", "ls-remote", "origin", corrected_ref).stdout.split()
+    if source and source != [commit, corrected_ref]:
+        raise ValueError("Corrected rc569 source branch differs from approved commit")
+    if check_only:
+        if source:
+            completed_provenance(release, commit, actor, corrected_branch)
+        print("Rc569 wrong-source recovery preflight passed; no dispatch or tag created")
+        return
+
+    if source:
+        run = completed_provenance(release, commit, actor, corrected_branch)
+        print(f"Resuming verified corrected provenance run {run['id']}; no repeat dispatch", flush=True)
+    else:
+        command("git", "push", "origin", f"{commit}:{corrected_ref}")
+        if command("git", "ls-remote", "origin", corrected_ref).stdout.split() != [commit, corrected_ref]:
+            raise ValueError("Corrected rc569 source identity uncertain; do not dispatch")
+        started = datetime.now(timezone.utc).replace(microsecond=0)
+        dispatch_provenance(release, commit, branch=corrected_branch)
+        print("One corrected rc569 provenance dispatch submitted", flush=True)
+        run = wait_for_provenance_run(release, commit, actor, started, branch=corrected_branch)
+
+    verify_source_on_main(commit)
+    if (verify_protection(release, ruleset_id) != protection
+            or remote_tag_object(release) is not None
+            or command("git", "ls-remote", "origin", f"refs/heads/{wrong_branch}").stdout.split()
+            != [wrong_commit, f"refs/heads/{wrong_branch}"]):
+        raise ValueError("Rc569 protection, tag, or wrong-source evidence changed")
+    entry = {"commit": commit, "release_workflow_run_id": run["id"]}
+    verify_release_provenance(release, entry)
+    message = annotation(release, commit, ruleset_id, protection[0], run["id"], protection[1])
+    with tempfile.TemporaryDirectory(prefix="pr-qa-rc569-recovery-") as temp:
+        message_file = Path(temp) / "annotation.txt"
+        message_file.write_text(message, encoding="utf-8")
+        command("git", "tag", "-a", "--cleanup=verbatim", release,
+                "-F", str(message_file), commit)
+    local_object = command("git", "rev-parse", f"refs/tags/{release}").stdout.strip()
+    if (command("git", "cat-file", "-t", f"refs/tags/{release}").stdout.strip() != "tag"
+            or command("git", "rev-parse", f"refs/tags/{release}^{{commit}}").stdout.strip() != commit
+            or command("git", "cat-file", "-p", f"refs/tags/{release}").stdout.split("\n\n", 1)[-1] != message):
+        raise ValueError("Local rc569 annotation differs; do not publish")
+    if verify_protection(release, ruleset_id) != protection or remote_tag_object(release):
+        raise ValueError("Rc569 protection or tag changed before publication")
+    result = command("git", "push", "origin", f"refs/tags/{release}:refs/tags/{release}", check=False)
+    if result.returncode:
+        raise ValueError("One controlled rc569 recovery push failed; do not retry")
+    if remote_tag_object(release) != local_object:
+        raise ValueError("Recovered rc569 remote tag differs; do not alter it")
+    recover_published(release, commit, ruleset_id)
+    print(f"Recovered and verified {release} at {commit}; provenance run {run['id']}")
+
+
 def ensure_local_active_tag(release: str, commit: str) -> None:
     """Fetch a missing verified release tag without replacing a divergent local tag."""
     if not RELEASE.fullmatch(release) or not SHA.fullmatch(commit):
@@ -459,7 +563,17 @@ def main() -> int:
     parser.add_argument("--recover-published", action="store_true")
     parser.add_argument("--recover-unpublished-rc404", action="store_true")
     parser.add_argument("--recover-unpublished-rc527", action="store_true")
+    parser.add_argument("--recover-unpublished-rc569-wrong-source", action="store_true")
     args = parser.parse_args()
+    if args.recover_unpublished_rc569_wrong_source:
+        if (args.recover_published or args.recover_unpublished_rc404
+                or args.recover_unpublished_rc527
+                or args.release != "pr-qa-v1-rc569"
+                or args.commit != "64f38b46239f8c5f2bb0efce0478c6630fd2184a"
+                or args.ruleset_id != 25061784):
+            raise ValueError("Rc569 wrong-source recovery requires exact approved inputs")
+        recover_unpublished_rc569_wrong_source(check_only=args.check_only)
+        return 0
     if args.recover_unpublished_rc527:
         if (args.recover_published or args.recover_unpublished_rc404
                 or args.release != "pr-qa-v1-rc527"

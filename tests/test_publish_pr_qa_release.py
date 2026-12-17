@@ -42,6 +42,103 @@ def wildcard_ruleset(*, organization: bool = False) -> dict:
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_rc569_wrong_source_recovery_preserves_evidence_and_publishes_once(self) -> None:
+        name = "pr-qa-v1-rc569"
+        commit = "64f38b46239f8c5f2bb0efce0478c6630fd2184a"
+        wrong_commit = "eddc191834ab6167aa966ab8a47925a6db08f204"
+        wrong_ref = f"refs/heads/pr-qa-release-source/{name}"
+        corrected_branch = f"pr-qa-release-source/{name}-authorized-64f38b4"
+        corrected_ref = f"refs/heads/{corrected_branch}"
+        protection = ("2026-10-14T08:49:05.354+01:00", "wildcard_namespace")
+        corrected = False
+        remote_tag = None
+        local_tag_message = None
+        pushes = []
+        dispatches = []
+        wrong_run_id = 50063280117
+
+        def fake_command(*args, **_kwargs):
+            nonlocal corrected, remote_tag, local_tag_message
+            result = lambda value="", rc=0, err="": subprocess.CompletedProcess(args, rc, value, err)
+            if args == ("git", "remote", "get-url", "origin"):
+                return result(release.ORIGIN + "\n")
+            if args == ("git", "status", "--porcelain"):
+                return result()
+            if args == ("git", "branch", "--show-current"):
+                return result("main\n")
+            if args in (("git", "rev-parse", "HEAD"), ("git", "rev-parse", "refs/remotes/origin/main")):
+                return result("c" * 40 + "\n")
+            if args == ("git", "ls-remote", "origin", wrong_ref):
+                return result(wrong_commit + "\t" + wrong_ref + "\n")
+            if args == ("git", "ls-remote", "origin", corrected_ref):
+                return result(commit + "\t" + corrected_ref + "\n" if corrected else "")
+            if args == ("gh", "api", f"repos/{release.REPOSITORY}/git/ref/tags/{name}"):
+                return result(rc=1, err="gh: Not Found (HTTP 404)")
+            if args == ("git", "show-ref", "--verify", f"refs/tags/{name}"):
+                return result(rc=1)
+            if args == ("python3", "pr-qa/release_pin.py", "--resolve-active"):
+                return result("Resolved active release pr-qa-v1-rc568 at " + "b" * 40 + "\n")
+            if args == ("true",):
+                return result()
+            if args == ("git", "push", "origin", f"{commit}:{corrected_ref}"):
+                corrected = True
+                pushes.append(args)
+                return result()
+            if len(args) >= 3 and args[:3] == ("git", "tag", "-a"):
+                local_tag_message = Path(args[args.index("-F") + 1]).read_text()
+                return result()
+            if args == ("git", "rev-parse", f"refs/tags/{name}"):
+                return result("t" * 40 + "\n")
+            if args == ("git", "cat-file", "-t", f"refs/tags/{name}"):
+                return result("tag\n")
+            if args == ("git", "rev-parse", f"refs/tags/{name}^{{commit}}"):
+                return result(commit + "\n")
+            if args == ("git", "cat-file", "-p", f"refs/tags/{name}"):
+                return result("object " + commit + "\n\n" + local_tag_message)
+            if args == ("git", "push", "origin", f"refs/tags/{name}:refs/tags/{name}"):
+                remote_tag = "t" * 40
+                pushes.append(args)
+                return result()
+            raise AssertionError(args)
+
+        def fake_api(path):
+            if path == "user":
+                return {"login": "SaurabhVermaIN"}
+            if path == f"repos/{release.REPOSITORY}/git/matching-refs/tags/pr-qa-v1-rc":
+                return [{"ref": "refs/tags/pr-qa-v1-rc568"}]
+            raise AssertionError(path)
+
+        def fake_provenance(_release, _commit, _actor, branch):
+            return {"id": wrong_run_id if branch == wrong_ref.removeprefix("refs/heads/") else 50063300000}
+
+        with patch.object(release, "command", side_effect=fake_command), \
+             patch.object(release, "api", side_effect=fake_api), \
+             patch.object(release, "verify_source_on_main"), \
+             patch.object(release, "verify_protection", return_value=protection), \
+             patch.object(release, "completed_provenance", side_effect=fake_provenance), \
+             patch.object(release, "remote_tag_object", side_effect=lambda _: remote_tag), \
+             patch.object(release, "ensure_local_active_tag"), \
+             patch.object(release, "preflight_command", return_value=["true"]), \
+             patch.object(release, "dispatch_provenance", side_effect=lambda *a, **k: dispatches.append((a, k))), \
+             patch.object(release, "wait_for_provenance_run", return_value={"id": 50063300000}), \
+             patch.object(release, "verify_release_provenance"), \
+             patch.object(release, "recover_published") as verified:
+            release.recover_unpublished_rc569_wrong_source(check_only=True)
+            self.assertEqual(pushes, [])
+            self.assertEqual(dispatches, [])
+            wrong_run_id = 1
+            with self.assertRaisesRegex(ValueError, "wrong-source provenance differs"):
+                release.recover_unpublished_rc569_wrong_source(check_only=False)
+            self.assertEqual(pushes, [])
+            wrong_run_id = 50063280117
+            release.recover_unpublished_rc569_wrong_source(check_only=False)
+            self.assertEqual(len(dispatches), 1)
+            self.assertEqual(len(pushes), 2)
+            verified.assert_called_once_with(name, commit, 25061784)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                release.recover_unpublished_rc569_wrong_source(check_only=False)
+            self.assertEqual(len(dispatches), 1)
+
     def test_rc527_interrupted_pre_push_recovery_is_exact_and_single_use(self) -> None:
         name = "pr-qa-v1-rc527"
         commit = "22a571223ee33f8c386bc808576a5e7ca6e63604"
