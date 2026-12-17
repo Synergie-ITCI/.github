@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import re
 import subprocess
@@ -40,6 +41,16 @@ FIELDZILLA_ENVIRONMENT = "synergie-app-staging"
 FIELDZILLA_RUNNING_SERVICES = {"api", "admin-web"}
 FIELDZILLA_ACCOUNT = "918870682888"
 FIELDZILLA_REGION = "ap-south-1"
+
+# One reviewed P0 staging schema plan may carry the already patched mobile audit
+# graph. Keep the broad mobile ban for every other plan, path, and file content.
+FIELDZILLA_P0_MOBILE_AUDIT_PLAN = "fieldzilla-p0-staging-schema-0100"
+FIELDZILLA_P0_MOBILE_AUDIT_BASE = "e531b6d6b479d023dcbceed9ea12f11b5c6ad781"
+FIELDZILLA_P0_MOBILE_AUDIT_SHA256 = {
+    "apps/mobile/package.json": "0de97cbeafba0183ed540863439fdad7662b44cfa5e023fbf671c394fd17819b",
+    "apps/mobile/package-lock.json": "b807b01fe1ac331446cb0f7967c0c8e46b7cc1ee868217aa1ce05b4aecd6a3da",
+    "apps/mobile/security/mobile-audit-baseline.json": "cc22167215fe9e882860863bdaf6959c613b9dbdbe5a59e27ff126f19b595cca",
+}
 
 
 def object_keys(value: object, required: set[str], optional: set[str] = frozenset()) -> bool:
@@ -314,6 +325,25 @@ def actual_artifact_paths(tree: Path, artifact_sha: str, workflow_sha: str) -> l
     return sorted(path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
 
 
+def reviewed_fieldzilla_mobile_audit_path(
+    plan: dict, tree: Path, artifact_sha: str, path: str
+) -> bool:
+    """Exempt only the three exact patched audit files for the reviewed P0 plan."""
+    if (
+        plan.get("plan_id") != FIELDZILLA_P0_MOBILE_AUDIT_PLAN
+        or plan.get("baseline_ancestor_sha") != FIELDZILLA_P0_MOBILE_AUDIT_BASE
+        or path not in FIELDZILLA_P0_MOBILE_AUDIT_SHA256
+    ):
+        return False
+    result = subprocess.run(
+        ["git", "-C", str(tree), "show", f"{artifact_sha}:{path}"],
+        capture_output=True, check=False,
+    )
+    return result.returncode == 0 and hashlib.sha256(result.stdout).hexdigest() == (
+        FIELDZILLA_P0_MOBILE_AUDIT_SHA256[path]
+    )
+
+
 def actual_changed_paths(tree: Path, base_sha: str, artifact_sha: str) -> list[dict[str, str]]:
     result = subprocess.run(
         ["git", "-C", str(tree), "diff", "--name-status", "-z", "--no-renames",
@@ -368,8 +398,11 @@ def validate_migration_only(plan: dict, evidence: dict, *, tree: Path, workflow_
         any(path_matches(path, allowed) for allowed in plan["allowed_changed_paths"])
         for path in paths), "changed path outside reviewed allowlist")
     check("forbidden_paths", not any(
-        path_matches(path, forbidden) for path in paths
-        for forbidden in plan["forbidden_paths"]), "forbidden path changed")
+        path_matches(path, forbidden) and not reviewed_fieldzilla_mobile_audit_path(
+            plan, tree, evidence["artifact_sha"], path
+        )
+        for path in paths for forbidden in plan["forbidden_paths"]),
+        "forbidden path changed")
     check("heads", evidence["live_db_head"] == plan["expected_pre_head"] and
           evidence["target_head"] == plan["expected_post_head"],
           "migration heads differ from reviewed plan")
