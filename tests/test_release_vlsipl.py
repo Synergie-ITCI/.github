@@ -111,7 +111,7 @@ class NoStagingServerTests(Repository):
         without = [name for name, entry in registry.items()
                    for item in (entry if isinstance(entry, list) else [entry])
                    if not run.has_staging_server(item)]
-        self.assertEqual(without, [REPOSITORY, "Synergie-ITCI/LoginSSO"])
+        self.assertEqual(without, [REPOSITORY, "Synergie-ITCI/LoginSSO", "Synergie-ITCI/myscholar"])
         # Only LoginSSO may release a database change that way; VLS IPL is still refused.
         self.assertFalse(run.rehearses_database(run.application(REPOSITORY, "vlsipl")))
         for value in (None, 0, "false"):

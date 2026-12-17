@@ -192,7 +192,7 @@ class InstallerTests(unittest.TestCase):
 class PromotedCommitTests(unittest.TestCase):
     """Runs the caller template's own commit selection against a real repository."""
 
-    TEMPLATES = ("vlsipl", "muskaan", "castrol")
+    TEMPLATES = ("vlsipl", "muskaan", "castrol", "myscholar")
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
