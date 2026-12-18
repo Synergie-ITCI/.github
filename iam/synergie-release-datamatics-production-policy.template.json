@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunOnlyTheseDocumentsOnThisHost",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/AWS-RunShellScript",
+        "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Datamatics-GateD-Production-Command-v1",
+        "arn:aws:ssm:ap-south-1:<ACCOUNT>:managed-instance/<MANAGED_NODE>"
+      ]
+    },
+    {
+      "Sid": "ReadCommandResult",
+      "Effect": "Allow",
+      "Action": "ssm:GetCommandInvocation",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ArtifactUploadAndPresign",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::<BUCKET>/datamatics/releases/*"
+    }
+  ]
+}
