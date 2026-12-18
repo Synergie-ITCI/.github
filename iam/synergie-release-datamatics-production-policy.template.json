@@ -6,7 +6,7 @@
       "Effect": "Allow",
       "Action": "ssm:SendCommand",
       "Resource": [
-        "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/AWS-RunShellScript",
+        "arn:aws:ssm:ap-south-1::document/AWS-RunShellScript",
         "arn:aws:ssm:ap-south-1:<ACCOUNT>:document/Datamatics-GateD-Production-Command-v1",
         "arn:aws:ssm:ap-south-1:<ACCOUNT>:managed-instance/<MANAGED_NODE>"
       ]
