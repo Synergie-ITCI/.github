@@ -1,9 +1,9 @@
 {
   "repository": "Synergie-ITCI/datamatics",
-  "pull_request": 27,
-  "description": "First Gate D automated production release pipeline for Datamatics: owner-approval gate, reproducible artifact build, symlink-based release script, SSM document, and the GitHub Actions workflow. Production activation and live controls remain separately gated; this certifies exact reviewed content only.",
+  "pull_request": 28,
+  "description": "Gate D automated production release pipeline for Datamatics: owner-approval gate, reproducible artifact build, symlink-based release script, SSM document, and the GitHub Actions workflow. PR #28 adds issues:read to the workflow's permissions block (GITHUB_TOKEN on this private repo otherwise cannot read the owner approval comment it must consume). Production activation and live controls remain separately gated; this certifies exact reviewed content only.",
   "files": {
-    ".github/workflows/datamatics-gate-d-release.yml": "36b9a9de7f9af0b6e81c86e4a9f272589d328f6b4741b72327a9249ccf9c3703",
+    ".github/workflows/datamatics-gate-d-release.yml": "22627393558ca4bb16cfdafe52fdfca6960791dc89786c701071caa447fdfe5e",
     "deploy/build-artifact.sh": "3450bb436896fa9aba689d257dbd3fabab50d626a412233612b0e7bc03a3becd",
     "deploy/compile-ssm-document.py": "7909b2e9062f6fbcb0b04f71bd9bac30d5bb076cb376c8a5923bbe5dd3fd89e6",
     "deploy/datamatics-gate-d-production-command-v1.json": "c5913d395563d06fb5a6edeba99d3a46bbeb8fcf84888bde3e1e9a237bc3203d",
