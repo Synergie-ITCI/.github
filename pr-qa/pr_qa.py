@@ -4406,7 +4406,7 @@ DATAMATICS_PR27_GATE_D_PIPELINE_MANIFEST = (
 
 
 def verify_datamatics_gate_d_pipeline(repo: Path, changed: list[str]) -> list[str]:
-    """Exact-content certification for Datamatics PR #27 (first Gate D pipeline).
+    """Exact-content certification for the Datamatics Gate D pipeline (PR #27, #28).
 
     This is a content-only certification, deliberately weaker than the
     controlled-shape recognition used elsewhere: the workflow has no runtime
@@ -4832,7 +4832,7 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
             )]
     if resolve_repository_name(ctx) == "Synergie-ITCI/datamatics":
         pr_number = extract_pr_number(ctx.event)
-        if pr_number == 27:
+        if pr_number in (27, 28):
             failures = verify_datamatics_gate_d_pipeline(ctx.repo, ctx.changed_files)
             if failures:
                 return [failed(
@@ -4843,7 +4843,7 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
             return [warning(
                 "Deployment Risk", None,
                 "Exact Datamatics Gate D pipeline content certified; no runtime certifier guard yet (plain mod_php, not isolated FPM), so the controlled-shape check is not claimed. Production activation and live controls remain separately gated.",
-                ["pr=27", "technical-certification=content-only", "live-controls=NOT_VERIFIED"],
+                [f"pr={pr_number}", "technical-certification=content-only", "live-controls=NOT_VERIFIED"],
             )]
     governed_infra = [
         path for path in changed if governed_critical_infrastructure_authorization(ctx, path)
