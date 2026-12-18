@@ -17,7 +17,8 @@
       "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"},
       "Synergie-ITCI/LoginSSO": {"release": "pr-qa-v1-rc554", "commit": "c063975e61df6e8f6612948078921d65921056d1"},
       "Synergie-ITCI/myscholar": {"release": "pr-qa-v1-rc572", "commit": "1c35f8231e3b6c65d028868517d2e75125f635be"},
-      "Synergie-ITCI/scholarship-ops-intelligence": {"release": "pr-qa-v1-rc564", "commit": "95598777fb71ce91108ad3900149b396687675ad"}
+      "Synergie-ITCI/scholarship-ops-intelligence": {"release": "pr-qa-v1-rc564", "commit": "95598777fb71ce91108ad3900149b396687675ad"},
+      "Synergie-ITCI/datamatics": {"release": "pr-qa-v1-rc573", "commit": "0f885e33db5bc7c980d2ffec05dcdcd97ee078f1"}
     }
   },
   "gate_d_workflow_releases": {
