@@ -5025,17 +5025,12 @@ def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> boo
     try:
         registry = json.loads((FRAMEWORK_ROOT / "policy" / "release-applications.json").read_text(encoding="utf-8"))
         registrations = registry.get(resolve_repository_name(ctx)) or {}
-        if isinstance(registrations, list):
-            matches = [item for item in registrations if isinstance(item, dict)
-                       and isinstance(item.get("caller"), dict)
-                       and item["caller"].get("path") == path]
-            if len(matches) != 1:
-                return False
-            caller = matches[0].get("caller") or {}
-        else:
-            caller = registrations.get("caller") or {}
-        if path != caller.get("path"):
+        callers = [item[key] for item in (registrations if isinstance(registrations, list) else [registrations])
+                   if isinstance(item, dict) for key in ("caller", "staging_caller")
+                   if isinstance(item.get(key), dict) and item[key].get("path") == path]
+        if len(callers) != 1:
             return False
+        caller = callers[0]
         template = caller["template"]
         commit = run_git(FRAMEWORK_ROOT, ["rev-parse", "--verify", "HEAD^{commit}"]).strip()
         expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")

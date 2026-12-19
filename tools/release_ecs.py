@@ -12,7 +12,7 @@ import time
 import urllib.request
 
 
-from fieldzilla_migration import SNAPSHOT_PREFIX, MigrationError, Migrator
+from fieldzilla_migration import SNAPSHOT_PREFIX, STAGING_SNAPSHOT_PREFIX, MigrationError, Migrator
 
 ACCOUNT = "918870682888"
 REGION = "ap-south-1"
@@ -30,6 +30,7 @@ class EcsReleaseError(RuntimeError):
 
 class Target:
     asks_only_about_changes = True  # asking runs a task; skip it when no revision was added
+    reuses_artifact = True  # an immutable SHA tag cannot be pushed twice
 
     def __init__(self, environment, application, clients):
         if environment not in ("staging", "production") or application not in COMPONENTS:
@@ -48,6 +49,8 @@ class Target:
         self.artifact = None
         self.migrations = []
         self.migrator = None  # set only for the one component that owns a database
+        self.ledger = None  # what governed releases applied to the real staging database
+        self.schema = []  # revisions the real staging database still needs
 
     def _service(self):
         response = self.ecs.describe_services(cluster=self.cluster, services=[self.service])
@@ -159,6 +162,49 @@ class Target:
         return Target("production", self.application,
                       (self.ecs, self.ecr, self.elb, self.sts)).live()
 
+    def _staging_plan(self):
+        parents = {name: entry["down"] for name, entry in self.ledger.applied().items()}
+        return self.migrator.run("staging-plan", self._candidate_image(), self.artifact["source_sha"], [],
+                                 [("FZ_LEDGER", json.dumps(parents, sort_keys=True))])
+
+    def plan_schema(self, files, required):
+        """What the real staging database still needs for this image. Reads only.
+
+        files maps every revision of the released source to its description;
+        required names the revisions this release adds, none of which may be skipped.
+        """
+        if self.environment != "staging" or not self.migrator:
+            return []
+        if not self.ledger:
+            raise EcsReleaseError("no schema record is registered for the staging database")
+        facts = self._staging_plan()
+        changed = sorted(name for name, entry in self.ledger.applied().items()
+                         if name in facts["applied"] and name in files and files[name]["sha256"] != entry["sha256"])
+        if changed:
+            raise EcsReleaseError("staging applied a different version of: " + ", ".join(changed))
+        skipped = sorted(set(required) - set(facts["applied"]) - set(facts["pending"]))
+        if skipped:
+            raise EcsReleaseError("these revisions do not extend the staging database: " + ", ".join(skipped))
+        unsafe = sorted(name for name in facts["pending"] if name not in files or not files[name]["runnable"])
+        if unsafe:
+            raise EcsReleaseError("staging cannot run these migrations safely: " + ", ".join(unsafe))
+        self.schema = [{key: files[name][key] for key in ("name", "sha256", "down")} for name in facts["pending"]]
+        return self.schema
+
+    def _upgrade_staging(self, sha):
+        """Advance the real staging database. The service is untouched unless this succeeds."""
+        names = [item["name"] for item in self.schema]
+        entry = self.ledger.begin(sha, self.schema, self.backup_object)
+        try:
+            facts = self.migrator.run("staging-upgrade", self._candidate_image(), sha, names)
+        except MigrationError as error:
+            self.ledger.finish(entry, False)
+            print(f"migration: {error}")
+            raise
+        self.ledger.finish(entry, True)
+        self.report += (f" Staging database: {', '.join(facts['before'])} -> {', '.join(facts['revisions'])};"
+                        " kept if the code rolls back.")
+
     def _candidate_image(self):
         if not self.artifact:
             raise EcsReleaseError("candidate not verified")
@@ -180,15 +226,21 @@ class Target:
         self.backup_object = self.snapshot["task"]
         if self.healthy() is not True:
             return False
+        if self.schema and self.environment == "staging":
+            identifier = self._snapshot_name(STAGING_SNAPSHOT_PREFIX)
+            self.backup_object = (f"{self.migrator.snapshot(identifier)}; "
+                                  f"rollback task {self.snapshot['task']}")
         if self.migrations and self.environment == "production":
             if not self.migrator:
                 return False
-            name = re.sub(r"[^a-z0-9]+", "-", f"{self.artifact['source_sha'][:12]}-"
-                          f"{os.environ.get('GITHUB_RUN_ID', 'local')}-"
-                          f"{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}".lower())
-            self.backup_object = (f"{self.migrator.snapshot(SNAPSHOT_PREFIX + name)}; "
+            self.backup_object = (f"{self.migrator.snapshot(self._snapshot_name(SNAPSHOT_PREFIX))}; "
                                   f"rollback task {self.snapshot['task']}")
         return True
+
+    def _snapshot_name(self, prefix):
+        return prefix + re.sub(r"[^a-z0-9]+", "-", f"{self.artifact['source_sha'][:12]}-"
+                               f"{os.environ.get('GITHUB_RUN_ID', 'local')}-"
+                               f"{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}".lower())
 
     def _migrate(self, sha):
         """Run once, before the new code. The database is never downgraded or restored here."""
@@ -236,6 +288,8 @@ class Target:
                                                    image=f"{registry}{self.source_repository}@{image_digest}")]
         if self.migrations:
             self._migrate(sha)
+        if self.schema:
+            self._upgrade_staging(sha)
         if self._service()["taskDefinition"] != self.snapshot["task"]:
             raise EcsReleaseError("service changed before task registration")
         provenance_tags = [
@@ -256,6 +310,9 @@ class Target:
         self.ecs.update_service(cluster=self.cluster, service=self.service, taskDefinition=new_task)
         self.expected = {"sha": sha, "digest": image_digest, "task": new_task}
         self._wait_for_healthy()
+        if self.environment == "staging" and self.migrator and self.ledger:
+            if self._staging_plan()["pending"]:
+                raise EcsReleaseError("the staging database does not match the running code")
 
     def _wait_for_healthy(self):
         for _ in range(120):
