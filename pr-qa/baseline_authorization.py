@@ -86,6 +86,7 @@ def read_live_central_policy_file(
     if path not in {
         "policy/pr-qa-policy.json",
         "policy/live-audited-migration-authorizations.json",
+        "policy/live-infrastructure-registrations.json",
     }:
         raise ValueError("Central policy path is not authorized")
     if not token:
