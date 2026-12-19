@@ -557,8 +557,8 @@
       {
         "repository": "Synergie-ITCI/programme-management-platform",
         "pr_number": 1215,
-        "expected_base_sha": "7e2efdfedda626780708c954c2b9e8d040b614eb",
-        "expected_head_sha": "6fa32c2885034da022ba6084c3b1099d46ab5b28",
+        "expected_base_sha": "a19e7bfbe4a6d173931a65ae1dbb5ae602554a91",
+        "expected_head_sha": "ff80a2ef7f4092d8e20bab89a2ae721d22fd96a9",
         "paths": [
           ".github/maintenance-plans/nidaan-historical-otp-20261107.json",
           ".github/migration-plans/fieldzilla-acceptance-0070.json",
