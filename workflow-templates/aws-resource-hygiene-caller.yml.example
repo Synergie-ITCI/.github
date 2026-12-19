@@ -1,0 +1,16 @@
+# Copy into one PRIVATE operations repository. Pin both references to one commit.
+name: Weekly AWS hygiene
+on:
+  schedule:
+    - cron: '30 2 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  hygiene:
+    uses: Synergie-ITCI/.github/.github/workflows/aws-resource-hygiene.yml@CENTRAL_SHA
+    with:
+      role_arn: ${{ vars.AWS_HYGIENE_ROLE_ARN }}
+      regions: ${{ vars.AWS_HYGIENE_REGIONS }}
+      central_ref: CENTRAL_SHA

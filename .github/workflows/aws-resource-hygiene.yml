@@ -1,0 +1,51 @@
+name: AWS resource hygiene
+
+# Reusable, report-only. Call it from a PRIVATE repository: the report names
+# resources, and logs and summaries of public repositories are public.
+on:
+  workflow_call:
+    inputs:
+      role_arn:
+        description: Read-only role (see iam/aws-resource-hygiene-policy.template.json).
+        required: true
+        type: string
+      regions:
+        description: Space-separated AWS regions that hold resources.
+        required: true
+        type: string
+      central_ref:
+        description: Exact commit SHA of this repository to run.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  report:
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.central_ref }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.role_arn }}
+          aws-region: us-east-1
+      - name: Report expiry, ownership and spend
+        env:
+          REGIONS: ${{ inputs.regions }}
+        run: |
+          set -uo pipefail
+          args=()
+          for region in $REGIONS; do args+=(--region "$region"); done
+          status=0
+          python3 tools/aws_resource_hygiene.py "${args[@]}" --output "$RUNNER_TEMP/hygiene.md" || status=$?
+          cat "$RUNNER_TEMP/hygiene.md" >> "$GITHUB_STEP_SUMMARY"
+          # A failed run is the escalation: GitHub notifies the schedule's owner.
+          exit "$status"
