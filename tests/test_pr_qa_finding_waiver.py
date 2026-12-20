@@ -252,6 +252,17 @@ class FindingWaiverTests(unittest.TestCase):
         self.assertEqual(results[0].status, "FAIL")
         self.assertTrue(results[0].is_blocking_failure())
 
+    def test_fieldzilla_cannot_be_waived_by_a_valid_authorised_comment(self):
+        fieldzilla = "Synergie-ITCI/programme-management-platform"
+        self.env["GITHUB_REPOSITORY"] = fieldzilla
+        ctx = self.make_ctx(Path("/tmp"))
+        results = self.make_results()
+        comment = self.waiver_comment(repository=fieldzilla, fingerprint=self.fingerprint_for(results))
+        rewritten, records = self.run_with_comments(ctx, results, [comment])
+        self.assertEqual(rewritten[0].status, "FAIL")
+        self.assertTrue(rewritten[0].is_blocking_failure())
+        self.assertEqual(records, [])
+
     # 10. No waiver present at all: behaviour is unchanged (pass-through).
     def test_no_waiver_comment_present_is_pass_through(self):
         ctx = self.make_ctx(Path("/tmp"))
