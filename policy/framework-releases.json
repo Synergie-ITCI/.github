@@ -7,7 +7,7 @@
       "Synergie-ITCI/BDPP": {"release": "pr-qa-v1-rc218", "commit": "ec03dcee66773539100b286afe530f6700c0bd50"},
       "Synergie-ITCI/Castrol": {"release": "pr-qa-v1-rc420", "commit": "f73e5ecbd9ffcfea2b4e90e3753826da7f4abff0"},
       "Synergie-ITCI/csr-intelligence-engine": {"release": "pr-qa-v1-rc227", "commit": "854c27f46e9c827b6d75d2dfa5282dffbbd5af92"},
-      "Synergie-ITCI/programme-management-platform": {"release": "pr-qa-v1-rc577", "commit": "6da644f3bfb0344d1ba0679ce16102a23827032a"},
+      "Synergie-ITCI/programme-management-platform": {"release": "pr-qa-v1-rc578", "commit": "ea9eb9851e0d23512d45fa8eb619e560b1b6e1eb"},
       "Synergie-ITCI/fis.synergielms.com": {"release": "pr-qa-v1-rc413", "commit": "aae965179bbde399484b23bbd3760b2614aca1fe"},
       "Synergie-ITCI/synergielms.com": {"release": "pr-qa-v1-rc439", "commit": "9c86aa7c055f788a561d5514245a6c53dcb55002"},
       "Synergie-ITCI/mobilekids.synergieinsights.in": {"release": "pr-qa-v1-rc405", "commit": "066b67650e6852ab67d645f9c91d593e96ad817d"},
