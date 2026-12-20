@@ -2498,6 +2498,89 @@ def exact_scholarships_main_development_reconciliation(ctx: PRContext) -> bool:
     return bool(head_tree) and head_tree == main_tree
 
 
+FIELDZILLA_ALIGNMENT_REPOSITORY = "Synergie-ITCI/programme-management-platform"
+FIELDZILLA_ALIGNMENT_REPOSITORY_ID = 1315697868
+FIELDZILLA_ALIGNMENT_MAIN_SHA = "58895fc6d62242fe1f56edd4891f4ed6230f30b0"
+FIELDZILLA_ALIGNMENT_MAIN_TREE = "e5ca6e8e3ba345833e7ea9f2c6a7e264aaaddcd5"
+FIELDZILLA_ALIGNMENT_HEAD_TREE = "8365c691f3b1b1145fd348af666e33ed69e75f98"
+FIELDZILLA_ALIGNMENT_PRS = {
+    1287: {
+        "base_ref": "development",
+        "head_ref": "align/development-content",
+        "base_sha": "d6a4cd65f4953b8e6195c6d258eb6ab12e62506f",
+        "head_sha": "fa8240041070f98f7bc21c83afdb53a678030dfd",
+    },
+    1288: {
+        "base_ref": "staging",
+        "head_ref": "align/staging-content",
+        "base_sha": "7c18b1559d54ad6c2554521553467b7b2eb15e75",
+        "head_sha": "10b0e7abefbcc9635e16a101f71e561745c53e41",
+    },
+}
+
+
+def codeowners_ownership(text: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Order-insensitive view of CODEOWNERS: each pattern with its owners."""
+    entries = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            pattern, *owners = line.split()
+            entries.append((pattern, tuple(sorted(owners))))
+    return sorted(entries)
+
+
+def exact_fieldzilla_branch_alignment(ctx: PRContext) -> bool:
+    """Recognize only FieldZilla PRs #1287 and #1288: main's reviewed tree on development/staging.
+
+    Bound to the PR number, both refs, the exact base and head commits, the exact main commit and
+    tree, and the exact head tree. The head tree must equal main's except CODEOWNERS, whose
+    ownership entries must equal main's and whose bytes must equal the base branch's. The head
+    must be linear. Any other commit, file or ownership change makes this return False, and the
+    ordinary gates apply unchanged. It only vouches for historical files already merged on main.
+    """
+    pull_request = ctx.event.get("pull_request", {}) or {}
+    repository = ctx.event.get("repository", {}) or {}
+    number = pull_request.get("number")
+    binding = FIELDZILLA_ALIGNMENT_PRS.get(number) if type(number) is int else None
+    if not binding:
+        return False
+    head_sha, base_sha = binding["head_sha"], binding["base_sha"]
+    if not (
+        resolve_repository_name(ctx) == FIELDZILLA_ALIGNMENT_REPOSITORY
+        and repository.get("id") == FIELDZILLA_ALIGNMENT_REPOSITORY_ID
+        and ctx.base_ref == binding["base_ref"]
+        and ctx.head_ref == binding["head_ref"]
+        and (pull_request.get("head") or {}).get("sha") == head_sha
+        and (pull_request.get("base") or {}).get("sha") == base_sha
+        and run_git(ctx.repo, ["rev-parse", "--verify", "HEAD^{commit}"]).strip() == head_sha
+    ):
+        return False
+    main_sha = resolve_fresh_origin_main_tip(ctx.repo)
+    if main_sha != FIELDZILLA_ALIGNMENT_MAIN_SHA:
+        return False
+    if run_git(ctx.repo, ["rev-parse", "--verify", f"{main_sha}^{{tree}}"]).strip() != FIELDZILLA_ALIGNMENT_MAIN_TREE:
+        return False
+    if run_git(ctx.repo, ["rev-parse", "--verify", f"{head_sha}^{{tree}}"]).strip() != FIELDZILLA_ALIGNMENT_HEAD_TREE:
+        return False
+    if not commit_exists(ctx.repo, base_sha) or not commit_is_ancestor(ctx.repo, base_sha, head_sha):
+        return False
+    if git_lines(ctx.repo, ["rev-list", "--merges", f"{base_sha}..{head_sha}"]):
+        return False
+    differing = git_lines(ctx.repo, ["diff", "--name-only", main_sha, head_sha])
+    if differing not in ([], [".github/CODEOWNERS"]):
+        return False
+    if differing:
+        base_owners = run_git(ctx.repo, ["show", f"{base_sha}:.github/CODEOWNERS"])
+        head_owners = run_git(ctx.repo, ["show", f"{head_sha}:.github/CODEOWNERS"])
+        main_owners = run_git(ctx.repo, ["show", f"{main_sha}:.github/CODEOWNERS"])
+        if not head_owners or head_owners != base_owners:
+            return False
+        if codeowners_ownership(head_owners) != codeowners_ownership(main_owners):
+            return False
+    return True
+
+
 def exact_scholarships_development_staging_promotion(ctx: PRContext) -> bool:
     """Recognize only PR #70's inherited main history plus three reviewed files."""
     staging_sha = "1379352d5ef26cc7e867e52185315083ec63eebe"
@@ -4470,6 +4553,8 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
             ]
     if not changed:
         return [passed("Deployment Risk", None, "No deployment-sensitive files changed.")]
+    if exact_fieldzilla_branch_alignment(ctx):
+        return [warning("Deployment Risk", None, "Verified exact FieldZilla branch alignment: final tree equals protected main 58895fc6 except the branch's own unchanged CODEOWNERS; no deployment-sensitive content is new.", changed[:40])]
     if exact_scholarships_main_development_reconciliation(ctx):
         return [warning("Deployment Risk", None, "Verified exact Scholarships PR #68 history reconciliation: final tree equals current main; no release contract content changes.")]
     if exact_scholarships_development_staging_promotion(ctx):
@@ -6122,6 +6207,8 @@ def gate_database_safety(ctx: PRContext) -> list[CheckResult]:
     migrations = [path for path in ctx.changed_files if match_any(path, migration_patterns)]
     if not migrations:
         return [passed("Migration Risk", None, "No database migration files changed.")]
+    if exact_fieldzilla_branch_alignment(ctx):
+        return [warning("Migration Risk", None, "Verified exact FieldZilla branch alignment: migration files equal protected main 58895fc6; migration execution remains governed by application QA and Gate D.", migrations[:40])]
     if baseline_allows(ctx, "historical_migration_count"):
         critical, high, medium = classify_migration_risk(ctx, migrations, reviewed)
         if critical:
