@@ -8127,6 +8127,9 @@ def apply_finding_waivers(
 ) -> tuple[list[CheckResult], list[dict[str, Any]]]:
     """Run before summarize(). Rewrites only the CheckResults of a gate with a fully verified waiver; every other result, and every rejected or non-matching attempt, passes through unchanged."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
+    # Where automation shares the approver's login, a comment cannot show who decided.
+    if repository in finding_waiver_policy(ctx).get("disabled_repositories", []):
+        return results, []
     pr_number = extract_pr_number(ctx.event)
     head_sha = resolve_head_sha(ctx.repo, git_context)
     comments, fetch_errors = fetch_finding_waiver_comments(ctx)
