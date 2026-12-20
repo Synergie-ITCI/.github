@@ -6164,7 +6164,32 @@ def classify_migration_risk(ctx: PRContext, migrations: list[str], reviewed: dic
     return critical, high, medium
 
 
+def python_migration_upgrade_scan(ctx: PRContext) -> bool:
+    """True only for repositories named in policy; every other repository keeps the whole-file scan."""
+    repository = str((ctx.event.get("repository") or {}).get("full_name") or "")
+    return repository in set(ctx.policy.get("python_migration_upgrade_scan_repositories", []) or [])
+
+
+def python_migration_without_downgrade(text: str) -> str | None:
+    """The migration with the body of its top-level downgrade() removed, or None when not Alembic.
+
+    Everything the upgrade can run stays in view: module-level SQL, helpers and the upgrade body.
+    Only the downgrade function's own body is left out, as the PHP down() body already is.
+    """
+    start = re.search(r"(?m)^def\s+downgrade\s*\(", text)
+    if not start or not re.search(r"(?m)^def\s+upgrade\s*\(", text):
+        return None
+    tail_from = text.index("\n", start.end()) + 1 if "\n" in text[start.end():] else len(text)
+    rest = text[tail_from:]
+    resume = re.search(r"(?m)^(?=[^\s#)])", rest)
+    return text[:start.start()] + (rest[resume.start():] if resume else "")
+
+
 def migration_risk_text(ctx: PRContext, text: str) -> str:
+    if python_migration_upgrade_scan(ctx):
+        upgrade_scope = python_migration_without_downgrade(text)
+        if upgrade_scope is not None:
+            return upgrade_scope
     if baseline_allows(ctx, "historical_migration_count"):
         parts = re.split(r"(?i)\bfunction\s+down\s*\(", text, maxsplit=1)
         return parts[0]

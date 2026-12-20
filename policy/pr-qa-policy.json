@@ -1,6 +1,9 @@
 {
   "version": 1,
   "policy_id": "synergie-pr-qa-enterprise-v1",
+  "python_migration_upgrade_scan_repositories": [
+    "Synergie-ITCI/programme-management-platform"
+  ],
   "application_risk_contracts": {
     "Synergie-ITCI/BDPP": [
       {
