@@ -8001,6 +8001,9 @@ WAIVER_COMMENT_PATTERN = re.compile(
 )
 
 
+COMMENT_WAIVERS_DISABLED = frozenset({"Synergie-ITCI/programme-management-platform"})
+
+
 def finding_waiver_policy(ctx: PRContext) -> dict[str, Any]:
     return dict(ctx.policy.get("finding_waiver", {}) or {})
 
@@ -8128,7 +8131,7 @@ def apply_finding_waivers(
     """Run before summarize(). Rewrites only the CheckResults of a gate with a fully verified waiver; every other result, and every rejected or non-matching attempt, passes through unchanged."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     # Where automation shares the approver's login, a comment cannot show who decided.
-    if repository in finding_waiver_policy(ctx).get("disabled_repositories", []):
+    if repository in COMMENT_WAIVERS_DISABLED:
         return results, []
     pr_number = extract_pr_number(ctx.event)
     head_sha = resolve_head_sha(ctx.repo, git_context)

@@ -40,9 +40,6 @@
   "optional_gates": [
     "advisory_review"
   ],
-  "finding_waiver": {
-    "disabled_repositories": ["Synergie-ITCI/programme-management-platform"]
-  },
   "emergency_override": {
     "authorized_actors": [
       "SaurabhVermaIN"

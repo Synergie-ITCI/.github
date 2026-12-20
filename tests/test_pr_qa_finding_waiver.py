@@ -252,21 +252,16 @@ class FindingWaiverTests(unittest.TestCase):
         self.assertEqual(results[0].status, "FAIL")
         self.assertTrue(results[0].is_blocking_failure())
 
-    def test_repository_with_waivers_disabled_keeps_a_valid_comment_from_waiving(self):
+    def test_fieldzilla_cannot_be_waived_by_a_valid_authorised_comment(self):
+        fieldzilla = "Synergie-ITCI/programme-management-platform"
+        self.env["GITHUB_REPOSITORY"] = fieldzilla
         ctx = self.make_ctx(Path("/tmp"))
-        ctx.policy["finding_waiver"] = {"disabled_repositories": [REPO]}
         results = self.make_results()
-        comment = self.waiver_comment(fingerprint=self.fingerprint_for(results))
+        comment = self.waiver_comment(repository=fieldzilla, fingerprint=self.fingerprint_for(results))
         rewritten, records = self.run_with_comments(ctx, results, [comment])
         self.assertEqual(rewritten[0].status, "FAIL")
         self.assertTrue(rewritten[0].is_blocking_failure())
         self.assertEqual(records, [])
-
-    def test_shipped_policy_disables_comment_waivers_for_fieldzilla(self):
-        import json
-        policy = json.loads((Path(__file__).resolve().parents[1] / "policy" / "pr-qa-policy.json").read_text())
-        self.assertIn("Synergie-ITCI/programme-management-platform",
-                      policy["finding_waiver"]["disabled_repositories"])
 
     # 10. No waiver present at all: behaviour is unchanged (pass-through).
     def test_no_waiver_comment_present_is_pass_through(self):
