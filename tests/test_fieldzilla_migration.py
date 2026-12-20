@@ -158,6 +158,7 @@ class TargetOrder(unittest.TestCase):
         target.migrator = MagicMock()
         target.migrator.snapshot.side_effect = lambda name: name
         target.healthy = lambda: True
+        target.companion = None  # the staging worker is covered in test_fieldzilla_staging_worker
         target._identity = lambda: ("c" * 40, DIGEST, "repo", {"taskDefinition": "task:1"}, {})
         target._image = lambda *a: {}
         return target

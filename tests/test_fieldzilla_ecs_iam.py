@@ -7,7 +7,7 @@ import fieldzilla_ecs_iam as iam  # noqa: E402
 
 
 class ComponentIamTests(unittest.TestCase):
-    def test_all_four_scopes_are_exact_and_worker_free(self):
+    def test_all_four_scopes_are_exact_and_worker_only_in_staging_api(self):
         for component in ("fieldzilla-admin", "fieldzilla-api"):
             for environment in ("staging", "production"):
                 with self.subTest(component=component, environment=environment):
@@ -16,6 +16,10 @@ class ComponentIamTests(unittest.TestCase):
                     self.assertEqual(subject["token.actions.githubusercontent.com:sub"],
                                      f"{iam.APP_REPO_SUBJECT}:environment:{component}-{environment}")
                     self.assertTrue(subject["token.actions.githubusercontent.com:job_workflow_ref"].endswith("a" * 40))
+                    companion = component == "fieldzilla-api" and environment == "staging"
+                    worker = [s for s in policy["Statement"] if "Companion" in s["Sid"]]
+                    self.assertEqual(bool(worker), companion)  # proved in test_fieldzilla_staging_worker
+                    policy = {"Statement": [s for s in policy["Statement"] if s not in worker]}
                     serialized = str(policy).lower()
                     self.assertNotIn("worker", serialized)
                     self.assertNotIn("autoscaling:", serialized)
