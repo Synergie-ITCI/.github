@@ -1,9 +1,11 @@
 """Alembic migrations for the FieldZilla API ECS component.
 
 One-off ECS tasks run the exact candidate image. Staging rehearses on a database
-created for the release and dropped afterwards; production takes a verified
-manual snapshot first. Nothing here downgrades or restores a database: that
-would discard transactions accepted after the backup.
+created for the release and dropped afterwards, then applies what the staging
+database is missing before the new code serves; production upgrades its own
+database. Both take a verified manual snapshot before changing a real database.
+Nothing here downgrades or restores a database: that would discard transactions
+accepted after the backup.
 """
 
 import json
@@ -16,6 +18,8 @@ MARKER = "FZ_RELEASE="
 FAILURE = "FZ_RELEASE_FAILED="
 PRODUCTION_DATABASE = "fieldzilla-production"
 SNAPSHOT_PREFIX = "fieldzilla-release-"
+STAGING_DATABASE = "fieldzilla"  # the RDS instance, not the database inside it
+STAGING_SNAPSHOT_PREFIX = "fieldzilla-staging-release-"
 SECRETS = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:"
 
 
@@ -26,6 +30,8 @@ def _secret(name, keys):
 ENVIRONMENTS = {
     "staging": {
         "cluster": "fieldzilla",
+        "database": STAGING_DATABASE,
+        "snapshot_prefix": STAGING_SNAPSHOT_PREFIX,
         "family": "fieldzilla-staging-release-migration",
         "log_group": "/synergie/fieldzilla/staging/migration",
         "execution_role": "SynergieFieldzillaStagingMigrationExecution",
@@ -41,6 +47,8 @@ ENVIRONMENTS = {
     },
     "production": {
         "cluster": "fieldzilla-production",
+        "database": PRODUCTION_DATABASE,
+        "snapshot_prefix": SNAPSHOT_PREFIX,
         "family": "fieldzilla-production-release-migration",
         "log_group": "/synergie/fieldzilla/production/migration",
         "execution_role": "SynergieFieldzillaProductionMigrationExecution",
@@ -53,7 +61,8 @@ ENVIRONMENTS = {
 
 # Runs inside the candidate image. It prints one metadata line and never a URL,
 # credential or row. `production` applies the pending revisions to the service
-# database; `rehearse` builds the same starting point in a throwaway database.
+# database; `rehearse` builds the same starting point in a throwaway database;
+# `staging-plan` and `staging-upgrade` read and advance the real staging database.
 SCRIPT = r'''
 import asyncio, json, os, subprocess, sys
 from alembic.config import Config
@@ -132,10 +141,48 @@ def production():
         fail("migration_role_is_privileged")
     return facts
 
-def rehearse():
+def staging_source():
     source = make_url(os.environ["APP_DATABASE_URL"])
     if not str(source.host).startswith("fieldzilla.") or source.database != "fieldzilla_admin_staging":
         fail("wrong_staging_target")
+    return source
+
+def known(name):
+    try:
+        return scripts.get_revision(name) is not None
+    except Exception:
+        return False
+
+def staging():
+    url = staging_source().set(username="pmp_migration_owner",
+                               password=os.environ["APP_MIGRATION_DB_PASSWORD"])
+    if mode == "staging-upgrade":
+        before, after = upgrade(url, chain()[1])
+        return dict(after, before=before["revisions"])
+    facts = state(url)
+    # A candidate not yet on main may have advanced this database. The governed
+    # record of what it applied leads back to a revision this image knows.
+    parents = json.loads(os.environ["FZ_LEDGER"])
+    line, ahead = set(), []
+    for revision in facts["revisions"]:
+        while not known(revision):
+            ahead.append(revision)
+            revision = parents.get(revision)
+            if revision is None:
+                fail("database_is_ahead_of_this_source_without_a_governed_record")
+        line.add(revision)
+    applied = ancestors(line)
+    # Only branches this database is already on; an independent historical head stays out.
+    wanted = set()
+    for head in scripts.get_heads():
+        if ancestors([head]) & line:
+            wanted |= ancestors([head])
+    if ahead and wanted - applied:
+        fail("new_migrations_diverge_from_an_unmerged_candidate_on_staging")
+    return dict(facts, applied=sorted(applied), ahead=sorted(ahead), pending=sorted(wanted - applied))
+
+def rehearse():
+    source = staging_source()
     name = os.environ["FZ_REHEARSAL_DATABASE"]
     if not name.startswith("fieldzilla_release_") or not name.endswith("_test") or not name.replace("_", "").isalnum():
         fail("unsafe_rehearsal_name")
@@ -164,7 +211,7 @@ def rehearse():
         drop_own()
 
 try:
-    facts = rehearse() if mode == "rehearse" else production()
+    facts = rehearse() if mode == "rehearse" else staging() if mode.startswith("staging-") else production()
 except SystemExit:
     raise
 except BaseException as error:
@@ -249,21 +296,22 @@ class Migrator:
         return []
 
     def snapshot(self, identifier):
-        """A new encrypted manual snapshot of production, verified Available."""
-        if self.environment != "production" or not identifier.startswith(SNAPSHOT_PREFIX):
-            raise MigrationError("snapshots are only taken of production, under the release prefix")
-        instances = self.rds.describe_db_instances(DBInstanceIdentifier=PRODUCTION_DATABASE)["DBInstances"]
+        """A new encrypted manual snapshot of this environment's database, verified Available."""
+        database = self.settings["database"]
+        if not identifier.startswith(self.settings["snapshot_prefix"]):
+            raise MigrationError("snapshots are only taken under this environment's release prefix")
+        instances = self.rds.describe_db_instances(DBInstanceIdentifier=database)["DBInstances"]
         if (len(instances) != 1 or instances[0].get("BackupRetentionPeriod", 0) < 1
                 or not instances[0].get("LatestRestorableTime")):
             raise MigrationError("point-in-time recovery is not available")
         self.rds.create_db_snapshot(DBSnapshotIdentifier=identifier,
-                                    DBInstanceIdentifier=PRODUCTION_DATABASE)
+                                    DBInstanceIdentifier=database)
         for _ in range(240):
             rows = self.rds.describe_db_snapshots(DBSnapshotIdentifier=identifier)["DBSnapshots"]
             if len(rows) == 1 and rows[0].get("Status") == "available":
                 if (rows[0].get("Encrypted") is not True or rows[0].get("SnapshotType") != "manual"
-                        or rows[0].get("DBInstanceIdentifier") != PRODUCTION_DATABASE):
-                    raise MigrationError("snapshot is not an encrypted manual production snapshot")
+                        or rows[0].get("DBInstanceIdentifier") != database):
+                    raise MigrationError("snapshot is not an encrypted manual snapshot of this database")
                 return identifier
             self.sleep(5)
         raise MigrationError("snapshot did not become available")

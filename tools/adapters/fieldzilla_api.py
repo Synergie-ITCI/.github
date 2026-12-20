@@ -57,6 +57,40 @@ def _migration(path, raw):
                      "runs while the API is live and stays applied if the release rolls back"] + notable}
 
 
+# A candidate shares the staging database with code that has not got its change,
+# so only additions are accepted. This reads text; review still decides meaning.
+BREAKING = re.compile(r"\b(drop_\w+|drop\s+(table|column|schema|type|constraint|index|view|function)|truncate\s|"
+                      r"delete\s+from|update\s+[\w.{}]+\s+set|alter_column|alter\s+column|rename_\w+|rename\s+to|"
+                      r"rename\s+column)\b", re.IGNORECASE)
+
+
+def revisions(repo, sha):
+    """Every revision in the released source, by name."""
+    found = {}
+    for path in _git(repo, "ls-tree", "--name-only", sha, VERSIONS).splitlines():
+        if path.endswith(".py") and NAME.fullmatch(path[len(VERSIONS):]):
+            item = _migration(path, _git(repo, "show", f"{sha}:{path}").encode())
+            found[item["name"]] = item
+    return found
+
+
+def breaking_changes(repo, old, new):
+    """Files added since old whose upgrade removes or rewrites something."""
+    found = []
+    for path in _git(repo, "diff", "--name-only", "--diff-filter=A", old, new, "--", VERSIONS).splitlines():
+        source = _git(repo, "show", f"{new}:{path}")
+        if path.endswith(".py"):
+            tree = ast.parse(source)
+            tree.body = [node for node in tree.body
+                         if not (isinstance(node, ast.FunctionDef) and node.name == "downgrade")]
+            if tree.body and isinstance(tree.body[0], ast.Expr):
+                tree.body = tree.body[1:]  # the description is not code
+            source = ast.unparse(tree)
+        if BREAKING.search(source):
+            found.append(path[len(VERSIONS):])
+    return found
+
+
 def data_changes(repo, old, new):
     """Return (added, edited). Added revisions must form one chain or none of them runs."""
     added, edited = [], []

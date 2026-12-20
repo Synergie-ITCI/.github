@@ -1,0 +1,32 @@
+name: Stage FieldZilla API
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full head SHA of an open pull request to main. Leave empty to stage current main.
+        required: false
+        type: string
+      schema_change:
+        description: The candidate adds a database migration that may be applied to staging
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  checks: read
+  contents: read
+  deployments: write
+  id-token: write
+  pull-requests: read
+
+jobs:
+  staging:
+    uses: Synergie-ITCI/.github/.github/workflows/synergie-staging.yml@<commit>
+    with:
+      application: fieldzilla-api
+      candidate_sha: ${{ inputs.candidate_sha }}
+      schema_change: ${{ inputs.schema_change }}
+      aws_region: ap-south-1
+      staging_role_arn: arn:aws:iam::918870682888:role/SynergieFieldzillaCentralApiStaging
+      staging_url: https://fieldzilla-staging.synergieinsights.in/api/v1/health

@@ -8,7 +8,7 @@ import argparse
 import json
 import re
 
-from fieldzilla_migration import ENVIRONMENTS, PRODUCTION_DATABASE, SNAPSHOT_PREFIX
+from fieldzilla_migration import ENVIRONMENTS
 from release_ecs import ACCOUNT, COMPONENTS, REGION
 
 
@@ -24,11 +24,16 @@ EXECUTION_ROLES = {
 }
 
 
-def documents(application, environment, central_sha):
+def documents(application, environment, central_sha, staging_sha=None):
     if application not in COMPONENTS or environment not in CLUSTER:
         raise ValueError("unknown FieldZilla release component or environment")
     if not re.fullmatch(r"[0-9a-f]{40}", central_sha):
         raise ValueError("central workflow must be pinned to an exact SHA")
+    if staging_sha is not None and (environment != "staging" or not re.fullmatch(r"[0-9a-f]{40}", staging_sha)):
+        raise ValueError("the staging-only workflow is pinned to an exact SHA and trusted by staging only")
+    workflows = f"Synergie-ITCI/.github/.github/workflows/synergie-release.yml@{central_sha}"
+    if staging_sha:
+        workflows = [workflows, f"Synergie-ITCI/.github/.github/workflows/synergie-staging.yml@{staging_sha}"]
     component = COMPONENTS[application]["service"]
     cluster = CLUSTER[environment]
     service = component if environment == "staging" else f"fieldzilla-production-{component}"
@@ -45,8 +50,7 @@ def documents(application, environment, central_sha):
             "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
             "token.actions.githubusercontent.com:sub":
                 f"{APP_REPO_SUBJECT}:environment:{application}-{environment}",
-            "token.actions.githubusercontent.com:job_workflow_ref":
-                f"Synergie-ITCI/.github/.github/workflows/synergie-release.yml@{central_sha}",
+            "token.actions.githubusercontent.com:job_workflow_ref": workflows,
         }}
     }]}
     statements = [
@@ -95,7 +99,7 @@ def documents(application, environment, central_sha):
 
 
 def _migration_statements(environment):
-    """Only the API owns a database: its one-off migration task, and production's snapshot."""
+    """Only the API owns a database: its one-off migration task and its environment's snapshot."""
     settings = ENVIRONMENTS[environment]
     cluster_arn = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{settings['cluster']}"
     family = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{settings['family']}:*"
@@ -118,6 +122,19 @@ def _migration_statements(environment):
         {"Sid": "ReadMigrationResultLines", "Effect": "Allow", "Action": "logs:GetLogEvents",
          "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{settings['log_group']}:log-stream:release-*"},
     ]
+    database = f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{settings['database']}"
+    snapshot = f"arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{settings['snapshot_prefix']}*"
+    name = environment.title()
+    statements += [
+        {"Sid": f"Snapshot{name}BeforeMigration", "Effect": "Allow",
+         "Action": "rds:CreateDBSnapshot", "Resource": [database, snapshot]},
+        # The instance copies its tags to snapshots, which needs this on the new snapshot only.
+        {"Sid": "CopyInstanceTagsToReleaseSnapshot", "Effect": "Allow",
+         "Action": "rds:AddTagsToResource", "Resource": snapshot},
+        {"Sid": f"Verify{name}RecoveryPoint", "Effect": "Allow",
+         "Action": ["rds:DescribeDBInstances", "rds:DescribeDBSnapshots"],
+         "Resource": [database, snapshot]},
+    ]
     if environment == "staging":
         # Read only: the rehearsal starts from what production runs.
         production = f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/fieldzilla-production"
@@ -128,19 +145,6 @@ def _migration_statements(environment):
             {"Sid": "ReadProductionApiSourceImage", "Effect": "Allow", "Action": "ecr:DescribeImages",
              "Resource": f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/synergie/fieldzilla/production/api"},
         ]
-    else:
-        database = f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{PRODUCTION_DATABASE}"
-        snapshot = f"arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{SNAPSHOT_PREFIX}*"
-        statements += [
-            {"Sid": "SnapshotProductionBeforeMigration", "Effect": "Allow",
-             "Action": "rds:CreateDBSnapshot", "Resource": [database, snapshot]},
-            # The instance copies its tags to snapshots, which needs this on the new snapshot only.
-            {"Sid": "CopyInstanceTagsToReleaseSnapshot", "Effect": "Allow",
-             "Action": "rds:AddTagsToResource", "Resource": snapshot},
-            {"Sid": "VerifyProductionRecoveryPoint", "Effect": "Allow",
-             "Action": ["rds:DescribeDBInstances", "rds:DescribeDBSnapshots"],
-             "Resource": [database, snapshot]},
-        ]
     return statements
 
 
@@ -149,8 +153,9 @@ def main():
     parser.add_argument("application", choices=sorted(COMPONENTS))
     parser.add_argument("environment", choices=sorted(CLUSTER))
     parser.add_argument("central_sha")
+    parser.add_argument("--staging-sha", help="commit of synergie-staging.yml, for a staging role")
     args = parser.parse_args()
-    trust, policy = documents(args.application, args.environment, args.central_sha)
+    trust, policy = documents(args.application, args.environment, args.central_sha, args.staging_sha)
     print(json.dumps({"trust": trust, "policy": policy}, indent=2, sort_keys=True))
 
 

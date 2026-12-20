@@ -78,8 +78,10 @@ it also accepts them as possibly irreversible.
 - Pending revisions are measured from the source production is running.
 - Staging rehearses them with the candidate image on a database created for the
   release on the staging instance, taken first to the revision production is on,
-  and dropped afterwards. The shared staging database is not migrated. The
-  rehearsal has no production rows.
+  and dropped afterwards. The rehearsal has no production rows.
+- Staging then applies what the shared staging database is missing, after a
+  verified manual snapshot of the staging instance and before the new API starts,
+  and checks the revision again afterwards. A failure leaves the old API serving.
 - Production reads the live revision, takes a new manual RDS snapshot and
   verifies it is available and encrypted with point-in-time recovery on, then
   runs exactly the disclosed revisions once, before the new API starts. The
@@ -92,6 +94,33 @@ it also accepts them as possibly irreversible.
   decision, and restoring it would lose later transactions.
 - Edited revisions, changes to `alembic/env.py` or `alembic.ini`, branches and
   non-transactional operations are refused.
+
+### FieldZilla staging, including an unmerged candidate
+
+`fieldzilla-admin-staging.yml` and `fieldzilla-api-staging.yml` call
+`synergie-staging.yml`, which has no production job. Dispatch from `main`. Leave
+`candidate_sha` empty to stage current `main`, which is also how to put staging
+back after a candidate.
+
+A candidate is accepted only if the dispatcher is a registered account, the SHA is
+the head of an open pull request from this repository to `main`, every required
+check succeeded on it and it contains current `main`. Its record goes to
+`release-candidate-<application>`, which production never reads. Merging and
+staging `main` is still required before approval.
+
+A candidate that adds a migration needs `schema_change`, may only add to the
+database, and may not edit an existing revision. The staging database is shared,
+so until that revision is on `main`:
+
+- releases and candidates without new migrations still deploy;
+- another new migration is refused: merge the candidate first, or chain the other
+  one after it;
+- if the candidate merges with a different revision file, or is abandoned, staging
+  refuses further schema work until an owner approves restoring the pre-change
+  snapshot or a fix-forward.
+
+Code rollback is automatic on an unhealthy deployment. The database is never
+downgraded or restored automatically.
 
 ## Adding an application
 

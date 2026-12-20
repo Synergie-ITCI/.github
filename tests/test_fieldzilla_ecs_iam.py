@@ -34,7 +34,7 @@ class ComponentIamTests(unittest.TestCase):
                     else:
                         self.assertIn("ecr:putimage", serialized)
 
-    def test_only_the_api_may_migrate_and_only_production_may_snapshot(self):
+    def test_only_the_api_may_migrate_and_snapshots_stay_in_their_environment(self):
         for component in ("fieldzilla-admin", "fieldzilla-api"):
             for environment in ("staging", "production"):
                 _, policy = iam.documents(component, environment, "a" * 40)
@@ -42,14 +42,19 @@ class ComponentIamTests(unittest.TestCase):
                            (s["Action"] if isinstance(s["Action"], list) else [s["Action"]])]
                 api = component == "fieldzilla-api"
                 self.assertEqual("ecs:RunTask" in actions, api)
-                self.assertEqual("rds:CreateDBSnapshot" in actions, api and environment == "production")
+                self.assertEqual("rds:CreateDBSnapshot" in actions, api)
+                database = "fieldzilla" if environment == "staging" else "fieldzilla-production"
+                prefix = ("fieldzilla-staging-release-" if environment == "staging" else "fieldzilla-release-")
+                for statement in policy["Statement"]:
+                    if "rds:" in str(statement["Action"]):
+                        for resource in ([statement["Resource"]] if isinstance(statement["Resource"], str)
+                                         else statement["Resource"]):
+                            self.assertTrue(resource.endswith((f":db:{database}", f":snapshot:{prefix}*")), resource)
                 for forbidden in ("rds:RestoreDBInstanceFromDBSnapshot", "rds:DeleteDBSnapshot",
                                   "rds:ModifyDBInstance", "rds:DeleteDBInstance",
                                   "secretsmanager:GetSecretValue", "ecs:StopTask", "iam:*"):
                     self.assertNotIn(forbidden, actions)
                 for statement in policy["Statement"]:
-                    if statement["Action"] == "rds:AddTagsToResource":
-                        self.assertTrue(statement["Resource"].endswith(":snapshot:fieldzilla-release-*"))
                     if statement["Sid"] == "RunOnlyTheMigrationTask":
                         self.assertIn(f"fieldzilla-{environment}-release-migration:*", statement["Resource"])
 

@@ -21,6 +21,14 @@
       "caller": {
         "path": ".github/workflows/fieldzilla-admin-release.yml",
         "template": "examples/synergie-release-fieldzilla-admin-caller.yml"
+      },
+      "staging_caller": {
+        "path": ".github/workflows/fieldzilla-admin-staging.yml",
+        "template": "examples/synergie-staging-fieldzilla-admin-caller.yml"
+      },
+      "candidate_staging": {
+        "environment": "release-candidate-fieldzilla-admin",
+        "actors": ["SaurabhVermaIN"]
       }
     },
     {
@@ -35,6 +43,15 @@
       "caller": {
         "path": ".github/workflows/fieldzilla-api-release.yml",
         "template": "examples/synergie-release-fieldzilla-api-caller.yml"
+      },
+      "staging_caller": {
+        "path": ".github/workflows/fieldzilla-api-staging.yml",
+        "template": "examples/synergie-staging-fieldzilla-api-caller.yml"
+      },
+      "schema_ledger": "release-schema-fieldzilla-api",
+      "candidate_staging": {
+        "environment": "release-candidate-fieldzilla-api",
+        "actors": ["SaurabhVermaIN"]
       }
     }
   ],

@@ -277,6 +277,83 @@ def applied_to(host, added):
     return host.applied()
 
 
+class SchemaLedger:
+    """What governed releases applied to the real staging database, as deployment records."""
+
+    def __init__(self, api, environment):
+        self.api, self.environment, self._applied = api, environment, None
+
+    def applied(self):
+        if self._applied is None:
+            self._applied = {}
+            for item in records(self.api, self.environment):  # newest first
+                if item["state"] == "success":
+                    for entry in item["payload"].get("applied", []):
+                        self._applied.setdefault(entry["name"], entry)
+        return self._applied
+
+    def begin(self, sha, applied, backup):
+        return record(self.api, self.environment, sha, {
+            "applied": applied, "backup": backup, "run_id": os.environ.get("GITHUB_RUN_ID"),
+            "actor": os.environ.get("GITHUB_TRIGGERING_ACTOR")})
+
+    def finish(self, entry, succeeded):
+        set_state(self.api, entry, "success" if succeeded else "failure")
+        self._applied = None
+
+
+# ---------- stage 2 for an unmerged candidate ----------
+
+def eligible_candidate(api, repo, adapter, registration, sha, env, schema_change):
+    """Refuse unless an authorised person asked for this exact, reviewable, checked commit.
+
+    Returns the facts for the audit record. Everything here is checked before
+    anything is built.
+    """
+    if not registration:
+        raise Refused("this application is not registered for candidate staging")
+    if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or env.get("GITHUB_REF") != "refs/heads/main":
+        raise Refused("a candidate is staged only by dispatching the workflow from main")
+    actors = {env.get("GITHUB_ACTOR"), env.get("GITHUB_TRIGGERING_ACTOR")}
+    if not actors <= set(registration["actors"]):
+        raise Refused("this account may not stage a candidate")
+    if not SHA.fullmatch(sha):
+        raise Refused("name the candidate by its full commit SHA")
+    repository = env.get("GITHUB_REPOSITORY", "")
+    pulls = [p for p in api.call(f"commits/{sha}/pulls")
+             if p["state"] == "open" and p["base"]["ref"] == "main" and p["head"]["sha"] == sha
+             and (p["head"]["repo"] or {}).get("full_name") == repository]
+    if not pulls:
+        raise Refused("the commit is not the head of an open pull request from this repository to main")
+    rules = api.call("rules/branches/main")
+    required = sorted({c["context"] for r in rules if r["type"] == "required_status_checks"
+                       for c in r["parameters"]["required_status_checks"]})
+    if not required:
+        raise Refused("no required checks are known")
+    results = check_results(api, sha)
+    failed = [name for name in required if results.get(name) != "success"]
+    if failed:
+        raise Refused("required checks are not successful on this commit: " + ", ".join(failed))
+    main = api.call("branches/main")["commit"]["sha"]
+    git(repo, "fetch", "-q", "origin", main, sha)
+    if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", main, sha],
+                      capture_output=True).returncode != 0:
+        raise Refused("the candidate does not contain current main; update it first")
+    if hasattr(adapter, "revisions"):
+        added, edited = adapter.data_changes(repo, main, sha)
+        if edited:
+            raise Refused("a candidate may not change existing migrations: " + ", ".join(edited))
+        if added and not schema_change:
+            raise Refused("this candidate changes the staging database and that was not requested: "
+                          + ", ".join(m["name"] for m in added))
+        breaking = adapter.breaking_changes(repo, main, sha)
+        if breaking:
+            raise Refused("a candidate may only add to the database; merge these through main: "
+                          + ", ".join(breaking))
+    return {"kind": "candidate", "pr": pulls[0]["number"], "main": main,
+            "actor": env.get("GITHUB_TRIGGERING_ACTOR")}
+
+
 # ---------- stage 2: staging ----------
 
 def build_only(api, repo, host, adapter, sha, staging_environment=STAGING_ENV):
@@ -412,16 +489,26 @@ def store_rehearsed(api, repo, host, adapter, sha, base, directory, staging_envi
     ready(sha, digest, rehearsal["rollback"])
 
 
-def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV, live_base=None):
-    branch = source_branch(adapter)
-    if api.call(f"branches/{branch}")["commit"]["sha"] != sha:
-        raise Refused(f"{branch} has already moved past this commit")
-    reviewed_head(adapter, repo, sha)
+def stored_digest(api, environment, sha):
+    """The artifact an earlier attempt recorded for this commit, so it is not built twice."""
+    return next((r["payload"]["candidate"]["artifact_sha256"] for r in records(api, environment)
+                 if r["payload"].get("candidate", {}).get("sha") == sha), None)
+
+
+def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV, live_base=None, audit=None):
+    """audit is set only for a candidate, which eligible_candidate has already admitted."""
+    if audit is None:
+        branch = source_branch(adapter)
+        if api.call(f"branches/{branch}")["commit"]["sha"] != sha:
+            raise Refused(f"{branch} has already moved past this commit")
+        reviewed_head(adapter, repo, sha)
     host.preflight()
     previous = host.live()
-    with tempfile.TemporaryDirectory() as temp:
-        artifact, digest = getattr(adapter, "build_artifact", build_artifact)(repo, sha, temp)
-        host.store(sha, digest, artifact)
+    digest = stored_digest(api, staging_environment, sha) if getattr(host, "reuses_artifact", False) else None
+    if digest is None:
+        with tempfile.TemporaryDirectory() as temp:
+            artifact, digest = getattr(adapter, "build_artifact", build_artifact)(repo, sha, temp)
+            host.store(sha, digest, artifact)
     host.fetch(sha, digest)
     host.label = f"{sha}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
     # A target may measure data changes from what production runs, not what staging ran.
@@ -442,14 +529,30 @@ def stage(api, repo, host, adapter, sha, url="", staging_environment=STAGING_ENV
                  "migrations": disclosed}
     host.migrations = [m["name"] for m in pending]
     host.destructive = any(m["risk"] for m in pending)
-    deployment = record(api, staging_environment, sha, {"candidate": candidate, "applied": [
-        {"name": m["name"], "sha256": m["sha256"]} for m in pending]})
+    payload = {"candidate": candidate, "applied": [], "previous": previous,
+               "run_id": os.environ.get("GITHUB_RUN_ID"), **(audit or {})}
+    if hasattr(host, "plan_schema") and hasattr(adapter, "revisions"):
+        try:
+            payload["schema"] = host.plan_schema(adapter.revisions(repo, sha), [m["name"] for m in added])
+        except Exception:  # keep the artifact and the refusal on record; nothing was changed
+            set_state(api, record(api, staging_environment, sha, payload), "failure")
+            raise
+    payload["applied"] = [{"name": m["name"], "sha256": m["sha256"]} for m in pending]
+    deployment = record(api, staging_environment, sha, payload)
     outcome, log = release_gate.deploy(candidate, previous, host)
     if getattr(host, "report", ""):
         summary(host.report)
     set_state(api, deployment, "success" if outcome == "deployed" else "failure")
     if outcome != "deployed":
         raise Refused(f"staging {outcome}: {'; '.join(log)}")
+    if audit is not None:
+        summary("\n".join([
+            "## Candidate is healthy on staging",
+            f"Test the application: {url}",
+            f"pull request #{audit['pr']}; commit `{sha}`; artifact `{candidate['artifact_sha256']}`",
+            f"previous staging commit `{previous}`",
+            "This is not release evidence. Merge the pull request, then stage main, before any production approval."]))
+        return
     summary("\n".join([
         "## Staging is healthy: ready for your acceptance",
         f"Test the application: {url}",
@@ -651,9 +754,22 @@ def main():
                      disclosure_base(api, entry, production_environment), env["REHEARSAL_DIR"])
             return 0
         target = importlib.import_module(TARGETS[entry["target"]])
-        environment = "staging" if stage_name == "staging" else "production"
+        environment = "staging" if stage_name in ("staging", "candidate") else "production"
         host = target.from_settings(environment, json.loads(env["TARGET_SETTINGS"]))
         live_base = disclosure_base(api, entry, production_environment)
+        if environment == "staging" and entry.get("schema_ledger"):
+            host.ledger = SchemaLedger(api, entry["schema_ledger"])
+        if stage_name == "candidate":
+            registration = entry.get("candidate_staging")
+            sha = env.get("CANDIDATE_SHA", "")
+            audit = eligible_candidate(api, repo, adapter, registration, sha, env,
+                                       env.get("SCHEMA_CHANGE") == "true")
+            with tempfile.TemporaryDirectory() as temp:
+                checkout = Path(temp) / "candidate"
+                git(repo, "worktree", "add", "-q", "--detach", str(checkout), sha)
+                stage(api, checkout, host, adapter, sha, env.get("STAGING_URL", ""),
+                      registration["environment"], live_base, audit)
+            return 0
         if stage_name == "staging":
             if rehearses_database(entry):
                 store_rehearsed(api, repo, host, adapter, env["GITHUB_SHA"], live_base, env["REHEARSAL_DIR"],
