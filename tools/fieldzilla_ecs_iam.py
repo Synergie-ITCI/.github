@@ -9,7 +9,7 @@ import json
 import re
 
 from fieldzilla_migration import ENVIRONMENTS
-from release_ecs import ACCOUNT, COMPONENTS, REGION
+from release_ecs import ACCOUNT, COMPANIONS, COMPONENTS, REGION
 
 
 OIDC = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
@@ -92,6 +92,23 @@ def documents(application, environment, central_sha, staging_sha=None):
              "Action": ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage",
                         "ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload",
                         "ecr:PutImage", "ecr:UploadLayerPart"], "Resource": source_repo},
+        ]
+    companion = COMPANIONS.get((environment, application))
+    if companion:  # same image and roles, its own service and family
+        companion_family = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{companion['family']}:*"
+        statements += [
+            {"Sid": "RegisterTaggedCompanionTask", "Effect": "Allow",
+             "Action": "ecs:RegisterTaskDefinition", "Resource": companion_family,
+             "Condition": {"StringEquals": {"aws:RequestTag/environment": environment,
+                                             "aws:RequestTag/application": application},
+                           "StringEqualsIfExists": {"ecs:privileged": "false"}}},
+            {"Sid": "TagCompanionTaskOnRegistration", "Effect": "Allow",
+             "Action": "ecs:TagResource", "Resource": companion_family,
+             "Condition": {"StringEquals": {"ecs:CreateAction": "RegisterTaskDefinition"}}},
+            {"Sid": "UpdateOnlyRegisteredCompanion", "Effect": "Allow", "Action": "ecs:UpdateService",
+             "Resource": f"arn:aws:ecs:{REGION}:{ACCOUNT}:service/{cluster}/{companion['service']}",
+             "Condition": {"ArnEquals": {"ecs:cluster": cluster_arn},
+                           "ArnLikeIfExists": {"ecs:task-definition": companion_family}}},
         ]
     if application == "fieldzilla-api":
         statements += _migration_statements(environment)

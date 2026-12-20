@@ -22,6 +22,11 @@ COMPONENTS = {
     "fieldzilla-admin": {"service": "admin-web", "container": "admin-web"},
     "fieldzilla-api": {"service": "api", "container": "api"},
 }
+# Services that run the same image as a component and must move with it. Staging
+# only: the production worker is released separately and is not touched here.
+COMPANIONS = {("staging", "fieldzilla-api"): {"service": "worker", "container": "worker",
+                                             "family": "fieldzilla-staging-worker"}}
+COMPANION_STABLE_CHECKS = 12  # no load balancer: the same task must keep running for a minute
 
 
 class EcsReleaseError(RuntimeError):
@@ -51,6 +56,9 @@ class Target:
         self.migrator = None  # set only for the one component that owns a database
         self.ledger = None  # what governed releases applied to the real staging database
         self.schema = []  # revisions the real staging database still needs
+        self.companion = COMPANIONS.get((environment, application))
+        self.companion_task = None  # what the companion ran before this release
+        self.companion_moved = False
 
     def _service(self):
         response = self.ecs.describe_services(cluster=self.cluster, services=[self.service])
@@ -73,6 +81,55 @@ class Target:
         if len(containers) != 1 or containers[0].get("name") != self.component["container"]:
             raise EcsReleaseError("unexpected task container layout")
         return task
+
+    def _companion_service(self):
+        name = self.companion["service"]
+        response = self.ecs.describe_services(cluster=self.cluster, services=[name])
+        services = response.get("services", [])
+        if response.get("failures") or len(services) != 1:
+            raise EcsReleaseError("companion ECS service is unavailable")
+        service = services[0]
+        if (service.get("status") != "ACTIVE" or service.get("serviceName") != name
+                or service.get("clusterArn", "").split("/")[-1] != self.cluster
+                or service.get("loadBalancers") or service.get("desiredCount") != 1):
+            raise EcsReleaseError("companion ECS service differs from registered target")
+        return service
+
+    def _companion_definition(self, arn):
+        prefix = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{self.companion['family']}:"
+        if not arn.startswith(prefix):
+            raise EcsReleaseError("companion task definition is outside registered family")
+        task = self.ecs.describe_task_definition(taskDefinition=arn, include=["TAGS"])["taskDefinition"]
+        containers = task.get("containerDefinitions", [])
+        if len(containers) != 1 or containers[0].get("name") != self.companion["container"]:
+            raise EcsReleaseError("unexpected companion container layout")
+        return task
+
+    def _companion_running(self, arn):
+        """The single running companion task on this definition, or None."""
+        service = self._companion_service()
+        if (service.get("taskDefinition") != arn or service.get("runningCount") != 1
+                or service.get("pendingCount") != 0 or len(service.get("deployments", [])) != 1):
+            return None
+        tasks = self.ecs.list_tasks(cluster=self.cluster, serviceName=self.companion["service"],
+                                    desiredStatus="RUNNING").get("taskArns", [])
+        if len(tasks) != 1:
+            return None
+        observed = self.ecs.describe_tasks(cluster=self.cluster, tasks=tasks).get("tasks", [])
+        if len(observed) != 1 or observed[0].get("taskDefinitionArn") != arn:
+            return None
+        return tasks[0]
+
+    def _wait_for_companion(self, arn):
+        seen, count = None, 0
+        for _ in range(120):
+            task = self._companion_running(arn)
+            count = count + 1 if task and task == seen else int(bool(task))
+            seen = task
+            if count >= COMPANION_STABLE_CHECKS:
+                return
+            time.sleep(5)
+        raise EcsReleaseError("companion service did not stay running")
 
     def _image(self, repository, digest):
         if not DIGEST.fullmatch(digest):
@@ -116,6 +173,11 @@ class Target:
                 or config.get("minimumHealthyPercent") != 100
                 or config.get("maximumPercent") != 200):
             raise EcsReleaseError("ECS overlap or stable baseline is not established")
+        if self.companion:
+            companion = self._companion_service()
+            self._companion_definition(companion["taskDefinition"])
+            if not self._companion_running(companion["taskDefinition"]):
+                raise EcsReleaseError("companion service is not stable")
 
     def live(self):
         return self._identity()[0]
@@ -226,6 +288,8 @@ class Target:
         self.backup_object = self.snapshot["task"]
         if self.healthy() is not True:
             return False
+        if self.companion:
+            self.companion_task = self._companion_service()["taskDefinition"]
         if self.schema and self.environment == "staging":
             identifier = self._snapshot_name(STAGING_SNAPSHOT_PREFIX)
             self.backup_object = (f"{self.migrator.snapshot(identifier)}; "
@@ -274,6 +338,31 @@ class Target:
         registry = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/"
         if old_image != f"{registry}{self.snapshot['repository']}@{self.snapshot['digest']}":
             raise EcsReleaseError("rollback image differs from observed task")
+        image = f"{registry}{self.source_repository}@{image_digest}"
+        candidate = self._image_only(old_task, image)
+        companion = None
+        if self.companion:  # refuse an unreviewed definition before anything changes
+            companion = self._image_only(self._companion_definition(self.companion_task), image)
+        if self.migrations:
+            self._migrate(sha)
+        if self.schema:
+            self._upgrade_staging(sha)
+        if self._service()["taskDefinition"] != self.snapshot["task"]:
+            raise EcsReleaseError("service changed before task registration")
+        new_task = self._register(candidate, sha, self._task)
+        if self._service()["taskDefinition"] != self.snapshot["task"]:
+            raise EcsReleaseError("service changed before update")
+        self.ecs.update_service(cluster=self.cluster, service=self.service, taskDefinition=new_task)
+        self.expected = {"sha": sha, "digest": image_digest, "task": new_task}
+        self._wait_for_healthy()
+        if self.environment == "staging" and self.migrator and self.ledger:
+            if self._staging_plan()["pending"]:
+                raise EcsReleaseError("the staging database does not match the running code")
+        if companion:
+            self._install_companion(companion, sha)
+
+    def _image_only(self, old_task, image):
+        """The same task definition with only its image replaced."""
         allowed = {"family", "taskRoleArn", "executionRoleArn", "networkMode",
                    "containerDefinitions", "volumes", "placementConstraints",
                    "requiresCompatibilities", "cpu", "memory", "pidMode", "ipcMode",
@@ -284,14 +373,10 @@ class Target:
         if set(old_task) - allowed - metadata:
             raise EcsReleaseError("task definition has unreviewed fields")
         candidate = {key: old_task[key] for key in allowed if key in old_task}
-        candidate["containerDefinitions"] = [dict(old_task["containerDefinitions"][0],
-                                                   image=f"{registry}{self.source_repository}@{image_digest}")]
-        if self.migrations:
-            self._migrate(sha)
-        if self.schema:
-            self._upgrade_staging(sha)
-        if self._service()["taskDefinition"] != self.snapshot["task"]:
-            raise EcsReleaseError("service changed before task registration")
+        candidate["containerDefinitions"] = [dict(old_task["containerDefinitions"][0], image=image)]
+        return candidate
+
+    def _register(self, candidate, sha, describe):
         provenance_tags = [
             {"key": "environment", "value": self.environment},
             {"key": "source-sha", "value": sha},
@@ -299,20 +384,22 @@ class Target:
         ]
         registered = self.ecs.register_task_definition(**candidate, tags=provenance_tags)["taskDefinition"]
         new_task = registered["taskDefinitionArn"]
-        verified = self._task(new_task)
+        verified = describe(new_task)
         if any(verified.get(key) != value for key, value in candidate.items()):
             raise EcsReleaseError("registered task differs from image-only candidate")
         observed_tags = self.ecs.describe_task_definition(taskDefinition=new_task, include=["TAGS"]).get("tags", [])
         if sorted(observed_tags, key=lambda item: item["key"]) != sorted(provenance_tags, key=lambda item: item["key"]):
             raise EcsReleaseError("registered task provenance tags differ")
-        if self._service()["taskDefinition"] != self.snapshot["task"]:
-            raise EcsReleaseError("service changed before update")
-        self.ecs.update_service(cluster=self.cluster, service=self.service, taskDefinition=new_task)
-        self.expected = {"sha": sha, "digest": image_digest, "task": new_task}
-        self._wait_for_healthy()
-        if self.environment == "staging" and self.migrator and self.ledger:
-            if self._staging_plan()["pending"]:
-                raise EcsReleaseError("the staging database does not match the running code")
+        return new_task
+
+    def _install_companion(self, candidate, sha):
+        new_task = self._register(candidate, sha, self._companion_definition)
+        if self._companion_service()["taskDefinition"] != self.companion_task:
+            raise EcsReleaseError("companion service changed before update")
+        self.companion_moved = True
+        self.ecs.update_service(cluster=self.cluster, service=self.companion["service"], taskDefinition=new_task)
+        self._wait_for_companion(new_task)
+        self.report += f" {self.companion['service']} runs the same image."
 
     def _wait_for_healthy(self):
         for _ in range(120):
@@ -367,10 +454,15 @@ class Target:
         if not self.snapshot or self.snapshot["sha"] != sha:
             raise EcsReleaseError("rollback snapshot is unavailable or mismatched")
         self._image(self.snapshot["repository"], self.snapshot["digest"])
+        if self.companion_moved:
+            self.ecs.update_service(cluster=self.cluster, service=self.companion["service"],
+                                    taskDefinition=self.companion_task)
         self.ecs.update_service(cluster=self.cluster, service=self.service,
                                 taskDefinition=self.snapshot["task"])
         self.expected = self.snapshot
         self._wait_for_healthy()
+        if self.companion_moved:
+            self._wait_for_companion(self.companion_task)
 
 
 def from_settings(environment, settings):

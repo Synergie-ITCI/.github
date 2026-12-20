@@ -241,6 +241,7 @@ class Deployment(unittest.TestCase):
     def setUp(self):
         self.target = release_ecs.Target("staging", "fieldzilla-api", [MagicMock() for _ in range(4)])
         self.target.migrator, self.target.ledger = MagicMock(), Ledger()
+        self.target.companion = None  # the worker is covered in test_fieldzilla_staging_worker
         self.target.artifact = {"source_sha": SHA, "image_digest": "sha256:" + "c" * 64}
 
     def test_plan_refuses_skipped_edited_and_unrunnable_revisions(self):
