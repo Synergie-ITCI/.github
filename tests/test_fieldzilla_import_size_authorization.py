@@ -569,6 +569,16 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(dhansamvaad_alignment["relaxations"], ["diff_size"])
         current["one_time_baseline_alignments"].remove(dhansamvaad_alignment)
+        # FieldZilla alignment PRs #1287 and #1288 have their own exact-head, exact-base
+        # size authorizations (changed_file_count and diff_size), consumed when they merge.
+        for alignment_pr in (1287, 1288):
+            alignment = next(
+                row for row in current["one_time_baseline_alignments"]
+                if row.get("repository_id") == 1315697868
+                and row.get("pr_number") == alignment_pr
+            )
+            self.assertEqual(alignment["relaxations"], ["changed_file_count", "diff_size"])
+            current["one_time_baseline_alignments"].remove(alignment)
         # Scholarship Intelligence PR #10 has its own separately tested exact-file exception.
         scholarship_exception = next(
             row for row in current["governance"]["critical_infrastructure_paths"]
