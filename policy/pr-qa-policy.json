@@ -3345,6 +3345,23 @@
           }
         }
       }
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 284,
+      "expected_head_sha": "1eb7b1c3bc22eb58dbfbca95025fe8643ef9ea62",
+      "expected_base_sha": "b6938e863ffd0b239777e9c49aedb7a690c63d42",
+      "head_ref": "staging",
+      "base_ref": "main",
+      "allowed_effective_additions": 1277,
+      "allowed_changed_files": 21,
+      "purpose": "Bind only reviewed FieldZilla promotion PR #284 (staging to main) at its exact head for the production application release window: schema-readiness and clinical review-status fix; the eight additive migrations 0105,0103,0106,0107,0104,0108,0109,0110 already on main are bound separately by the exact SQL review record. No QA relaxation, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-21T10:53:40Z",
+      "expires_after": "2026-12-22T09:53:40Z",
+      "authorization_id": "a589b2f4-0a39-4fba-b081-4ab5c6e950e6",
+      "relaxations": []
     }
   ]
 }

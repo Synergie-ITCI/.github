@@ -365,5 +365,77 @@
     "issued_at": "2026-12-01T06:25:00Z",
     "expires_at": "2026-12-01T18:25:00Z",
     "purpose": "Review PR #938's exact inheritance of the unchanged, previously audited PR #935 append-only migration 0084. Its reviewed PR patch changes only the bounded-memory reconciliation script and test. This record does not authorize migration execution, clinical correction or other production action."
+  },
+  {
+    "authorization_id": "b8dda10f-97a2-4a59-add0-237fb70c78d3",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 284,
+    "head_ref": "staging",
+    "base_ref": "main",
+    "expected_head_sha": "1eb7b1c3bc22eb58dbfbca95025fe8643ef9ea62",
+    "expected_base_sha": "b6938e863ffd0b239777e9c49aedb7a690c63d42",
+    "migration_path": "apps/api/alembic/versions/20261221_0110_device_package_observation.py",
+    "migration_sha256": "a36d3048bb80fae466a270b2792022cd9d128710e6e0156e16b447866f4a31ea",
+    "delete_fingerprints": [],
+    "migration_chain": [
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0105_reporting_mapping_requests.py",
+        "migration_sha256": "19a4e311511ab2f774df3f9982e814584dfeda1226670355f0a96309dcc7bf23",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0103_mobile_intervention_lifecycle.py",
+        "migration_sha256": "7f7d05094f5dacae0b6f1dc8b087453e0b375c28eda718e4c53482f08738609f",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0106_field_delivery_permissions.py",
+        "migration_sha256": "52d6df32fa1359308a2ad3970ee657c84330d472eefb63971f23aa9a29429162",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0107_mobile_held_records.py",
+        "migration_sha256": "02c14fad58992efd92cbbfd8e60266869c8f3afeca114ff2d7c1f27b3383d4ba",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0104_supplementary_evidence.py",
+        "migration_sha256": "b44de7239ab382adede611be948e4a533e207349c8f97b9368394dedc7ea40a2",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261219_0108_mobile_held_coverage.py",
+        "migration_sha256": "4ae66039fa2aa2af8d185c6ad88704ccbdaaa9fb4aacb88f93bdbed2bd772e9a",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261220_0109_schema_readiness.py",
+        "migration_sha256": "af41f37f10ec32d72f7c6f8408682ad9125834ff600cd0a173c91bfc6a447cad",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261221_0110_device_package_observation.py",
+        "migration_sha256": "a36d3048bb80fae466a270b2792022cd9d128710e6e0156e16b447866f4a31ea",
+        "delete_fingerprints": []
+      }
+    ],
+    "expected_database": {
+      "before": [
+        "20260909_0041",
+        "20261214_0100"
+      ],
+      "after": [
+        "20260909_0041",
+        "20261221_0110"
+      ]
+    },
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-12-21T10:53:40Z",
+    "expires_at": "2026-12-22T09:53:40Z",
+    "purpose": "Review PR #284 production rollout of the unchanged, additive chain from 20261214_0100 to 20261221_0110 in the listed order (0105,0103,0106,0107,0104,0108,0109,0110); every file is already on main and byte-identical at the head. No DELETE statement in any file. This record does not authorize production execution."
   }
 ]

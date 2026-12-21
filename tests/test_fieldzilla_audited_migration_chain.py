@@ -245,7 +245,12 @@ class UnchangedBehaviourTests(Fixture):
         records = json.loads((ROOT / "policy/audited-migration-authorizations.json").read_text())
         validate_records(records)
         self.assertEqual(schema_errors(records, SCHEMA), [])
-        self.assertFalse(any("migration_chain" in r or "expected_database" in r for r in records))
+        # Only the exact FieldZilla PR #284 release record may carry chain fields.
+        self.assertFalse(any(
+            ("migration_chain" in r or "expected_database" in r)
+            and not (r.get("repository_id") == 1315697868 and r.get("pr_number") == 284)
+            for r in records
+        ))
 
     def test_schema_accepts_the_chain_record_and_rejects_unknown_chain_keys(self):
         self.assertEqual(schema_errors([self.record], SCHEMA), [])
