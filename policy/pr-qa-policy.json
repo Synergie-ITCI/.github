@@ -3237,6 +3237,50 @@
       "relaxations": [
         "diff_size"
       ]
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1287,
+      "expected_head_sha": "fa8240041070f98f7bc21c83afdb53a678030dfd",
+      "expected_base_sha": "d6a4cd65f4953b8e6195c6d258eb6ab12e62506f",
+      "head_ref": "align/development-content",
+      "base_ref": "development",
+      "allowed_effective_additions": 147515,
+      "allowed_changed_files": 1125,
+      "minimum_changed_files": 1125,
+      "purpose": "One-time exact-head size authorization for FieldZilla PR #1287, the development content alignment to protected main 58895fc6 (tree e5ca6e8e). Relax only the 5000-addition and 200-file thresholds for the reviewed 1125-file patch whose files are all already merged on main; all architecture, security, migration, review, branch and deployment gates remain mandatory. This grants no database, deployment or production authority and is consumed when the PR merges.",
+      "issued_at": "2026-12-21T00:19:28Z",
+      "expires_after": "2026-12-22T00:17:28Z",
+      "authorization_id": "28292157-b0bf-43f3-9bbc-4213e849eef6",
+      "required_pr_body_marker": "FIELDZILLA-PR1287-EXACT-ALIGNMENT-28292157",
+      "relaxations": [
+        "changed_file_count",
+        "diff_size"
+      ]
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1288,
+      "expected_head_sha": "10b0e7abefbcc9635e16a101f71e561745c53e41",
+      "expected_base_sha": "7c18b1559d54ad6c2554521553467b7b2eb15e75",
+      "head_ref": "align/staging-content",
+      "base_ref": "staging",
+      "allowed_effective_additions": 123575,
+      "allowed_changed_files": 1047,
+      "minimum_changed_files": 1047,
+      "purpose": "One-time exact-head size authorization for FieldZilla PR #1288, the staging content alignment to protected main 58895fc6 (tree e5ca6e8e). Relax only the 5000-addition and 200-file thresholds for the reviewed 1047-file patch whose files are all already merged on main; all architecture, security, migration, review, branch and deployment gates remain mandatory. This grants no database, deployment or production authority and is consumed when the PR merges.",
+      "issued_at": "2026-12-21T00:19:28Z",
+      "expires_after": "2026-12-22T00:17:28Z",
+      "authorization_id": "46292979-1bf6-47f9-a0cd-5ddfb445e6db",
+      "required_pr_body_marker": "FIELDZILLA-PR1288-EXACT-ALIGNMENT-46292979",
+      "relaxations": [
+        "changed_file_count",
+        "diff_size"
+      ]
     }
   ]
 }
