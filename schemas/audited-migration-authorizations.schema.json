@@ -117,6 +117,74 @@
       "purpose": {
         "type": "string",
         "minLength": 1
+      },
+      "migration_chain": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "migration_path",
+            "migration_sha256",
+            "delete_fingerprints"
+          ],
+          "properties": {
+            "migration_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "migration_sha256": {
+              "type": "string",
+              "pattern": "[0-9a-f]{64}"
+            },
+            "delete_fingerprints": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "line",
+                  "sha256"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "[0-9a-f]{64}"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_database": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "before",
+          "after"
+        ],
+        "properties": {
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "[0-9]{8}_[0-9]{4}"
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "[0-9]{8}_[0-9]{4}"
+            }
+          }
+        }
       }
     }
   }
