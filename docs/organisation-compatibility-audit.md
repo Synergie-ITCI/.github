@@ -44,3 +44,13 @@ Read-only audit of every non-archived Synergie-ITCI repository pushed since 21 N
 ## Compatibility rules for this change
 - No consumer pin, selection or central tag is changed by #1053.
 - A repository is affected only if its release path imports `scripts/fieldzilla-production`; five central workflows do (all FieldZilla).
+
+## Deployment families and the smallest adoption mechanism
+| Family | Repositories | Release mechanism today | Per-release central record? | Change needed |
+|---|---|---|---|---|
+| Four-stage engine (`synergie-release.yml`, `release-applications.json`, Secure-Enclave approval, disclosed migration risk via `sql_risk`, backup, rollback) | saksham, muskaan, Castrol, Vlsipl, LoginSSO, myscholar, FieldZilla *staging* api/admin | generic, config-driven | no | **none**; already the target design |
+| FieldZilla production hosting (`scripts/fieldzilla-production`) | programme-management-platform | legacy executor, per-PR handlers | yes | #1054 removes the record for ordinary and routine-migration releases; long term, move production onto the four-stage engine (not assessed here: ECS worker fence, snapshot and cutover support in `release_ecs` is unverified) |
+| RoadSense Gate D | roadsense-production-dashboard | `roadsense-gate-d-vN` immutable tags, 11 baseline rows | per release | none now; option: reuse the same pattern (no new tag when only release evidence changes), separate decision |
+| Scholarships first-cutover/Gate D | scholarships | 50 per-PR policy files | historical cutover records | none now; the cutover series is complete, new releases do not need new files unless a new class of change appears |
+| Laravel/PHP LMS sites, telemedicine, others on `default` rc216 | ~15 | PR QA only, no production gate in this repository | no | none; not forced |
+The shared QA evaluator and every consumer pin are untouched.

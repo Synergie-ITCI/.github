@@ -134,7 +134,9 @@ class OrdinaryReleaseProofTests(unittest.TestCase):
 
 class OrdinaryReleaseExecutionTests(unittest.TestCase):
     def run_window(self, m, policies=MARK, api=api_without_sql):
-        return verify_issued_windows(m, api=api, activated_policies=policies, now=NOW)
+        return verify_issued_windows(
+            m, api=api, activated_policies=policies, now=NOW, scope_verifier=lambda *_a, **_k: [1318]
+        )
 
     def test_routine_release_needs_no_record(self):
         self.assertIsNone(self.run_window(manifest(1318, A, B)))

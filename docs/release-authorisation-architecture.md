@@ -177,3 +177,44 @@ re-run before every consume.
 `release_aws.document` rejects the space in the My Passport temp path. The tests are not
 weakened or skipped; they are validated by the GitHub-hosted `pr-qa` run on this PR, whose
 workspace path has no space.
+
+## 12. Risk classification, scope wiring, execution tests, IAM preparation
+**Migration risk.** `alembic_risk.classify` follows the allow-list rule of `tools/adapters/sql_risk.py`
+(the existing classifier for the PHP/SQL family; it cannot read Alembic Python). A migration is
+*routine* only if `upgrade()` consists solely of: `create_table`; `create_index` on a table created
+in the same migration; `add_column` that is nullable or has a server default and no key; RLS
+enable/force, tenant policy, audit trigger and `GRANT SELECT/INSERT/UPDATE ... TO nidaan_app` on a
+table created in the same migration; and the schema-readiness declaration with
+`older_builds_work=True`. Everything else (drop, alter, data change, other grants, unresolved SQL,
+rollback-incompatible declaration) is *enhanced*: the generic route refuses it and the existing
+audited, item-by-item central review applies unchanged. On the real tree 27 of 111 migrations
+classify routine and 84 enhanced, so the generic route is deliberately narrow; migrations 0105 and
+0110 are routine and 0103/0104/0106-0109 are not.
+Each chain item carries `risk` and the chain identity covers it, so the Gate D receipt binds: source
+commit and base (manifest), database before/after (manifest), artifact digests (manifest), and per
+migration revision, path, SHA-256 and risk tier (chain identity).
+
+**Candidate scope wiring.** Both record-free routes now call `candidate_scope.verify_candidate_scope`
+(`issued_windows.verify_independent_candidate`). The scope is the `Candidate-Scope:` line in the
+sole approver's submitted APPROVED review of the release PR at its exact head, not the editable PR
+description. Commits come from the compare API, each mapped through GitHub's commit-to-PR
+association and checked to be an actual commit (or merge commit) of a merged member PR; members need
+the approver's exact-head approval and a green `pr-qa / Pull Request Quality Assurance` check by
+`github-actions`; files changed between base and source must be files changed by member PRs. Tests
+cover two independent candidates, rebasing the second onto a new base after the first merges, an
+unrelated feature, a revert/unexplained commit, a stray file, a changed head, a foreign commit.
+Consequence for adoption: a release through these routes needs the approver's review to carry the
+scope line.
+
+**Execution paths** (`tests/test_release_execution_paths.py`): real authority checks + the runner's
+`ContextBoundReceipt` and `execute_production` against a fake engine and receipt: approval consumed
+once; replay rejected before any mutation; no approval blocks valid evidence; invalid evidence blocks
+a valid approval; unrelated candidate rejected; database mismatch stops before start; migration
+runs only after preparation and approval; migration failure stops before start and never restores
+the database. This is **not** a run against real AWS or a real database; the engine's own behaviour
+is covered by the existing executor tests, and nothing in this change was executed against a
+non-production environment.
+
+**IAM.** `iam_review.prepare` renders the exact per-release policy from the manifest, hashes it,
+lists the changed statements against the currently attached policy and flags any widening (new
+action, wildcard, new statement, lost condition). It never applies anything and holds no credentials.
