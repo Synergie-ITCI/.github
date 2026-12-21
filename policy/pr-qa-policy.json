@@ -3362,6 +3362,23 @@
       "expires_after": "2026-12-22T09:53:40Z",
       "authorization_id": "a589b2f4-0a39-4fba-b081-4ab5c6e950e6",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1318,
+      "expected_head_sha": "0a51c7496889fe0135889c886cf3bae4de43d2ec",
+      "expected_base_sha": "7d5b0826c901c40b0f0fdb2b199a85c7b9810659",
+      "head_ref": "staging",
+      "base_ref": "main",
+      "allowed_effective_additions": 249,
+      "allowed_changed_files": 9,
+      "purpose": "Bind only reviewed FieldZilla promotion PR #1318 (staging to main) at its exact head for the production application release window: outcome-first clinical review status filters, programme-configured. No database migration, QA relaxation, image publication or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-21T21:37:33Z",
+      "expires_after": "2026-12-22T20:37:33Z",
+      "authorization_id": "476c9898-31eb-4202-aaa8-d33ab98ff8dc",
+      "relaxations": []
     }
   ]
 }
