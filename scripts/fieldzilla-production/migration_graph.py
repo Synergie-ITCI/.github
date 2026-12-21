@@ -23,7 +23,7 @@ from execution_gate import REPOSITORY
 
 VERSIONS = "apps/api/alembic/versions"
 MAX_FILES = 400
-MAX_BYTES = 65536
+MAX_BYTES = 262144
 REVISION = re.compile(r"[0-9]{8}_[0-9]{4}")
 FILE = re.compile(r"([0-9]{8}_[0-9]{4})_[A-Za-z0-9_]+\.py")
 FIELDS = ("revision", "down_revision", "depends_on")
@@ -33,7 +33,8 @@ FIELDS = ("revision", "down_revision", "depends_on")
 class Migration:
     revision: str
     path: str
-    parents: tuple[str, ...]
+    parents: tuple[str, ...]  # down_revision + depends_on (order of application)
+    branch_parents: tuple[str, ...] = ()  # down_revision only (what defines a head)
 
 
 def _ids(value, label):
@@ -81,12 +82,11 @@ def parse_migration(name: str, data: bytes) -> Migration:
         or "down_revision" not in found
     ):
         raise ValueError("Migration revision differs from its file name or is missing")
-    parents = _ids(found["down_revision"], "down_revision") + _ids(
-        found.get("depends_on"), "depends_on"
-    )
-    if revision in parents:
-        raise ValueError("Migration depends on itself")
-    return Migration(revision, f"{VERSIONS}/{name}", parents)
+    down = _ids(found["down_revision"], "down_revision")
+    parents = down + _ids(found.get("depends_on"), "depends_on")
+    if revision in parents or len(set(parents)) != len(parents):
+        raise ValueError("Migration depends on itself or repeats a parent")
+    return Migration(revision, f"{VERSIONS}/{name}", parents, down)
 
 
 class Graph:
@@ -104,23 +104,49 @@ class Graph:
         self.heads = sorted(
             revision
             for revision in self.revisions
-            if not any(revision in other.parents for other in self.revisions.values())
+            if not any(revision in other.branch_parents for other in self.revisions.values())
         )
-        # A cycle is impossible if every revision can be ordered; check cheaply.
-        for revision in self.revisions:
-            self.reachable({revision})
+        self._require_acyclic()
+
+    def _require_acyclic(self):
+        """Kahn's algorithm: every revision must be orderable after all of its parents."""
+        waiting = {rev: len(item.parents) for rev, item in self.revisions.items()}
+        children: dict[str, list[str]] = {rev: [] for rev in self.revisions}
+        for item in self.revisions.values():
+            for parent in item.parents:
+                children[parent].append(item.revision)
+        ready = [rev for rev, count in waiting.items() if count == 0]
+        ordered = 0
+        while ready:
+            rev = ready.pop()
+            ordered += 1
+            for child in children[rev]:
+                waiting[child] -= 1
+                if waiting[child] == 0:
+                    ready.append(child)
+        if ordered != len(self.revisions):
+            raise ValueError("Migration graph has a cycle")
+        if not any(count == 0 for count in (len(i.parents) for i in self.revisions.values())):
+            raise ValueError("Migration graph has no root")
 
     def reachable(self, start):
-        """The given revisions and everything they build on."""
+        """The given revisions and everything they build on (graph is acyclic)."""
         seen, stack = set(), list(start)
         while stack:
             revision = stack.pop()
-            if revision in seen:
-                continue
-            seen.add(revision)
-            stack.extend(self.revisions[revision].parents)
-            if len(seen) > len(self.revisions):
-                raise ValueError("Migration graph has a cycle")
+            if revision not in seen:
+                seen.add(revision)
+                stack.extend(self.revisions[revision].parents)
+        return seen
+
+    def branch_ancestors(self, revision):
+        """Ancestors through down_revision only (the relation that defines Alembic heads)."""
+        seen, stack = set(), list(self.revisions[revision].branch_parents)
+        while stack:
+            current = stack.pop()
+            if current not in seen:
+                seen.add(current)
+                stack.extend(self.revisions[current].branch_parents)
         return seen
 
     def pending_from(self, before):
@@ -150,7 +176,7 @@ def load_graph(api, sha: str) -> Graph:
             raise ValueError("Reviewed migration directory exceeds the bounded read")
         content = api(f"repos/{REPOSITORY}/git/blobs/{blob}")
         encoded = content.get("content") if isinstance(content, dict) else None
-        if content.get("encoding") != "base64" or not isinstance(encoded, str) or len(encoded) > 131072:
+        if content.get("encoding") != "base64" or not isinstance(encoded, str) or len(encoded) > 400000:
             raise ValueError("Reviewed migration content is unavailable")
         migrations.append(
             parse_migration(name, base64.b64decode(encoded.replace("\n", ""), validate=True))
@@ -184,7 +210,7 @@ def verify_database_transition(manifest, *, api, load=load_graph):
     if unknown:
         raise ValueError("A starting database revision is not in the reviewed migration graph")
     for row in before:
-        if any(row in graph.reachable({other}) - {other} for other in before if other != row):
+        if any(row in graph.branch_ancestors(other) for other in before if other != row):
             raise ValueError("Starting database revisions are not independent heads")
     pending = graph.pending_from(before)
     if sorted(before) == sorted(after) and pending:
