@@ -1518,6 +1518,20 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
             raise ValueError("Ordinary release declares no schema change but migrations are pending")
         return
     if (
+        activated_policies.get("__generic_migration__") is True
+        and isinstance(expected, dict)
+        and expected.get("baseline") is None
+    ):
+        # Migration-bearing release: the exact chain is derived from the reviewed code
+        # and bound by identity into the manifest the human approves (Gate D).
+        from migration_release import verify_generic_migration_release
+
+        verify_ordinary_release_window(manifest, now=now)
+        verify_generic_migration_release(
+            manifest, api=api, binding=activated_policies.get("__qa_binding__", {})
+        )
+        return
+    if (
         not isinstance(expected, dict)
         or set(expected) != {"baseline", "sql"}
         or not isinstance(expected["baseline"], str)
