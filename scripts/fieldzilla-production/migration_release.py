@@ -12,8 +12,8 @@ Checks (all fail closed): exact graph at the source commit; `before` known/indep
 `after` equal to the heads; pending chain is linear, non-empty and at most CHAIN_LIMIT;
 every pending migration is either an *added* file in the exact PR or byte-identical on the
 base commit; the PR touches no other alembic file (no edit/rename/delete of an applied
-revision); no DELETE statement (those keep the audited central record, because deleting
-data needs an item-by-item human review); the QA report's migration count equals the number
+revision); only routine (additive) migrations per alembic_risk.classify; anything destructive, irreversible,
+security-sensitive or not understood keeps the audited item-by-item central review; the QA report's migration count equals the number
 of migrations the PR adds.
 """
 
@@ -25,6 +25,7 @@ import json
 import re
 
 from execution_gate import REPOSITORY
+from alembic_risk import classify
 from migration_graph import Migration, load_graph, verify_database_transition
 
 CHAIN_LIMIT = 16
@@ -90,14 +91,18 @@ def derive_chain(manifest, *, api, load=load_graph, read=_read, files=pr_files):
     chain = []
     for item in order:
         data = read(api, item.path, source)
-        if DELETE.search(data):
-            raise ValueError("A pending migration deletes data; it needs the audited item-by-item review")
+        tier, reasons = classify(data)
+        if tier != "routine" or DELETE.search(data):
+            raise ValueError(
+                "Pending migration %s needs the enhanced audited review (%s)"
+                % (item.revision, "; ".join(reasons[:3]) or "deletes data")
+            )
         if item.path not in added:
             base = read(api, item.path, manifest["base_sha"])
             if base != data:
                 raise ValueError("Pending migration is neither added by the PR nor identical on its base")
         chain.append({"revision": item.revision, "path": item.path,
-                      "sha256": hashlib.sha256(data).hexdigest()})
+                      "sha256": hashlib.sha256(data).hexdigest(), "risk": tier})
     unlisted = added - {item.path for item in order}
     if unlisted:
         raise ValueError("The PR adds a migration that is not in the pending chain")

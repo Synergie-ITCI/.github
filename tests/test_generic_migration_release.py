@@ -18,7 +18,10 @@ A, B = "a" * 40, "b" * 40
 V = "apps/api/alembic/versions/"
 
 
-def src(rev, down, body=""):
+def src(rev, down, body=None):
+    body = body if body is not None else (
+        f'TABLE = "t_{rev}"\n\ndef upgrade():\n    op.create_table(TABLE, sa.Column("id", sa.Integer()))\n'
+        '    op.execute(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY")\n\ndef downgrade():\n    op.drop_table(TABLE)\n')
     return f"{rev}_m.py", f'revision = "{rev}"\ndown_revision = {down!r}\n{body}'.encode()
 
 
@@ -99,8 +102,8 @@ class GenericMigrationTests(unittest.TestCase):
             verify_generic_migration_release(manifest(AFTER, chain_identity(chain)), api=None,
                                              binding={"migration_count": 0}, **h)
         bad = dict(FILES)
-        bad["20261222_0111_m.py"] += b'op.execute("DELETE FROM t;")\n'
-        with self.assertRaisesRegex(ValueError, "deletes data"):
+        bad["20261222_0111_m.py"] += b'\n    op.execute("DELETE FROM t")\n'
+        with self.assertRaisesRegex(ValueError, "enhanced audited review"):
             derive_chain(manifest(AFTER), api=None, **hooks(files=bad))
 
     def test_unexpected_database_state_is_rejected(self):

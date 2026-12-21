@@ -1453,7 +1453,16 @@ def verify_pr1049_upload_api_image_scope(manifest, *, api):
         raise ValueError("PR #1049 Gate C receipt differs")
 
 
-def verify_issued_windows(manifest, *, api, activated_policies, now=None):
+def verify_independent_candidate(manifest, api, scope_verifier=None):
+    """The two record-free routes also prove the candidate holds only approved, reviewed work."""
+    if scope_verifier is None:
+        from candidate_scope import verify_candidate_scope as scope_verifier
+    scope_verifier(manifest, api=api)
+
+
+def verify_issued_windows(
+    manifest, *, api, activated_policies, now=None, scope_verifier=None, chain_hooks=None
+):
     if manifest.get("promotion_pr") == 1049:
         verify_pr1049_upload_api_image_scope(manifest, api=api)
         return
@@ -1510,6 +1519,7 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
         # required and no new framework release is needed. Fail closed otherwise.
         verify_ordinary_release_window(manifest, now=now)
         verify_no_changed_sql(manifest, api=api)
+        verify_independent_candidate(manifest, api, scope_verifier)
         # Expected revisions are derived from the reviewed graph at the exact source
         # commit, never taken from the caller; a migration-free release has none pending.
         from migration_graph import verify_database_transition
@@ -1528,8 +1538,10 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
 
         verify_ordinary_release_window(manifest, now=now)
         verify_generic_migration_release(
-            manifest, api=api, binding=activated_policies.get("__qa_binding__", {})
+            manifest, api=api, binding=activated_policies.get("__qa_binding__", {}),
+            **(chain_hooks or {}),
         )
+        verify_independent_candidate(manifest, api, scope_verifier)
         return
     if (
         not isinstance(expected, dict)
