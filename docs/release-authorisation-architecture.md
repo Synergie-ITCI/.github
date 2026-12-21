@@ -171,3 +171,9 @@ The owner still applies IAM; nothing here automates or bypasses that.
 **Approvals unchanged**: `tests/test_ordinary_evidence_does_not_replace_approval.py` shows the
 record check runs before and in addition to the receipt, can neither grant nor skip it, and is
 re-run before every consume.
+
+## 11. Test environment
+`test_release_loginsso` fails locally (31 errors, identical without this change) because
+`release_aws.document` rejects the space in the My Passport temp path. The tests are not
+weakened or skipped; they are validated by the GitHub-hosted `pr-qa` run on this PR, whose
+workspace path has no space.
