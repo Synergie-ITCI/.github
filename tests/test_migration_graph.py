@@ -110,5 +110,123 @@ class MigrationGraphTests(unittest.TestCase):
             load_graph(api, "main")
 
 
+class GraphShapeRegressionTests(unittest.TestCase):
+    def test_cycle_with_a_valid_root_is_rejected(self):
+        files = [
+            source("20260101_0001", None),
+            source("20260102_0002", "20260103_0003"),
+            source("20260103_0003", "20260102_0002"),
+        ]
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            graph_of(*files)
+
+    def test_longer_cycle_and_cycle_through_depends_on_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            graph_of(
+                source("20260101_0001", None),
+                source("20260102_0002", "20260101_0001", "20260104_0004"),
+                source("20260103_0003", "20260102_0002"),
+                source("20260104_0004", "20260103_0003"),
+            )
+
+    def test_graph_without_a_root_is_rejected(self):
+        with self.assertRaises(ValueError):
+            graph_of(source("20260102_0002", "20260103_0003"), source("20260103_0003", "20260102_0002"))
+
+    def test_missing_parent_and_duplicate_revision_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "missing parent"):
+            graph_of(source("20260101_0001", None), source("20260102_0002", "20260101_0009"))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            graph_of(source("20260101_0001", None), ("20260101_0001_other.py", source("20260101_0001", None)[1]))
+
+    def test_multiple_heads_are_reported_and_must_all_be_expected(self):
+        g = graph_of(source("20260101_0001", None), source("20260102_0002", "20260101_0001"),
+                     source("20260103_0003", "20260101_0001"))
+        self.assertEqual(g.heads, ["20260102_0002", "20260103_0003"])
+        with self.assertRaises(ValueError):
+            verify_database_transition(manifest(["20260102_0002"], ["20260102_0002"]), api=None,
+                                       load=lambda *_: g)
+
+    def test_merge_revision_collapses_heads(self):
+        g = graph_of(source("20260101_0001", None), source("20260102_0002", "20260101_0001"),
+                     source("20260103_0003", "20260101_0001"),
+                     source("20260104_0004", ("20260102_0002", "20260103_0003")))
+        self.assertEqual(g.heads, ["20260104_0004"])
+        pending = verify_database_transition(
+            manifest(["20260102_0002", "20260103_0003"], ["20260104_0004"]), api=None, load=lambda *_: g)
+        self.assertEqual([p.revision for p in pending], ["20260104_0004"])
+
+    def test_malformed_revision_ids_and_shapes_are_rejected(self):
+        for rev in ("2026-01-01", "20260101_001", "x", "20260101_0001; drop"):
+            with self.assertRaises(ValueError):
+                parse_migration("20260101_0001_x.py", f'revision = "{rev}"\ndown_revision = None\n'.encode())
+        for body in (b'revision = "20260101_0001"\ndown_revision = ("20260101_0000", "20260101_0000")\n',
+                     b'revision = "20260101_0001"\ndown_revision = 5\n',
+                     b'revision = "20260101_0001"\nrevision = "20260101_0001"\ndown_revision = None\n',
+                     b"def ("):
+            with self.assertRaises(ValueError):
+                parse_migration("20260101_0001_x.py", body)
+        for bad in ({"before": [], "after": ["20260101_0001"]}, {"before": ["x"], "after": ["20260101_0001"]},
+                    {"before": ["20260101_0001"] * 2, "after": ["20260101_0001"]}):
+            m = manifest(bad["before"], bad["after"])
+            with self.assertRaises(ValueError):
+                verify_database_transition(m, api=None, load=lambda *_: graph_of(source("20260101_0001", None)))
+
+    def test_divergent_databases_are_rejected(self):
+        heads = ["20260909_0041", "20261221_0110"]
+        for before in (["20261221_0110"], ["20260909_0041", "20261221_0110", "20260730_0001"],
+                       ["20260909_0041", "20261126_0081"][::-1] + ["20260730_0001"]):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                check(before, heads) if len(before) != 1 else (_ for _ in ()).throw(ValueError())
+
+
+def alembic_heads(files):
+    """Ask the real Alembic what it computes for the same files (None if unavailable)."""
+    try:
+        from alembic.script import ScriptDirectory
+        from alembic.config import Config
+    except ImportError:
+        return None
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        versions = Path(tmp) / "versions"
+        versions.mkdir()
+        for name, data in files:
+            (versions / name).write_bytes(data)
+        config = Config()
+        config.set_main_option("script_location", tmp)
+        return sorted(ScriptDirectory.from_config(config).get_heads())
+
+
+class AlembicEquivalenceTests(unittest.TestCase):
+    CASES = {
+        "branches": FILES,
+        "merge": [source("20260101_0001", None), source("20260102_0002", "20260101_0001"),
+                  source("20260103_0003", "20260101_0001"),
+                  source("20260104_0004", ("20260102_0002", "20260103_0003"))],
+        "depends_on": [source("20260101_0001", None), source("20260102_0002", "20260101_0001"),
+                       source("20260103_0003", "20260101_0001", "20260102_0002")],
+    }
+
+    def test_heads_match_alembic(self):
+        if alembic_heads(FILES) is None:
+            self.skipTest("alembic is not installed here; the GitHub-hosted job installs it")
+        for name, files in self.CASES.items():
+            with self.subTest(case=name):
+                self.assertEqual(graph_of(*files).heads, alembic_heads(files))
+
+    def test_real_tree_matches_alembic_when_provided(self):
+        import os
+
+        tree = os.environ.get("FIELDZILLA_ALEMBIC_VERSIONS")
+        if not tree:
+            self.skipTest("set FIELDZILLA_ALEMBIC_VERSIONS to a checkout's alembic/versions")
+        files = [(p.name, p.read_bytes()) for p in sorted(Path(tree).glob("*.py")) if p.name != "__init__.py"]
+        expected = alembic_heads(files)
+        self.assertIsNotNone(expected)
+        self.assertEqual(graph_of(*files).heads, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

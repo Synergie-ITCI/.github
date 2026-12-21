@@ -132,3 +132,42 @@ consumer pin bump and the IAM trust change, all owner steps), and PR-QA of this 
 - First validation case: FieldZilla's next ordinary release, after #1318.
 - Other repositories: no action, no pin change, no workflow change.
 - Rollback: re-pin FieldZilla (and its role trust) to the previous tag. Records still validate there.
+
+## 10. Migration-bearing releases, isolation, IAM, approvals (this branch)
+**Generic migration route** (`migration_release.py`, no central record, no per-migration tag).
+The manifest's `review_authorizations.sql` is `chain:<sha256>`: the identity of the pending
+chain derived from the live `before` revisions and the Alembic graph at the exact source commit
+(per migration: revision, path, sha256). The chain is re-derived at execution and must equal the
+identity. It is part of the manifest whose digest the Gate D approval receipt binds, so the
+human approves the exact chain. Rejected: edit/rename/delete of an existing migration file;
+a migration added by the PR that is not in the pending chain; a pending migration neither
+added by the PR nor byte-identical on base; merges/depends_on in the pending set; more than 16;
+QA migration count differing from migrations added; **any `DELETE FROM`** (data deletion keeps
+the audited, item-by-item central review). This changes where the migration review is *recorded*
+(approval receipt instead of a central row), not who must approve: **a decision for the approver.**
+Backup, compatibility, recovery and live `attest_database` in the executor are unchanged.
+The route is exercised by unit tests with injected readers; it has **not** run against a live
+GitHub API or a real production manifest.
+
+**Cycle detection** is Kahn's algorithm (the first version could never fire). Heads follow
+Alembic exactly: only `down_revision` removes a head, `depends_on` does not. Verified against real
+Alembic 1.20 on synthetic graphs and on the real FieldZilla tree at 624aa3fa (111 files, heads
+`20260909_0041`, `20261221_0110`); a real `alembic upgrade heads` showed the same stored rows.
+
+**Release isolation** (`candidate_scope.py`): see its docstring. Scope is derived from
+base..source commits mapped to merged, approver-approved, QA-green PRs and must equal the
+`Candidate-Scope:` line in the release PR body. Any commit change alters `source_sha` and so
+voids exact-head approvals and the receipt. Tested with fakes only; **not wired into a
+workflow**, and staging acceptance per candidate relies on the existing candidate-staging flow
+(central #1037), which I did not re-verify here.
+
+**Per-release IAM.** 29 of the per-PR IAM files are trust documents whose only change is the
+`job_workflow_ref` tag; they disappear for routine releases because no new tag is cut. The
+policy (`application_iam.deployment_policy`) is already generated from the manifest and its
+per-release values (source-sha request tag, log-stream prefix, instance, snapshot, digests) are
+the least-privilege boundary; making them static would broaden privileges, so they are kept.
+The owner still applies IAM; nothing here automates or bypasses that.
+
+**Approvals unchanged**: `tests/test_ordinary_evidence_does_not_replace_approval.py` shows the
+record check runs before and in addition to the receipt, can neither grant nor skip it, and is
+re-run before every consume.

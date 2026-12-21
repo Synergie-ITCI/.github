@@ -1,0 +1,134 @@
+"""A migration-bearing release is authorised from the exact reviewed chain, with no central record."""
+
+import hashlib
+import sys
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
+
+from issued_windows import verify_issued_windows  # noqa: E402
+from migration_graph import Graph, parse_migration  # noqa: E402
+from migration_release import chain_identity, derive_chain, verify_generic_migration_release  # noqa: E402
+
+NOW = datetime(2026, 12, 21, 22, 0, tzinfo=UTC)
+A, B = "a" * 40, "b" * 40
+V = "apps/api/alembic/versions/"
+
+
+def src(rev, down, body=""):
+    return f"{rev}_m.py", f'revision = "{rev}"\ndown_revision = {down!r}\n{body}'.encode()
+
+
+FILES = dict(
+    [src("20260730_0001", None), src("20260909_0041", "20260730_0001"),
+     src("20261221_0110", "20260730_0001"), src("20261222_0111", "20261221_0110")])
+FILES3 = dict(FILES, **dict([src("20261223_0112", "20261222_0111")]))
+BEFORE = ["20260909_0041", "20261221_0110"]
+
+
+def manifest(after, sql=None, before=BEFORE):
+    m = {"scope": "production", "operation": "rollout", "promotion_pr": 9, "base_sha": B,
+         "application": {"source_sha": A},
+         "expires_at": (NOW + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+         "review_authorizations": {"baseline": None, "sql": sql},
+         "database": {"name": "fieldzilla_production", "role": "pmp_fieldzilla_prod_migrator",
+                      "before": before, "after": after}}
+    return m
+
+
+def hooks(files=FILES, changed=("20261222_0111_m.py",), base_has=(), data=None):
+    graph = Graph([parse_migration(n, d) for n, d in files.items()])
+    rows = [{"filename": V + n, "status": "added"} for n in changed]
+
+    def read(_api, path, ref):
+        name = path.rsplit("/", 1)[1]
+        if ref == B and name not in base_has:
+            raise ValueError("absent on base")
+        return (data or files)[name]
+
+    return dict(load=lambda *_: graph, read=read, files=lambda *_: rows)
+
+
+AFTER = ["20260909_0041", "20261222_0111"]
+
+
+class GenericMigrationTests(unittest.TestCase):
+    def good(self, **kw):
+        h = hooks(**kw)
+        chain, added = derive_chain(manifest(AFTER), api=None, **h)
+        return chain, h
+
+    def test_chain_is_derived_and_bound(self):
+        chain, h = self.good()
+        self.assertEqual([c["revision"] for c in chain], ["20261222_0111"])
+        self.assertEqual(chain[0]["sha256"], hashlib.sha256(FILES["20261222_0111_m.py"]).hexdigest())
+        m = manifest(AFTER, chain_identity(chain))
+        self.assertEqual(verify_generic_migration_release(m, api=None, binding={"migration_count": 1}, **h), chain)
+
+    def test_changed_identity_or_content_is_rejected(self):
+        chain, h = self.good()
+        for sql in (chain_identity([]), "chain:" + "0" * 64, None, "b8dda10f-97a2-4a59-add0-237fb70c78d3"):
+            with self.subTest(sql=sql), self.assertRaises(ValueError):
+                verify_generic_migration_release(manifest(AFTER, sql), api=None, binding={"migration_count": 1}, **h)
+        altered = dict(FILES)
+        altered["20261222_0111_m.py"] += b"# changed after approval\n"
+        h2 = hooks(files=FILES, data=altered)
+        with self.assertRaises(ValueError):
+            verify_generic_migration_release(manifest(AFTER, chain_identity(chain)), api=None,
+                                             binding={"migration_count": 1}, **h2)
+
+    def test_unapproved_extra_migration_or_edit_is_rejected(self):
+        chain, _ = self.good()
+        ident = chain_identity(chain)
+        with self.assertRaises(ValueError):  # extra added migration not in chain/after
+            verify_generic_migration_release(manifest(AFTER, ident), api=None, binding={"migration_count": 2},
+                                             **hooks(changed=("20261222_0111_m.py", "20261223_0112_m.py")))
+        h = hooks()
+        rows = [{"filename": V + "20261222_0111_m.py", "status": "added"},
+                {"filename": V + "20260909_0041_m.py", "status": "modified"}]
+        h["files"] = lambda *_: rows
+        with self.assertRaises(ValueError):
+            verify_generic_migration_release(manifest(AFTER, ident), api=None, binding={"migration_count": 1}, **h)
+
+    def test_qa_count_mismatch_and_delete_are_rejected(self):
+        chain, h = self.good()
+        with self.assertRaises(ValueError):
+            verify_generic_migration_release(manifest(AFTER, chain_identity(chain)), api=None,
+                                             binding={"migration_count": 0}, **h)
+        bad = dict(FILES)
+        bad["20261222_0111_m.py"] += b'op.execute("DELETE FROM t;")\n'
+        with self.assertRaisesRegex(ValueError, "deletes data"):
+            derive_chain(manifest(AFTER), api=None, **hooks(files=bad))
+
+    def test_unexpected_database_state_is_rejected(self):
+        h = hooks()
+        for before, after in ((["20260909_0041", "20269999_0001"], AFTER),
+                              (BEFORE, ["20260909_0041", "20261223_0112"]),
+                              (["20260909_0041"], AFTER)):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                derive_chain(manifest(after, before=before), api=None, **h)
+
+    def test_multi_step_chain_in_order_and_integrated_migration(self):
+        after = ["20260909_0041", "20261223_0112"]
+        h = hooks(files=FILES3, changed=("20261223_0112_m.py",), base_has=("20261222_0111_m.py",))
+        chain, _ = derive_chain(manifest(after), api=None, **h)
+        self.assertEqual([c["revision"] for c in chain], ["20261222_0111", "20261223_0112"])
+        h = hooks(files=FILES3, changed=("20261223_0112_m.py",))  # 0111 neither in PR nor on base
+        with self.assertRaises(ValueError):
+            derive_chain(manifest(after), api=None, **h)
+
+    def test_migration_free_manifest_cannot_use_chain_route(self):
+        with self.assertRaises(ValueError):
+            derive_chain(manifest(BEFORE), api=None, **hooks())
+
+    def test_route_requires_the_qa_proof_marker(self):
+        with self.assertRaisesRegex(ValueError, "Exact central review identities"):
+            verify_issued_windows(manifest(AFTER, "chain:" + "0" * 64), api=lambda p: [],
+                                  activated_policies={}, now=NOW)
+
+
+if __name__ == "__main__":
+    unittest.main()
