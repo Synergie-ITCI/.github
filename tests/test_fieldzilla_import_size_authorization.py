@@ -610,6 +610,13 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(pr1318["relaxations"], [])
         current["one_time_baseline_alignments"].remove(pr1318)
+        pr1322 = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 1322
+        )
+        self.assertEqual(pr1322["relaxations"], [])
+        current["one_time_baseline_alignments"].remove(pr1322)
         # Scholarship Intelligence PR #10 has its own separately tested exact-file exception.
         scholarship_exception = next(
             row for row in current["governance"]["critical_infrastructure_paths"]
