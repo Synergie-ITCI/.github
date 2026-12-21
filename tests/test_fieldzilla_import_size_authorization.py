@@ -579,6 +579,20 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             )
             self.assertEqual(alignment["relaxations"], ["changed_file_count", "diff_size"])
             current["one_time_baseline_alignments"].remove(alignment)
+        # FieldZilla CODEOWNERS normalisation PRs #1297 (staging) and #1298 (development) have
+        # exact-head, exact-base, hash-bound CODEOWNERS-only overlays with no size relaxation,
+        # consumed when they merge.
+        for normalisation_pr in (1297, 1298):
+            normalisation = next(
+                row for row in current["one_time_baseline_alignments"]
+                if row.get("repository_id") == 1315697868
+                and row.get("pr_number") == normalisation_pr
+            )
+            self.assertEqual(normalisation["relaxations"], [])
+            self.assertEqual(
+                normalisation["source_overlay"]["allowed_paths"], [".github/CODEOWNERS"]
+            )
+            current["one_time_baseline_alignments"].remove(normalisation)
         # Scholarship Intelligence PR #10 has its own separately tested exact-file exception.
         scholarship_exception = next(
             row for row in current["governance"]["critical_infrastructure_paths"]
