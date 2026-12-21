@@ -602,6 +602,14 @@ class FieldzillaImportSizeTests(unittest.TestCase):
         )
         self.assertEqual(pr284["relaxations"], [])
         current["one_time_baseline_alignments"].remove(pr284)
+        # FieldZilla production promotion PR #1318: exact-head, exact-base, zero-relaxation.
+        pr1318 = next(
+            row for row in current["one_time_baseline_alignments"]
+            if row.get("repository_id") == 1315697868
+            and row.get("pr_number") == 1318
+        )
+        self.assertEqual(pr1318["relaxations"], [])
+        current["one_time_baseline_alignments"].remove(pr1318)
         # Scholarship Intelligence PR #10 has its own separately tested exact-file exception.
         scholarship_exception = next(
             row for row in current["governance"]["critical_infrastructure_paths"]
