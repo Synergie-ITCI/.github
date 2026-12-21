@@ -220,7 +220,14 @@ PR938_FILES = {
     "apps/api/scripts/reconcile_nidaan_scores.py",
     "apps/api/tests/unit/test_nidaan_reconciliation_stream.py",
 }
+# Legacy reference only. It is NOT a gate any more: a routine SQL-free release binds
+# the live revisions it attests (before == after) and must not need a central code
+# change every time a reviewed migration ships. Kept so exact-PR history and tests
+# that import it keep working.
 CURRENT_PRODUCTION_REVISIONS = ["20260909_0041", "20261221_0110"]
+REVISION_ID = re.compile(r"[0-9]{8}_[0-9]{4}")
+UUID_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+MAX_ORDINARY_RELEASE_WINDOW = timedelta(hours=24)
 SQL_FREE_UPDATE_BINDINGS = {
     780: (SQL_FREE_UPDATE_SOURCE, SQL_FREE_UPDATE_BASE, SQL_FREE_UPDATE_REVISIONS),
     783: (SQL_FREE_PR783_SOURCE, SQL_FREE_PR783_BASE, SQL_FREE_UPDATE_REVISIONS),
@@ -305,10 +312,10 @@ sys.path.insert(0, str(ROOT / "pr-qa"))
 from baseline_authorization import schema_errors
 
 
-def is_sql_free_update(manifest):
-    """Keep the current DB only for a bounded, reviewed SQL-free release."""
+def legacy_sql_free_update(manifest):
+    """Exact historical per-PR SQL-free bindings. Frozen: never extend this table."""
     source_and_base = SQL_FREE_UPDATE_BINDINGS.get(manifest.get("promotion_pr"))
-    legacy = (
+    return (
         manifest.get("scope") == "production"
         and manifest.get("operation") == "rollout"
         and source_and_base is not None
@@ -322,7 +329,11 @@ def is_sql_free_update(manifest):
             "after": source_and_base[2],
         }
     )
-    if legacy:
+
+
+def is_sql_free_update(manifest):
+    """Keep the current DB only for a bounded SQL-free release (legacy or generic)."""
+    if legacy_sql_free_update(manifest):
         return True
     authorizations = manifest.get("review_authorizations")
     application = manifest.get("application")
@@ -340,19 +351,57 @@ def is_sql_free_update(manifest):
         and application["source_sha"] != manifest["base_sha"]
         and isinstance(authorizations, dict)
         and set(authorizations) == {"baseline", "sql"}
-        and isinstance(authorizations["baseline"], str)
-        and re.fullmatch(
-            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
-            authorizations["baseline"],
-        ) is not None
+        # A baseline record is optional here: it is only needed when QA itself used
+        # an alignment, and that is enforced separately against the immutable QA
+        # report. A malformed identifier still fails closed.
+        and (
+            authorizations["baseline"] is None
+            or (
+                isinstance(authorizations["baseline"], str)
+                and UUID_ID.fullmatch(authorizations["baseline"]) is not None
+            )
+        )
         and authorizations["sql"] is None
-        and database == {
-            "name": "fieldzilla_production",
-            "role": "pmp_fieldzilla_prod_migrator",
-            "before": CURRENT_PRODUCTION_REVISIONS,
-            "after": CURRENT_PRODUCTION_REVISIONS,
-        }
+        and isinstance(database, dict)
+        and set(database) == {"name", "role", "before", "after"}
+        and database["name"] == "fieldzilla_production"
+        and database["role"] == "pmp_fieldzilla_prod_migrator"
+        # No schema change: the revision set the executor attests live before and
+        # after is the same. SQL freedom of the diff is proved separately by
+        # verify_no_changed_sql, and the executor re-attests the live database.
+        and revisions_unchanged(database)
     )
+
+
+def revisions_unchanged(database):
+    before, after = database.get("before"), database.get("after")
+    return (
+        isinstance(before, list)
+        and before == after
+        and 0 < len(before) <= 8
+        and len(set(before)) == len(before)
+        and all(
+            isinstance(row, str) and REVISION_ID.fullmatch(row) is not None
+            for row in before
+        )
+    )
+
+
+def verify_ordinary_release_window(manifest, *, now=None):
+    """Bound an ordinary release that needs no centrally issued record.
+
+    The record normally carries a 24-hour window. Without one, the execution
+    window itself must still be in the future and no longer than that.
+    """
+    now = now or datetime.now(UTC)
+    try:
+        end = datetime.fromisoformat(manifest["expires_at"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Execution window is missing or malformed") from error
+    if now.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("Execution window must include a timezone")
+    if not now < end <= now + MAX_ORDINARY_RELEASE_WINDOW:
+        raise ValueError("Execution window must be in the future and at most 24 hours")
 
 
 def verify_no_changed_sql(manifest, *, api):
@@ -1451,6 +1500,23 @@ def verify_issued_windows(manifest, *, api, activated_policies, now=None):
             now=now,
         )
     expected = manifest.get("review_authorizations", {})
+    if (
+        activated_policies.get("__ordinary_release__") is True
+        and expected == {"baseline": None, "sql": None}
+    ):
+        # The immutable QA report already proved: exact source/base, no baseline
+        # alignment requested or used, no relaxed check, no migration, workflow or
+        # governance change. There is nothing a central record could add, so none is
+        # required and no new framework release is needed. Fail closed otherwise.
+        verify_ordinary_release_window(manifest, now=now)
+        verify_no_changed_sql(manifest, api=api)
+        # Expected revisions are derived from the reviewed graph at the exact source
+        # commit, never taken from the caller; a migration-free release has none pending.
+        from migration_graph import verify_database_transition
+
+        if verify_database_transition(manifest, api=api):
+            raise ValueError("Ordinary release declares no schema change but migrations are pending")
+        return
     if (
         not isinstance(expected, dict)
         or set(expected) != {"baseline", "sql"}
