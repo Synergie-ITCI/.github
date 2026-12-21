@@ -282,6 +282,147 @@ def reviewed_migration_pr_status(manifest, path, digest, review_id):
     return "added"
 
 
+CHAIN_LIMIT = 16
+CHAIN_PATH = re.compile(r"apps/api/alembic/versions/[A-Za-z0-9_]+\.py")
+CHAIN_REVISION = re.compile(r"[0-9]{8}_[0-9]{4}")
+CHAIN_DELETE = re.compile(rb"\bDELETE\s+FROM\b[^;]*;", re.IGNORECASE)
+CHAIN_DEPENDS_ON = re.compile(rb"(?m)^depends_on(?:\s*:[^=\n]+)?\s*=\s*(?!None\b)\S")
+CHAIN_ITEM_KEYS = {"migration_path", "migration_sha256", "delete_fingerprints"}
+
+
+def read_exact_migration(api, path, ref):
+    content = api(f"repos/{REPOSITORY}/contents/{path}?ref={ref}")
+    encoded = content.get("content")
+    if (
+        content.get("type") != "file"
+        or content.get("encoding") != "base64"
+        or not isinstance(encoded, str)
+        or len(encoded) > 131072
+    ):
+        raise ValueError("Exact reviewed migration content is unavailable")
+    data = base64.b64decode(encoded.replace("\n", ""), validate=True)
+    if len(data) > 65536:
+        raise ValueError("Exact reviewed migration content is unavailable")
+    return data
+
+
+def verify_reviewed_migration_chain(manifest, review, *, api):
+    """Verify an exact, ordered chain of already-audited migrations.
+
+    One record lists every migration of the release in apply order together with
+    the database revisions it moves between. Each listed migration receives the
+    same checks as the single-migration path (exact bytes at the source commit,
+    one revision and one parent, DELETE fingerprints, presence in the exact PR),
+    and the revisions must form one unbroken chain from `before` to `after`.
+    A migration already integrated into the base commit is accepted only when
+    its bytes there equal the reviewed hash, because the PR then cannot add it.
+    """
+    chain = review.get("migration_chain")
+    expected = review.get("expected_database")
+    if (
+        not isinstance(chain, list)
+        or not 2 <= len(chain) <= CHAIN_LIMIT
+        or any(
+            not isinstance(item, dict) or set(item) != CHAIN_ITEM_KEYS
+            for item in chain
+        )
+        or not isinstance(expected, dict)
+        or set(expected) != {"before", "after"}
+    ):
+        raise ValueError("Reviewed migration chain is malformed")
+    before = manifest.get("database", {}).get("before")
+    after = manifest.get("database", {}).get("after")
+    if (
+        expected["before"] != before
+        or expected["after"] != after
+        or not isinstance(before, list)
+        or not isinstance(after, list)
+        or len(before) != len(set(before))
+        or len(after) != len(set(after))
+        or any(
+            not isinstance(row, str) or CHAIN_REVISION.fullmatch(row) is None
+            for row in [*before, *after]
+        )
+    ):
+        raise ValueError("Reviewed migration chain does not match database before/after heads")
+    paths = [item["migration_path"] for item in chain]
+    if (
+        any(not isinstance(path, str) or CHAIN_PATH.fullmatch(path) is None for path in paths)
+        or len(set(paths)) != len(paths)
+        or review.get("migration_path") != paths[-1]
+        or review.get("migration_sha256") != chain[-1]["migration_sha256"]
+        or review.get("delete_fingerprints") != chain[-1]["delete_fingerprints"]
+    ):
+        raise ValueError("Reviewed migration chain identity is malformed")
+    source = manifest["application"]["source_sha"]
+    base = manifest["base_sha"]
+    files = []
+    for page in range(1, 11):
+        rows = api(
+            f"repos/{REPOSITORY}/pulls/{manifest['promotion_pr']}/files"
+            f"?per_page=100&page={page}"
+        )
+        if (
+            not isinstance(rows, list)
+            or len(rows) > 100
+            or any(not isinstance(row, dict) for row in rows)
+        ):
+            raise ValueError("Exact PR migration file evidence is unavailable")
+        files.extend(rows)
+        if len(rows) < 100:
+            break
+    else:
+        raise ValueError("Exact PR file evidence exceeds bounded read")
+    wanted = set(paths)
+    for row in files:
+        names = [row.get("filename"), row.get("previous_filename")]
+        if any(isinstance(name, str) and name.startswith("apps/api/alembic/") for name in names):
+            if row.get("filename") not in wanted or row.get("status") != "added" or row.get("previous_filename"):
+                raise ValueError("Exact PR changes a migration outside the reviewed chain")
+    in_pr = {row.get("filename") for row in files}
+    current = list(before)
+    previous_revision = None
+    for item in chain:
+        path, digest = item["migration_path"], item["migration_sha256"]
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise ValueError("Reviewed migration identity is malformed")
+        migration = read_exact_migration(api, path, source)
+        if hashlib.sha256(migration).hexdigest() != digest:
+            raise ValueError("Exact reviewed migration SHA-256 differs")
+        if path not in in_pr:
+            integrated = read_exact_migration(api, path, base)
+            if hashlib.sha256(integrated).hexdigest() != digest:
+                raise ValueError("Reviewed migration is absent from the exact PR and differs on its base")
+        revisions = re.findall(
+            rb'(?m)^revision(?:\s*:\s*str)?\s*=\s*["\']([A-Za-z0-9_]+)["\']', migration
+        )
+        parents = re.findall(
+            rb'(?m)^down_revision(?:\s*:\s*str)?\s*=\s*["\']([A-Za-z0-9_]+)["\']', migration
+        )
+        if len(revisions) != 1 or len(parents) != 1 or CHAIN_DEPENDS_ON.search(migration):
+            raise ValueError("Reviewed migration revision metadata is not a single linear revision")
+        revision, parent = revisions[0].decode(), parents[0].decode()
+        if (
+            parent not in current
+            or revision in current
+            or (previous_revision is not None and parent != previous_revision)
+        ):
+            raise ValueError("Reviewed migrations are not an exact ordered chain")
+        current = [revision if row == parent else row for row in current]
+        previous_revision = revision
+        fingerprints = [
+            {
+                "line": migration[: match.start()].count(b"\n") + 1,
+                "sha256": hashlib.sha256(match.group()).hexdigest(),
+            }
+            for match in CHAIN_DELETE.finditer(migration)
+        ]
+        if fingerprints != item["delete_fingerprints"]:
+            raise ValueError("Reviewed migration DELETE fingerprints differ")
+    if current != after:
+        raise ValueError("Reviewed migration chain does not reach database after heads")
+
+
 def verify_independently_reviewed_migration(manifest, *, api, policies):
     """Bind an ordinary QA result to the exact audited migration and DB heads."""
     review_id = manifest["review_authorizations"]["sql"]
@@ -292,6 +433,8 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
     if len(matches) != 1:
         raise ValueError("Exact activated SQL review is unavailable")
     review = matches[0]
+    if "migration_chain" in review or "expected_database" in review:
+        return verify_reviewed_migration_chain(manifest, review, api=api)
     path = review.get("migration_path")
     digest = review.get("migration_sha256")
     if (
