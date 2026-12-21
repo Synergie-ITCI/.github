@@ -3281,6 +3281,70 @@
         "changed_file_count",
         "diff_size"
       ]
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1297,
+      "expected_head_sha": "caedd26a8e98b65e4e0039680342cc33e560f5e2",
+      "expected_base_sha": "86e4db1caf86fa88f415a484d7867bb190eb7acf",
+      "head_ref": "align/codeowners-staging",
+      "base_ref": "staging",
+      "allowed_effective_additions": 10,
+      "allowed_changed_files": 1,
+      "minimum_changed_files": 1,
+      "purpose": "One-time exact-head authorisation for FieldZilla PR #1297: make .github/CODEOWNERS on staging byte-identical to protected main 58895fc6 (sha256 a3d87dfbc968). Same five rules and owner team; only the line order changes. Grants no owner, permission, protection, approval, database, deployment or production authority; consumed when the PR merges.",
+      "issued_at": "2026-12-21T04:30:08Z",
+      "expires_after": "2026-12-22T03:30:08Z",
+      "authorization_id": "9cf039cf-87e6-4271-bd8d-8756c186d857",
+      "required_pr_body_marker": "FIELDZILLA-PR1297-CODEOWNERS-NORMALISATION-9cf039cf",
+      "relaxations": [],
+      "source_overlay": {
+        "approved_application_source_sha": "58895fc6d62242fe1f56edd4891f4ed6230f30b0",
+        "allowed_paths": [
+          ".github/CODEOWNERS"
+        ],
+        "paths": {
+          ".github/CODEOWNERS": {
+            "source": "present",
+            "candidate": "reviewed_sha256",
+            "candidate_sha256": "a3d87dfbc968e96a6d21c0b20cb4ae397c893600a3ddc4ede7d790d599b25966"
+          }
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1298,
+      "expected_head_sha": "d39652096f33bc15b3d0ac6490775b922a4c07af",
+      "expected_base_sha": "dee80a81c909368cbf70966c06ccd5ea9b29bf4b",
+      "head_ref": "align/codeowners-development",
+      "base_ref": "development",
+      "allowed_effective_additions": 10,
+      "allowed_changed_files": 1,
+      "minimum_changed_files": 1,
+      "purpose": "One-time exact-head authorisation for FieldZilla PR #1298: make .github/CODEOWNERS on development byte-identical to protected main 58895fc6 (sha256 a3d87dfbc968). Same five rules and owner team; only the line order changes. Grants no owner, permission, protection, approval, database, deployment or production authority; consumed when the PR merges.",
+      "issued_at": "2026-12-21T04:30:08Z",
+      "expires_after": "2026-12-22T03:30:08Z",
+      "authorization_id": "8687865e-890e-4861-a8fb-3ca32f872e8f",
+      "required_pr_body_marker": "FIELDZILLA-PR1298-CODEOWNERS-NORMALISATION-8687865e",
+      "relaxations": [],
+      "source_overlay": {
+        "approved_application_source_sha": "58895fc6d62242fe1f56edd4891f4ed6230f30b0",
+        "allowed_paths": [
+          ".github/CODEOWNERS"
+        ],
+        "paths": {
+          ".github/CODEOWNERS": {
+            "source": "present",
+            "candidate": "reviewed_sha256",
+            "candidate_sha256": "a3d87dfbc968e96a6d21c0b20cb4ae397c893600a3ddc4ede7d790d599b25966"
+          }
+        }
+      }
     }
   ]
 }
