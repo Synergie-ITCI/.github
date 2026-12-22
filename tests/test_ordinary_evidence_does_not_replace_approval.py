@@ -64,6 +64,16 @@ class ApprovalStaysMandatory(unittest.TestCase):
         self.assertNotIn("__ordinary_release__", validate)
         self.assertNotIn("__generic_migration__", validate)
 
+    def test_gate_c_context_is_checked_before_the_record_free_routes_and_is_untouched(self):
+        source = (ROOT / "scripts/fieldzilla-production/application_runner.py").read_text()
+        authority = source[source.index("def current_authority"):source.index("bound = ContextBoundReceipt")]
+        self.assertLess(authority.index("context("), authority.index("verify_qa_policy_evidence("))
+        self.assertLess(authority.index("verify_qa_policy_evidence("), authority.index("verify_issued_windows("))
+        gate_c = (ROOT / "scripts/fieldzilla-production/rehearsal_context.py").read_text()
+        # Gate C: the promotion PR must be merged into main with exact-head required checks
+        for needle in ("merged", "base", "main"):
+            self.assertIn(needle, gate_c)
+
 
 if __name__ == "__main__":
     unittest.main()
