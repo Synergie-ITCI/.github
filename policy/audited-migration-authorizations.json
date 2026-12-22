@@ -437,5 +437,48 @@
     "issued_at": "2026-12-21T10:53:40Z",
     "expires_at": "2026-12-22T09:53:40Z",
     "purpose": "Review PR #284 production rollout of the unchanged, additive chain from 20261214_0100 to 20261221_0110 in the listed order (0105,0103,0106,0107,0104,0108,0109,0110); every file is already on main and byte-identical at the head. No DELETE statement in any file. This record does not authorize production execution."
+  },
+  {
+    "authorization_id": "48179312-ad8b-4ac0-aa15-f93693c54a8c",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 1348,
+    "head_ref": "promote/fieldzilla-release-batch-2",
+    "base_ref": "main",
+    "expected_head_sha": "9229242f71d45f74ba0fca21e5533a0fbea0cb94",
+    "expected_base_sha": "3058b70bbe67945ac50610b653e7469752adbb87",
+    "migration_path": "apps/api/alembic/versions/20261221_0112_survey_completion_gap_export.py",
+    "migration_sha256": "5d8bea615b4d09afb72cac026ec3fe7b03111a4c9a4f99d85820d749977083fe",
+    "delete_fingerprints": [],
+    "migration_chain": [
+      {
+        "migration_path": "apps/api/alembic/versions/20261221_0111_consent_script_recordings.py",
+        "migration_sha256": "f1c392bf3f4be90cf3773ea67f44566c63ae75e2a56c884e7146e69f3b348946",
+        "delete_fingerprints": []
+      },
+      {
+        "migration_path": "apps/api/alembic/versions/20261221_0112_survey_completion_gap_export.py",
+        "migration_sha256": "5d8bea615b4d09afb72cac026ec3fe7b03111a4c9a4f99d85820d749977083fe",
+        "delete_fingerprints": []
+      }
+    ],
+    "expected_database": {
+      "before": [
+        "20260909_0041",
+        "20261221_0110"
+      ],
+      "after": [
+        "20260909_0041",
+        "20261221_0112"
+      ]
+    },
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-12-22T16:16:26Z",
+    "expires_at": "2026-12-23T16:16:26Z",
+    "purpose": "Review PR #1348 production rollout of the additive chain from 20261221_0110 to 20261221_0112 in the listed order (0111, 0112); every file is already on main and byte-identical at the head. 0111 adds consent script recordings; 0112 only widens ck_report_exports_dataset to allow survey_completion_gap. No DELETE statement in any file. This record does not authorize production execution."
   }
+
 ]
