@@ -17,7 +17,7 @@ class EvidenceTests(unittest.TestCase):
                 "required_checks": [{"name": "PR-QA", "sha": sha, "conclusion": conclusion}]}
 
     def test_exact_current_success_is_qa_only(self):
-        self.assertEqual(check_state(self.candidate(), NOW), "QA_VERIFIED")
+        self.assertEqual(check_state(self.candidate(), NOW), "QA_REPORTED")
 
     def test_failure_blocks(self):
         self.assertEqual(check_state(self.candidate("failure"), NOW), "BLOCKED")
@@ -25,6 +25,7 @@ class EvidenceTests(unittest.TestCase):
     def test_wrong_sha_and_stale_evidence_are_unknown(self):
         self.assertEqual(check_state(self.candidate(sha="b" * 40), NOW), "UNKNOWN")
         self.assertEqual(check_state(self.candidate(observed=NOW-timedelta(hours=7)), NOW), "UNKNOWN")
+        self.assertEqual(check_state(self.candidate(observed=NOW+timedelta(minutes=1)), NOW), "UNKNOWN")
 
     def test_missing_or_skipped_check_is_unknown(self):
         self.assertEqual(check_state({}, NOW), "UNKNOWN")

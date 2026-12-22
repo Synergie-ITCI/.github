@@ -18,7 +18,7 @@ def check_state(candidate, now, max_age_seconds=21600):
         observed = datetime.fromisoformat(candidate["observed_at"].replace("Z", "+00:00"))
     except (KeyError, TypeError, ValueError):
         return "UNKNOWN"
-    if observed.tzinfo is None or (now - observed).total_seconds() > max_age_seconds:
+    if observed.tzinfo is None or not 0 <= (now - observed).total_seconds() <= max_age_seconds:
         return "UNKNOWN"
     if len(checks) != len(expected) or sorted(c.get("name") for c in checks) != sorted(expected):
         return "UNKNOWN"
@@ -28,7 +28,7 @@ def check_state(candidate, now, max_age_seconds=21600):
         return "BLOCKED"
     if any(c.get("conclusion") != "success" for c in checks):
         return "UNKNOWN"
-    return "QA_VERIFIED"
+    return "QA_REPORTED"
 
 
 def render(register, boundaries, evidence, now):
@@ -54,7 +54,7 @@ def render(register, boundaries, evidence, now):
     return {"observed_at": now.isoformat(), "source": "read-only GitHub snapshots",
             "repository_count": len(rows), "repositories": rows,
             "limitations": ["PR search and governance snapshots may age; refresh before decisions.",
-                            "QA_VERIFIED does not mean approved, staged, deployed, or healthy.",
+                            "QA_REPORTED is unauthenticated snapshot evidence; it does not mean approved, staged, deployed, or healthy.",
                             "Production deployment is UNKNOWN without an authoritative runtime receipt."]}
 
 
