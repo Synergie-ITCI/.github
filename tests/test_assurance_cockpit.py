@@ -34,6 +34,11 @@ class EvidenceTests(unittest.TestCase):
         candidate["expected_checks"].append("Architecture Governance")
         self.assertEqual(check_state(candidate, NOW), "UNKNOWN")
 
+    def test_malformed_snapshot_is_unknown(self):
+        candidate = self.candidate()
+        candidate["required_checks"] = [{"sha": "a" * 40, "conclusion": "success"}]
+        self.assertEqual(check_state(candidate, NOW), "UNKNOWN")
+
     def test_untrusted_repository_text_is_escaped(self):
         report = {"observed_at": NOW.isoformat(), "repositories": [{"repository": "<script>alert(1)</script>",
                   "open_pr_count": 1, "central_pr_qa": "UNKNOWN", "qa_state": "UNKNOWN", "deployed_sha": "UNKNOWN"}]}

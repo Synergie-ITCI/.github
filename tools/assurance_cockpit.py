@@ -20,7 +20,10 @@ def check_state(candidate, now, max_age_seconds=21600):
         return "UNKNOWN"
     if observed.tzinfo is None or not 0 <= (now - observed).total_seconds() <= max_age_seconds:
         return "UNKNOWN"
-    if len(checks) != len(expected) or sorted(c.get("name") for c in checks) != sorted(expected):
+    if (any(not isinstance(c, dict) or not isinstance(c.get("name"), str) for c in checks)
+            or any(not isinstance(name, str) for name in expected)
+            or len(checks) != len(expected)
+            or sorted(c["name"] for c in checks) != sorted(expected)):
         return "UNKNOWN"
     if any(c.get("sha") != head for c in checks):
         return "UNKNOWN"
@@ -38,7 +41,8 @@ def render(register, boundaries, evidence, now):
     rows = []
     for repo in register["repositories"]:
         name = repo["repository"]
-        candidate = dict(evidence.get(name, {}))
+        raw_candidate = evidence.get(name, {})
+        candidate = dict(raw_candidate) if isinstance(raw_candidate, dict) else {}
         candidate["expected_checks"] = repo.get("required_checks", [])
         rows.append({
             "repository": name,
