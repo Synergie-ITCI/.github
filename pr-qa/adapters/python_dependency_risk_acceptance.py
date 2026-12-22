@@ -233,7 +233,9 @@ def evaluate_python_audit_acceptance(
         for record in used.values():
             if reachability_hits(ctx.repo, record):
                 return None
-        report = ctx.repo / "pr-qa-results" / "dependency-exception-python.json"
+        # Never inside pr-qa-results/: that folder is uploaded as the final QA archive, and the
+        # production executor accepts only the four reviewed report files there.
+        report = ctx.repo / "pr-qa-evidence" / "dependency-exception-python.json"
         report.parent.mkdir(exist_ok=True)
         report.write_text(json.dumps({
             "decision": "time-limited acceptance; dependencies remain vulnerable",
@@ -254,7 +256,7 @@ def evaluate_python_audit_acceptance(
             f"{ctx.rel(root)}: pip-audit failed; {len(observed)} recorded advisory finding(s) accepted for {repository} "
             f"into {base_ref} only, until {min(r['expires_at'] for r in used.values())}. Residual risk remains; "
             "remediate as soon as a fixed release exists.",
-            [f"Report: pr-qa-results/dependency-exception-python.json; approver: {first['approver']}; "
+            [f"Evidence (local to this run, not part of the QA archive): pr-qa-evidence/dependency-exception-python.json; approver: {first['approver']}; "
              f"remediation owner: {first['remediation_owner']}; "
              f"remediation deadline: {min(r['remediation_deadline'] for r in used.values())}"],
         )
