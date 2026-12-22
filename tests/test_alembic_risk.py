@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 from alembic_risk import classify  # noqa: E402
 
 
-def mig(upgrade, head='TABLE = "t_new"\n'):
+def mig(upgrade, head='import sqlalchemy as sa\nfrom alembic import op\nfrom app.core.schema_compatibility import declare_sql\nTABLE = "t_new"\n'):
     return (head + "\ndef upgrade():\n" + "".join("    " + line + "\n" for line in upgrade.splitlines())).encode()
 
 
@@ -48,6 +48,41 @@ ENHANCED = {
 }
 
 
+HEAD = "import sqlalchemy as sa\nfrom alembic import op\n"
+UP = "def upgrade():\n    op.create_table('t_new', sa.Column('id', sa.Integer()))\n"
+
+
+def whole(text):
+    return text.encode()
+
+
+NOT_UNDERSTOOD = {
+    "unknown helper as argument": HEAD + "def upgrade():\n    op.create_table('t', evil())\n",
+    "nested call hidden in a default": HEAD + "def upgrade():\n    op.create_table('t', sa.Column('c', sa.String(), server_default=__import__('os').system('x')))\n",
+    "nested executable call in a type": HEAD + "def upgrade():\n    op.create_table('t', sa.Column('c', sa.String(helper())))\n",
+    "helper that mutates": HEAD + "def helper():\n    op.execute('DELETE FROM x')\n    return sa.Column('c', sa.Integer())\ndef upgrade():\n    op.create_table('t', helper())\n",
+    "helper with several statements": HEAD + "def helper():\n    x = 1\n    return sa.Column('c', sa.Integer())\ndef upgrade():\n    op.create_table('t', helper())\n",
+    "lambda": HEAD + "def upgrade():\n    op.create_table('t', (lambda: sa.Column('c', sa.Integer()))())\n",
+    "comprehension": HEAD + "def upgrade():\n    op.create_table('t', *[sa.Column(n, sa.Integer()) for n in ('a',)])\n",
+    "starred": HEAD + "def upgrade():\n    op.create_table('t', *cols)\n",
+    "getattr dispatch": HEAD + "def upgrade():\n    getattr(op, 'drop_table')('x')\n",
+    "exec": HEAD + "def upgrade():\n    exec('op.drop_table(1)')\n",
+    "unknown import": "import os\n" + HEAD + UP,
+    "unknown from-import": "from app.core.config import settings\n" + HEAD + UP,
+    "relative import": "from . import x\n" + HEAD + UP,
+    "module level call": HEAD + "op.execute('DELETE FROM x')\n" + UP,
+    "module level side effect value": HEAD + "X = compute()\n" + UP,
+    "module level conditional": HEAD + "if True:\n    pass\n" + UP,
+    "class at module level": HEAD + "class A:\n    pass\n" + UP,
+    "decorated helper": HEAD + "@deco\ndef h():\n    return sa.Column('c', sa.Integer())\n" + UP,
+    "conditional operation": HEAD + "def upgrade():\n    if flag:\n        op.create_table('t', sa.Column('c', sa.Integer()))\n",
+    "loop": HEAD + "def upgrade():\n    for n in names:\n        op.create_table(n, sa.Column('c', sa.Integer()))\n",
+    "unresolved table name": HEAD + "def upgrade():\n    op.create_table(name_from_env(), sa.Column('c', sa.Integer()))\n",
+    "declare_sql with unexpected argument": HEAD + "from app.core.schema_compatibility import declare_sql\ndef upgrade():\n    op.execute(declare_sql(other(), down_revision, older_builds_work=True))\n",
+    "dangerous call in downgrade lambda": HEAD + UP + "def downgrade():\n    f = lambda: 1\n",
+}
+
+
 class RiskClassification(unittest.TestCase):
     def test_additive_migrations_are_routine(self):
         for body in ROUTINE:
@@ -60,6 +95,18 @@ class RiskClassification(unittest.TestCase):
                 tier, reasons = classify(mig(body))
                 self.assertEqual(tier, "enhanced")
                 self.assertTrue(reasons)
+
+    def test_code_that_cannot_be_safely_understood_is_never_routine(self):
+        for name, text in NOT_UNDERSTOOD.items():
+            with self.subTest(name=name):
+                self.assertEqual(classify(whole(text))[0], "enhanced")
+
+    def test_a_pure_local_constructor_helper_and_plain_module_are_routine(self):
+        text = (HEAD + "from sqlalchemy.dialects import postgresql\nTABLE = 't_new'\n"
+                "def _uuid(n, nullable=False):\n    return sa.Column(n, postgresql.UUID(as_uuid=True), nullable=nullable)\n"
+                "def upgrade():\n    op.create_table(TABLE, _uuid('id'))\n    op.create_index('ix', TABLE, ['id'])\n"
+                "def downgrade():\n    op.drop_table(TABLE)\n")
+        self.assertEqual(classify(whole(text)), ("routine", []))
 
     def test_unparseable_or_missing_upgrade_is_enhanced(self):
         self.assertEqual(classify(b"def (")[0], "enhanced")

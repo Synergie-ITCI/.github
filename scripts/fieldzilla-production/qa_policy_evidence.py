@@ -975,7 +975,7 @@ def verify_qa_policy_evidence(
         and isinstance(review, dict)
         and review.get("baseline") is None
         and isinstance(review.get("sql"), str)
-        and review["sql"].startswith("chain:")
+        and review["sql"].startswith("release:")
     )
     if binding.get("authorized") is not True and not (
         ordinary_qa or independently_reviewed_migration or generic_migration

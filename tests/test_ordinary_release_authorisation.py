@@ -59,8 +59,19 @@ def manifest(n, source, base, **over):
                      "before": LIVE, "after": LIVE},
     }
     value.update(over)
+    if "review_authorizations" not in over:
+        from release_identity import derive_release
+
+        value["review_authorizations"] = {"baseline": None, "sql": derive_release(
+            value, api=api_without_sql, ordinary=True, scope_verifier=lambda *_a, **_k: SCOPE)["identity"]}
     return value
 
+
+SCOPE = {"release_pr": 1318, "members": [], "files": []}
+
+
+def SCOPE_FN(*_a, **_k):
+    return SCOPE
 
 GRAPH = {
     "20260730_0001_a.py": ("20260730_0001", None),
@@ -135,7 +146,7 @@ class OrdinaryReleaseProofTests(unittest.TestCase):
 class OrdinaryReleaseExecutionTests(unittest.TestCase):
     def run_window(self, m, policies=MARK, api=api_without_sql):
         return verify_issued_windows(
-            m, api=api, activated_policies=policies, now=NOW, scope_verifier=lambda *_a, **_k: [1318]
+            m, api=api, activated_policies=policies, now=NOW, scope_verifier=lambda *_a, **_k: SCOPE
         )
 
     def test_routine_release_needs_no_record(self):

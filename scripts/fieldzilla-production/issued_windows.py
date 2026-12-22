@@ -361,7 +361,7 @@ def is_sql_free_update(manifest):
                 and UUID_ID.fullmatch(authorizations["baseline"]) is not None
             )
         )
-        and authorizations["sql"] is None
+        and (authorizations["sql"] is None or (isinstance(authorizations["sql"], str) and authorizations["sql"].startswith("release:")))
         and isinstance(database, dict)
         and set(database) == {"name", "role", "before", "after"}
         and database["name"] == "fieldzilla_production"
@@ -1453,13 +1453,6 @@ def verify_pr1049_upload_api_image_scope(manifest, *, api):
         raise ValueError("PR #1049 Gate C receipt differs")
 
 
-def verify_independent_candidate(manifest, api, scope_verifier=None):
-    """The two record-free routes also prove the candidate holds only approved, reviewed work."""
-    if scope_verifier is None:
-        from candidate_scope import verify_candidate_scope as scope_verifier
-    scope_verifier(manifest, api=api)
-
-
 def verify_issued_windows(
     manifest, *, api, activated_policies, now=None, scope_verifier=None, chain_hooks=None
 ):
@@ -1511,7 +1504,10 @@ def verify_issued_windows(
     expected = manifest.get("review_authorizations", {})
     if (
         activated_policies.get("__ordinary_release__") is True
-        and expected == {"baseline": None, "sql": None}
+        and isinstance(expected, dict)
+        and expected.get("baseline") is None
+        and isinstance(expected.get("sql"), str)
+        and expected["sql"].startswith("release:")
     ):
         # The immutable QA report already proved: exact source/base, no baseline
         # alignment requested or used, no relaxed check, no migration, workflow or
@@ -1519,13 +1515,12 @@ def verify_issued_windows(
         # required and no new framework release is needed. Fail closed otherwise.
         verify_ordinary_release_window(manifest, now=now)
         verify_no_changed_sql(manifest, api=api)
-        verify_independent_candidate(manifest, api, scope_verifier)
-        # Expected revisions are derived from the reviewed graph at the exact source
-        # commit, never taken from the caller; a migration-free release has none pending.
-        from migration_graph import verify_database_transition
+        # Expected revisions come from the reviewed graph at the exact source commit, never from
+        # the caller; the scope is derived; both are bound by the release identity in the manifest.
+        from release_identity import verify_release_identity
 
-        if verify_database_transition(manifest, api=api):
-            raise ValueError("Ordinary release declares no schema change but migrations are pending")
+        hooks = {"scope_verifier": scope_verifier} if scope_verifier else {}
+        verify_release_identity(manifest, api=api, ordinary=True, **hooks, chain_hooks=chain_hooks)
         return
     if (
         activated_policies.get("__generic_migration__") is True
@@ -1534,14 +1529,14 @@ def verify_issued_windows(
     ):
         # Migration-bearing release: the exact chain is derived from the reviewed code
         # and bound by identity into the manifest the human approves (Gate D).
-        from migration_release import verify_generic_migration_release
+        from release_identity import verify_release_identity
 
         verify_ordinary_release_window(manifest, now=now)
-        verify_generic_migration_release(
+        hooks = {"scope_verifier": scope_verifier} if scope_verifier else {}
+        verify_release_identity(
             manifest, api=api, binding=activated_policies.get("__qa_binding__", {}),
-            **(chain_hooks or {}),
+            chain_hooks=chain_hooks, **hooks,
         )
-        verify_independent_candidate(manifest, api, scope_verifier)
         return
     if (
         not isinstance(expected, dict)

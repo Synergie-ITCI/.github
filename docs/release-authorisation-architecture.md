@@ -134,32 +134,24 @@ consumer pin bump and the IAM trust change, all owner steps), and PR-QA of this 
 - Rollback: re-pin FieldZilla (and its role trust) to the previous tag. Records still validate there.
 
 ## 10. Migration-bearing releases, isolation, IAM, approvals (this branch)
-**Generic migration route** (`migration_release.py`, no central record, no per-migration tag).
-The manifest's `review_authorizations.sql` is `chain:<sha256>`: the identity of the pending
-chain derived from the live `before` revisions and the Alembic graph at the exact source commit
-(per migration: revision, path, sha256). The chain is re-derived at execution and must equal the
-identity. It is part of the manifest whose digest the Gate D approval receipt binds, so the
-human approves the exact chain. Rejected: edit/rename/delete of an existing migration file;
-a migration added by the PR that is not in the pending chain; a pending migration neither
-added by the PR nor byte-identical on base; merges/depends_on in the pending set; more than 16;
-QA migration count differing from migrations added; **any `DELETE FROM`** (data deletion keeps
-the audited, item-by-item central review). This changes where the migration review is *recorded*
-(approval receipt instead of a central row), not who must approve: **a decision for the approver.**
-Backup, compatibility, recovery and live `attest_database` in the executor are unchanged.
-The route is exercised by unit tests with injected readers; it has **not** run against a live
-GitHub API or a real production manifest.
+**Release identity (record-free routes).** `review_authorizations.sql` holds `release:<sha256>`
+(`release_identity.py`), the hash of: the derived candidate scope, the derived migration chain
+(revision, path, file SHA-256, risk tier per migration), the database before/after revisions, the
+source and base commits and the release PR. The manifest digest is what the Gate D approval binds
+(`tests/test_release_execution_paths.py::RealReceiptBindsScope` runs the real `ApprovalReceipt`), so the
+approval covers exactly that scope and chain. The verifier re-derives the identity from GitHub evidence
+and the reviewed code and compares; nothing is trusted from the caller. Rejected: edit/rename/delete of
+an existing migration file; a migration the PR adds that is not in the pending chain; a pending
+migration neither added by the PR nor byte-identical on base; merges/depends_on in the pending set; more
+than 16; QA migration count differing from migrations added; any migration that is not *routine*
+(see section 12). Backup, compatibility, recovery and live `attest_database` in the executor are unchanged.
 
 **Cycle detection** is Kahn's algorithm (the first version could never fire). Heads follow
 Alembic exactly: only `down_revision` removes a head, `depends_on` does not. Verified against real
 Alembic 1.20 on synthetic graphs and on the real FieldZilla tree at 624aa3fa (111 files, heads
 `20260909_0041`, `20261221_0110`); a real `alembic upgrade heads` showed the same stored rows.
 
-**Release isolation** (`candidate_scope.py`): see its docstring. Scope is derived from
-base..source commits mapped to merged, approver-approved, QA-green PRs and must equal the
-`Candidate-Scope:` line in the release PR body. Any commit change alters `source_sha` and so
-voids exact-head approvals and the receipt. Tested with fakes only; **not wired into a
-workflow**, and staging acceptance per candidate relies on the existing candidate-staging flow
-(central #1037), which I did not re-verify here.
+**Release isolation** (`candidate_scope.py`): see its docstring and section 12.
 
 **Per-release IAM.** 29 of the per-PR IAM files are trust documents whose only change is the
 `job_workflow_ref` tag; they disappear for routine releases because no new tag is cut. The
@@ -187,24 +179,27 @@ enable/force, tenant policy, audit trigger and `GRANT SELECT/INSERT/UPDATE ... T
 table created in the same migration; and the schema-readiness declaration with
 `older_builds_work=True`. Everything else (drop, alter, data change, other grants, unresolved SQL,
 rollback-incompatible declaration) is *enhanced*: the generic route refuses it and the existing
-audited, item-by-item central review applies unchanged. On the real tree 27 of 111 migrations
-classify routine and 84 enhanced, so the generic route is deliberately narrow; migrations 0105 and
-0110 are routine and 0103/0104/0106-0109 are not.
+audited, item-by-item central review applies unchanged. On the real tree 9 of 111 migrations
+classify routine and 102 enhanced, so the generic route is deliberately narrow; migrations 0105 and
+0110 are routine and 0103/0104/0106-0109 are not. The classifier also reads the whole module: imports
+are allow-listed, module level may hold only constants and functions, every call anywhere in `upgrade()`
+(including nested arguments) must be allow-listed or a module-local pure constructor, and lambdas,
+comprehensions, starred unpacking, `getattr`/`exec`-style calls and unknown helpers make it enhanced.
 Each chain item carries `risk` and the chain identity covers it, so the Gate D receipt binds: source
 commit and base (manifest), database before/after (manifest), artifact digests (manifest), and per
 migration revision, path, SHA-256 and risk tier (chain identity).
 
-**Candidate scope wiring.** Both record-free routes now call `candidate_scope.verify_candidate_scope`
-(`issued_windows.verify_independent_candidate`). The scope is the `Candidate-Scope:` line in the
-sole approver's submitted APPROVED review of the release PR at its exact head, not the editable PR
-description. Commits come from the compare API, each mapped through GitHub's commit-to-PR
-association and checked to be an actual commit (or merge commit) of a merged member PR; members need
-the approver's exact-head approval and a green `pr-qa / Pull Request Quality Assurance` check by
-`github-actions`; files changed between base and source must be files changed by member PRs. Tests
-cover two independent candidates, rebasing the second onto a new base after the first merges, an
-unrelated feature, a revert/unexplained commit, a stray file, a changed head, a foreign commit.
-Consequence for adoption: a release through these routes needs the approver's review to carry the
-scope line.
+**Candidate scope (derived, no new approval syntax).** Both record-free routes derive the scope from
+GitHub: commits in base..source from the compare API (paged, at most 300), each mapped through the
+commit-to-PR association to a merged member PR (and checked to be a real commit or merge commit of
+it) or, if only the release PR introduces it, to the release PR itself; every member needs the
+repository's required checks (`pr-qa / Pull Request Quality Assurance`, `Architecture Governance`) to
+succeed on its exact head (latest run per check); every file changed between base and source must be
+a file of a member or of the release PR. The result is hashed into the release identity and printed
+by `application_runner.publish_release_summary` into the run summary, i.e. the existing approval
+package. Unrelated *approved* work in a candidate is therefore never silent: it appears in the scope the
+approver sees and binds. Unexplained commits (a revert, a hand-made merge), stray files and failed
+checks are refused. There is no separate scope declaration or extra approval step.
 
 **Execution paths** (`tests/test_release_execution_paths.py`): real authority checks + the runner's
 `ContextBoundReceipt` and `execute_production` against a fake engine and receipt: approval consumed
@@ -218,3 +213,37 @@ non-production environment.
 **IAM.** `iam_review.prepare` renders the exact per-release policy from the manifest, hashes it,
 lists the changed statements against the currently attached policy and flags any widening (new
 action, wildcard, new statement, lost condition). It never applies anything and holds no credentials.
+
+## 13. Non-production evidence, branch-rule support, deployment-platform note
+**Real GitHub evidence (read-only, live API).** Derived scope of the real release PR #1318: members
+#1316, #1317, #1319 (9 files), required checks green on every head. Derived scope of #1322: members
+#1208, #1320, #1323, #1324, #1326, #1327, 3 net files: the approver would see the consent-recording
+promotion and its temporary revert (#1324) that the current practice uses to isolate work. Ordinary
+identity for #1318 with the attested live revisions `20260909_0041, 20261221_0110` verified against the
+real Alembic graph at its source commit; stale and unknown revisions refused. The real migration chain
+to `20261221_0110` was derived with file hash `a36d3048...31ea`, identical to the independently
+human-reviewed central record; the earlier chain (0103-0109) is correctly refused as enhanced.
+**Real database.** A scratch PostgreSQL 16 on My Passport (`dev-db`, since stopped and removed) was
+brought to the representative state `[20260909_0041, 20261220_0109]` with the real migrations, the
+release identity was derived and verified from that live state, a manifest that disagreed with the
+database was refused, the real `0110` migration ran, the database matched the derived `after`
+revisions, the new table had forced RLS, one tenant policy and exactly SELECT/INSERT/UPDATE for
+`nidaan_app` (what the classifier assumed), and replaying the same manifest was refused. Scripts:
+`integration_db.py`, `gh_api.py` in the approval package folder. This is **not** a run of the executor,
+the GitHub workflows, AWS or the Gate D comment protocol against real systems.
+**Branch rules and workflows.** Main's rulesets require `Architecture Governance` and
+`pr-qa / Pull Request Quality Assurance` (plus the tenant-filter check) with no head-branch
+restriction and zero required approving reviews; the canonical path `feature -> development ->
+staging -> main` is a PR-QA/governance convention with a documented allowance for a separately
+governed direct-to-main correction and for an isolated urgent fix. The staging workflow already
+accepts an unmerged candidate SHA that heads an open PR to main with all required checks and current
+`main` (`release-instructions.md`), recording it in a separate `release-candidate-*` environment.
+The shared staging database allows only one schema-changing candidate at a time; two migration-bearing
+candidates therefore cannot be staged concurrently, which is a limit of the platform, not of this change.
+The `candidate_sha` staging route, per-candidate PR-QA and the main ruleset support isolated candidates;
+what was missing was the derivation and binding of the scope, now provided.
+**Four-stage engine (deferred, nothing changed).** It is the simpler long-term shape (no per-release
+record, signed one-time approval, disclosed migration risk, backup, rollback, candidate staging, already
+configured for FieldZilla api/admin on staging). Open questions before FieldZilla production could
+move: the worker fence and snapshot recovery of the ECS production executor, cutover and tenant
+acceptance steps, and the IAM trust model. A separate assessment and approval is needed.

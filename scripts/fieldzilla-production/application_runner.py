@@ -210,10 +210,27 @@ def validate(raw, manifest, args, *, api, environment, central_sha):
         )
         policies = verify_qa_policy_evidence(manifest, checks=checks, api=api)
         verify_issued_windows(manifest, api=api, activated_policies=policies)
+        publish_release_summary(manifest, policies, api)
 
     bound = ContextBoundReceipt(receipt, current_authority)
     bound.verify()
     return bound
+
+
+def publish_release_summary(manifest, policies, api):
+    """Show the approver exactly what the derived release identity covers (informational only)."""
+    sql = manifest.get("review_authorizations", {}).get("sql")
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not (isinstance(sql, str) and sql.startswith("release:") and target):
+        return
+    from release_identity import derive_release, release_summary
+
+    derived = derive_release(
+        manifest, api=api, ordinary=policies.get("__ordinary_release__") is True,
+        binding=policies.get("__qa_binding__"),
+    )
+    with open(target, "a", encoding="utf-8") as summary:
+        summary.write(release_summary(derived))
 
 
 def execute_infrastructure(manifest, receipt, journal, *, aws, executor=Executor):

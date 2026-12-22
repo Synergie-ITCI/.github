@@ -4,7 +4,7 @@ Historically every migration release needed a centrally issued record (and so a 
 framework tag and consumer re-pin) that copied the migration hashes and database revisions.
 Those facts are derivable: the pending chain is the difference between the live database
 revisions and the Alembic graph at the exact reviewed source commit. This module derives
-the chain, binds it to an identity (`chain:<sha256>`) stored in the manifest, and so in the
+the chain, binds it to an identity (`release:<sha256>` (see release_identity)) stored in the manifest, and so in the
 Gate D approval receipt that approves the manifest digest. The human sees and approves the
 exact chain; nothing is trusted from the caller.
 
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import re
 
 from execution_gate import REPOSITORY
@@ -29,8 +28,6 @@ from alembic_risk import classify
 from migration_graph import Migration, load_graph, verify_database_transition
 
 CHAIN_LIMIT = 16
-PREFIX = "chain:"
-IDENTITY = re.compile(r"chain:[0-9a-f]{64}")
 DELETE = re.compile(rb"\bDELETE\s+FROM\b", re.IGNORECASE)
 ALEMBIC = "apps/api/alembic/"
 
@@ -53,11 +50,6 @@ def pr_files(api, number):
         if len(rows) < 100:
             return files
     raise ValueError("Exact PR file evidence exceeds bounded read")
-
-
-def chain_identity(chain):
-    body = json.dumps(chain, sort_keys=True, separators=(",", ":")).encode()
-    return PREFIX + hashlib.sha256(body).hexdigest()
 
 
 def derive_chain(manifest, *, api, load=load_graph, read=_read, files=pr_files):
@@ -107,18 +99,3 @@ def derive_chain(manifest, *, api, load=load_graph, read=_read, files=pr_files):
     if unlisted:
         raise ValueError("The PR adds a migration that is not in the pending chain")
     return chain, sorted(added)
-
-
-def verify_generic_migration_release(manifest, *, api, binding, **hooks):
-    """The release's chain identity must equal the one derived from the reviewed code."""
-    expected = manifest.get("review_authorizations")
-    if not isinstance(expected, dict) or set(expected) != {"baseline", "sql"} or expected["baseline"] is not None:
-        raise ValueError("Generic migration release must not use a central baseline record")
-    if not isinstance(expected["sql"], str) or IDENTITY.fullmatch(expected["sql"]) is None:
-        raise ValueError("Generic migration release needs a chain identity")
-    chain, added = derive_chain(manifest, api=api, **hooks)
-    if chain_identity(chain) != expected["sql"]:
-        raise ValueError("Approved migration chain differs from the chain derived from the reviewed code")
-    if type(binding.get("migration_count")) is not int or binding["migration_count"] != len(added):
-        raise ValueError("QA migration count differs from the migrations the PR adds")
-    return chain

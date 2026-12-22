@@ -19,7 +19,7 @@ import test_generic_migration_release as gm  # noqa: E402
 import test_ordinary_release_authorisation as od  # noqa: E402
 from application_runner import ContextBoundReceipt, execute_production  # noqa: E402
 from issued_windows import verify_issued_windows  # noqa: E402
-from migration_release import chain_identity, derive_chain  # noqa: E402
+from release_identity import derive_release  # noqa: E402
 
 NOW = od.NOW
 
@@ -82,7 +82,7 @@ def ordinary_authority(manifest, scope_ok=True):
 
     def authority():
         verify_issued_windows(manifest, api=od.api_without_sql, activated_policies=dict(od.MARK),
-                              now=NOW, scope_verifier=scope)
+                              now=NOW, scope_verifier=(od.SCOPE_FN if scope_ok else scope))
 
     return authority
 
@@ -145,8 +145,10 @@ class MigrationPath(unittest.TestCase):
 
     def setUp(self):
         self.hooks = gm.hooks()
-        chain, _ = derive_chain(gm.manifest(self.AFTER), api=None, **self.hooks)
-        self.ident = chain_identity(chain)
+        m = gm.manifest(self.AFTER)
+        m["promotion_pr"], m["base_sha"], m["application"] = 1318, od.B, {"source_sha": od.A}
+        self.ident = derive_release(m, api=None, scope_verifier=gm.scope_ok, chain_hooks=self.hooks,
+                                    binding={"migration_count": 1})["identity"]
 
     def manifest(self, sql=None):
         m = gm.manifest(self.AFTER, sql or self.ident)
@@ -161,7 +163,7 @@ class MigrationPath(unittest.TestCase):
         def authority():
             verify_issued_windows(
                 m, api=None, activated_policies={"__generic_migration__": True, "__qa_binding__": {"migration_count": count}},
-                now=gm.NOW, scope_verifier=scope, chain_hooks=self.hooks,
+                now=gm.NOW, scope_verifier=(gm.scope_ok if scope_ok else scope), chain_hooks=self.hooks,
             )
         return authority
 
@@ -174,7 +176,7 @@ class MigrationPath(unittest.TestCase):
         self.assertLess(Engine.log.index("migrate"), Engine.log.index("start"))
 
     def test_changed_chain_after_approval_is_rejected(self):
-        m, r = self.manifest("chain:" + "0" * 64), Receipt()
+        m, r = self.manifest("release:" + "0" * 64), Receipt()
         with self.assertRaisesRegex(ValueError, "differs"):
             run(m, r, self.authority(m))
         self.assertFalse(r.consumed)
@@ -200,6 +202,68 @@ class MigrationPath(unittest.TestCase):
             run(m, Receipt(), self.authority(m), fail_on="migrate")
         self.assertNotIn("start", Engine.log)
         self.assertNotIn("rollback_database", Engine.log)  # recovery is forward-only, see executor tests
+
+
+class RealReceiptBindsScope(unittest.TestCase):
+    """The real ApprovalReceipt (GitHub comment protocol faked) binds the exact manifest, so the
+    release identity inside it (scope, chain, database) is what the approval covers."""
+
+    def setUp(self):
+        import json
+
+        from approval_receipts import ApprovalReceipt
+        from execution_gate import approval_text, manifest_digest
+
+        self.ApprovalReceipt = ApprovalReceipt
+        m = od.manifest(1318, od.A, od.B)
+        self.raw = json.dumps(m, sort_keys=True).encode()
+        self.other_raw = json.dumps(
+            dict(m, review_authorizations={"baseline": None, "sql": "release:" + "1" * 64}), sort_keys=True).encode()
+        now = datetime.now(UTC)
+        self.expiry = (now + timedelta(minutes=30)).isoformat()
+        created = (now - timedelta(minutes=1)).isoformat()
+        self.comment = {
+            "id": 123, "user": {"login": "SaurabhVermaIN", "id": 52234089}, "author_association": "OWNER",
+            "issue_url": "https://api.github.com/repos/Synergie-ITCI/programme-management-platform/issues/1318",
+            "created_at": created, "updated_at": created,
+            "body": approval_text("rollout", manifest_digest(self.raw), self.expiry),
+        }
+        self.rows, self.posts = [], 0
+
+    def api(self, path, method="GET", payload=None):
+        if "environments/" in path:
+            return {"protection_rules": []}
+        if path.endswith("issues/comments/123"):
+            return self.comment
+        if "deployments?" in path:
+            return self.rows
+        if method == "POST" and path.endswith("/deployments"):
+            self.posts += 1
+            row = {"id": self.posts, **payload}
+            self.rows.append(row)
+            return row
+        raise AssertionError(path)
+
+    def receipt(self, raw):
+        return self.ApprovalReceipt(api=self.api, raw_manifest=raw, operation="rollout", promotion_pr=1318,
+                                    comment_id=123, expires_at=self.expiry, caller_sha="a" * 40,
+                                    run_id="456", run_attempt="1")
+
+    def test_approval_of_one_scope_cannot_release_a_different_scope(self):
+        with self.assertRaises(ValueError):
+            self.receipt(self.other_raw).consume()
+        self.assertEqual(self.posts, 0)
+
+    def test_exact_manifest_consumes_once_and_runs_through_the_real_receipt(self):
+        m = od.manifest(1318, od.A, od.B)
+        receipt = self.receipt(self.raw)
+        run(m, receipt, ordinary_authority(m))
+        self.assertEqual(self.posts, 1)
+        self.assertIn("start", Engine.log)
+        with self.assertRaises(ValueError):
+            self.receipt(self.raw).verify()  # replay by another run
+        with self.assertRaises(ValueError):
+            receipt.consume()
 
 
 if __name__ == "__main__":
