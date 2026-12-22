@@ -87,3 +87,7 @@ Adapters must:
 - [Before vs After Comparison](docs/before-after-comparison.md)
 - [Residual Risk Register](docs/residual-risk-register.md)
 - Sample reports: `examples/reports/`
+
+## Shared engineering standard
+
+[Engineering operating standard](docs/engineering-operating-standard.md) is the concise Git-versioned common source for Codex and Claude when explicitly loaded. Its presence here alone does not make it effective in consumer repositories or cloud sessions.
