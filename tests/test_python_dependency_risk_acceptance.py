@@ -137,6 +137,15 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
             (self.repo / "apps/api/app/clean.py").write_text(source)
             self.assertIsNone(self.run_eval(), source)
 
+    def test_central_framework_checkouts_are_not_scanned_but_consumer_code_still_is(self):
+        for name in (".pr-qa-framework", ".pr-qa-release-resolver"):
+            nested = self.repo / name / "tests"
+            nested.mkdir(parents=True)
+            (nested / "fixture.py").write_text("from PIL import ImageMath\n")
+        self.assertIsNotNone(self.run_eval())
+        (self.repo / "apps/api/app/clean.py").write_text("from PIL import ImageMath\n")
+        self.assertIsNone(self.run_eval())
+
     def test_unreadable_scanner_output_and_non_failures_stay_blocking(self):
         (self.policy / RECORD_PATH.name).write_text(json.dumps(self.record))
         failure = CommandOutcome("pip-audit", "", 1)

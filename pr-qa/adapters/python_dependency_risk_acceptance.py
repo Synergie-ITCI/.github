@@ -31,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .base import CheckResult, CommandOutcome, PRContext, warning
+from .base import EXCLUDED_DIRS, CheckResult, CommandOutcome, PRContext, warning
 
 POLICY_DIRECTORY = Path(__file__).resolve().parents[2] / "policy/exceptions"
 RECORD_GLOB = "python-advisory-*.json"
@@ -47,7 +47,9 @@ REQUIRED_TEXT_FIELDS = (
     "remediation",
 )
 AUDIT_COMMAND = ["pip-audit", "--format", "json", "--progress-spinner", "off"]
-SKIPPED_DIRECTORIES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache"}
+# The central framework is checked out inside the consumer workspace (EXCLUDED_DIRS holds those
+# paths); PR-QA rejects any consumer file under them, so skipping them cannot hide consumer code.
+SKIPPED_DIRECTORIES = EXCLUDED_DIRS | {".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache", "pr-qa-results"}
 MAX_SCANNED_BYTES = 2_000_000
 
 
