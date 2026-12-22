@@ -98,7 +98,7 @@ class ReleasePinTests(unittest.TestCase):
     def test_fieldzilla_uses_the_central_selection_like_every_repository(self):
         fieldzilla = "Synergie-ITCI/programme-management-platform"
         selected = self.manifest["consumer_release_selection"]["repositories"][fieldzilla]
-        self.assertEqual(selected, {"release": "pr-qa-v1-rc584", "commit": "8e5657112a80cf260b137a7f4340df4d3a321971"})
+        self.assertEqual(selected, {"release": "pr-qa-v1-rc585", "commit": "0b15df9d485c3279c16f272e5250b43d630e3695"})
         with patch("release_pin.github_json", side_effect=AssertionError("selection must not read a consumer repository")), \
                 patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(self.manifest, fieldzilla)
