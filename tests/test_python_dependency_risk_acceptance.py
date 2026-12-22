@@ -90,7 +90,10 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
         result = self.run_eval()
         self.assertEqual(result.status, WARNING)
         self.assertIn("Residual risk remains", result.message)
-        self.assertTrue((self.repo / "pr-qa-results/dependency-exception-python.json").is_file())
+        self.assertTrue((self.repo / "pr-qa-evidence/dependency-exception-python.json").is_file())
+        # The uploaded final QA archive keeps the shape the production executor reads.
+        results = self.repo / "pr-qa-results"
+        self.assertEqual(sorted(path.name for path in results.glob("*")) if results.exists() else [], [])
         self.assertIsNotNone(self.run_eval(base="staging"))
 
     def test_other_vulnerabilities_stay_blocking(self):
