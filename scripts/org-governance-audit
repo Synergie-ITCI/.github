@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Read-only organisation audit of release governance overhead.
+
+Discovers every Synergie-ITCI repository centrally and reports, per repository,
+its framework selection, the central workflow pins it uses, its release engine,
+its migration mechanism and the per-release records the central repository keeps
+for it. Uses only GET requests through the existing `gh` login. Changes nothing.
+
+    scripts/org-governance-audit --since 2026-11-21 --json out.json --markdown out.md
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ORG = "Synergie-ITCI"
+ROOT = Path(__file__).resolve().parents[1]
+PIN = re.compile(rf"{ORG}/\.github/\.github/workflows/([\w.-]+\.yml)@([\w./-]+)")
+MIGRATION_MARKERS = (
+    ("alembic", re.compile(r"(^|/)alembic/versions/[^/]+\.py$")),
+    ("laravel", re.compile(r"(^|/)database/migrations/[^/]+\.php$")),
+    ("sql", re.compile(r"(^|/)(migrations?|sql)/[^/]+\.sql$")),
+)
+
+
+def gh(path: str, *, paginate: bool = False):
+    args = ["gh", "api", path] + (["--paginate"] if paginate else [])
+    done = subprocess.run(args, capture_output=True, text=True)
+    if done.returncode:
+        return None
+    text = done.stdout
+    if paginate:
+        text = "[" + text.replace("][", ",") + "]" if text.startswith("[") else text
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def repositories() -> list[dict]:
+    out = subprocess.run(
+        ["gh", "repo", "list", ORG, "--limit", "500", "--json",
+         "name,isArchived,pushedAt,primaryLanguage,defaultBranchRef,isEmpty"],
+        capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def workflow_text(repo: str, path: str) -> str:
+    item = gh(f"repos/{ORG}/{repo}/contents/{path}")
+    if not isinstance(item, dict) or item.get("encoding") != "base64":
+        return ""
+    return base64.b64decode(item["content"]).decode("utf-8", "replace")
+
+
+def central_records() -> dict:
+    policy = json.loads((ROOT / "policy/pr-qa-policy.json").read_text())
+    rows = collections.Counter(
+        r.get("repository", "?").split("/")[-1] for r in policy.get("one_time_baseline_alignments", []))
+    per_pr = collections.Counter()
+    for path in (ROOT / "policy").glob("*.json"):
+        if re.search(r"-pr\d+", path.name):
+            try:
+                repo = json.loads(path.read_text()).get("repository", "")
+            except ValueError:
+                repo = ""
+            per_pr[(repo or path.name.split("-pr")[0]).split("/")[-1]] += 1
+    selection = json.loads((ROOT / "policy/framework-releases.json").read_text())
+    chosen = selection["consumer_release_selection"]
+    four_stage = {k.split("/")[-1] for k in json.loads((ROOT / "policy/release-applications.json").read_text())}
+    return {"baseline_rows": rows, "per_pr_files": per_pr, "selection": chosen,
+            "gate_d_tags": list(selection.get("gate_d_workflow_releases", {})), "four_stage": four_stage}
+
+
+def audit(repo: dict, central: dict, since: str, deep: bool) -> dict:
+    name = repo["name"]
+    chosen = central["selection"]["repositories"].get(f"{ORG}/{name}")
+    row = {
+        "repository": name, "archived": repo["isArchived"], "pushed": repo["pushedAt"][:10],
+        "language": (repo.get("primaryLanguage") or {}).get("name"),
+        "framework": (chosen or central["selection"]["default"])["release"],
+        "framework_source": "selected" if chosen else "default",
+        "four_stage_engine": name in central["four_stage"],
+        "baseline_rows": central["baseline_rows"].get(name, 0),
+        "per_pr_policy_files": central["per_pr_files"].get(name, 0),
+    }
+    if repo["isArchived"] or repo.get("isEmpty"):
+        row["scope"] = "archived" if repo["isArchived"] else "empty"
+        return row
+    if not deep:
+        row["scope"] = "inactive"
+        return row
+    branch = repo["defaultBranchRef"]["name"]
+    tree = gh(f"repos/{ORG}/{name}/git/trees/{branch}?recursive=1") or {}
+    paths = [item["path"] for item in tree.get("tree", []) if item["type"] == "blob"]
+    row["tree_truncated"] = bool(tree.get("truncated"))
+    workflows = [p for p in paths if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p)]
+    pins: dict[str, set] = collections.defaultdict(set)
+    for path in workflows:
+        for wf, ref in PIN.findall(workflow_text(name, path)):
+            pins[wf].add(ref)
+    row["workflows"] = len(workflows)
+    row["central_pins"] = {k: sorted(v) for k, v in sorted(pins.items())}
+    migrations = {kind for kind, rx in MIGRATION_MARKERS if any(rx.search(p) for p in paths)}
+    row["migrations"] = sorted(migrations)
+    names = " ".join(pins)
+    if row["four_stage_engine"]:
+        engine = "four-stage"
+    elif "gate-d" in names or "gate-d" in " ".join(workflows).lower():
+        engine = "gate-d"
+    elif "fieldzilla-production" in names:
+        engine = "fieldzilla-executor"
+    elif any("pr-qa" in w for w in pins) or workflows:
+        engine = "pr-qa-only"
+    else:
+        engine = "none"
+    row["engine"] = engine
+    merged = gh(f"search/issues?q=repo:{ORG}/{name}+is:pr+is:merged+base:{branch}+merged:>={since}&per_page=1")
+    row["main_merges_since"] = (merged or {}).get("total_count")
+    row["scope"] = "active"
+    return row
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--since", default="2026-11-21")
+    parser.add_argument("--json")
+    parser.add_argument("--markdown")
+    args = parser.parse_args()
+    central = central_records()
+    rows = []
+    for repo in sorted(repositories(), key=lambda r: r["name"].lower()):
+        if repo["name"] == ".github":
+            continue
+        deep = not repo["isArchived"] and repo["pushedAt"][:10] >= args.since
+        rows.append(audit(repo, central, args.since, deep))
+    if args.json:
+        Path(args.json).write_text(json.dumps({"rows": rows, "gate_d_tags": central["gate_d_tags"]}, indent=1))
+    lines = ["| Repository | Scope | Engine | Framework | Migrations | Baseline rows | Per-PR files | Main merges |",
+             "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append("| {repository} | {scope} | {engine} | {framework} ({framework_source}) | {m} | {baseline_rows} | {per_pr_policy_files} | {merges} |".format(
+            m=",".join(r.get("migrations", [])) or "-", merges=r.get("main_merges_since", "-"),
+            engine=r.get("engine", "-"), **{k: r[k] for k in ("repository", "scope", "framework", "framework_source", "baseline_rows", "per_pr_policy_files")}))
+    text = "\n".join(lines) + "\n"
+    if args.markdown:
+        Path(args.markdown).write_text(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
