@@ -3396,6 +3396,24 @@
       "expires_after": "2026-12-22T22:17:21Z",
       "authorization_id": "f5b8f630-d4ae-4a3f-8684-4080732bbbc5",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1348,
+      "expected_head_sha": "9229242f71d45f74ba0fca21e5533a0fbea0cb94",
+      "expected_base_sha": "3058b70bbe67945ac50610b653e7469752adbb87",
+      "head_ref": "promote/fieldzilla-release-batch-2",
+      "base_ref": "main",
+      "allowed_effective_additions": 4519,
+      "allowed_changed_files": 46,
+      "purpose": "Bind only reviewed FieldZilla release promotion PR #1348 (batch 2) at its exact head for the production application release window: programme-configurable CSV exports. Together with merged batch 1 (#1346) the release carries clinical review eligibility, consent readiness and consent recordings; migrations 0111 and 0112 already on main are bound separately by the exact SQL review record. No QA relaxation, image publication, database migration or ECS execution is authorized by this record; exact artifact and production approvals remain separate.",
+      "issued_at": "2026-12-22T16:16:26Z",
+      "expires_after": "2026-12-23T16:16:26Z",
+      "authorization_id": "5e8dfa8b-848d-4d60-b94c-37202b519199",
+      "relaxations": []
     }
+
   ]
 }
