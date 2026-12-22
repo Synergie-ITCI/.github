@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from .python_dependency_risk_acceptance import AUDIT_COMMAND, evaluate_python_audit_acceptance
 from .base import (
     RepositoryFileInventory,
     FAIL,
@@ -136,7 +137,10 @@ class PythonAdapter(TechnologyAdapter):
                 if outcome.ok:
                     results.append(passed("Dependencies", self.name, f"{prefix}pip-audit passed."))
                 else:
-                    results.append(failed("Dependencies", self.name, f"{prefix}pip-audit found vulnerabilities.", [outcome.concise_output()], score=18))
+                    results.append(
+                        evaluate_python_audit_acceptance(ctx, root, outcome)
+                        or failed("Dependencies", self.name, f"{prefix}pip-audit found vulnerabilities.", [outcome.concise_output()], score=18)
+                    )
             else:
                 outcome = ctx.run([sys.executable, "-m", "pip_audit"], cwd=root)
                 if outcome.ok:
@@ -144,7 +148,12 @@ class PythonAdapter(TechnologyAdapter):
                 elif "No module named" in outcome.concise_output():
                     results.append(failed("Dependencies", self.name, f"{prefix}pip-audit is mandatory and is not installed on the runner.", score=18))
                 else:
-                    results.append(failed("Dependencies", self.name, f"{prefix}pip-audit found vulnerabilities.", [outcome.concise_output()], score=18))
+                    results.append(
+                        evaluate_python_audit_acceptance(
+                            ctx, root, outcome, command=[sys.executable, "-m", "pip_audit", *AUDIT_COMMAND[1:]]
+                        )
+                        or failed("Dependencies", self.name, f"{prefix}pip-audit found vulnerabilities.", [outcome.concise_output()], score=18)
+                    )
         return results
 
     def licences(self, ctx: PRContext, roots: list[Path]) -> list[CheckResult]:
