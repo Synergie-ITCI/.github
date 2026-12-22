@@ -12,6 +12,8 @@ RISKS = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 
 
 def assess(receipt, candidate):
+    if not isinstance(receipt, dict) or not isinstance(candidate, dict):
+        return "REJECTED_MALFORMED_RECORD"
     required = ("repository", "base_sha", "head_sha", "policy_ref", "reviewed_paths", "reviewer_identity",
                 "implementer_identity", "risk", "reviewed_at", "findings")
     if not all(k in receipt for k in required):
@@ -23,7 +25,11 @@ def assess(receipt, candidate):
         return "REJECTED_WRONG_REPOSITORY"
     if receipt["base_sha"] != candidate.get("base_sha") or receipt["head_sha"] != candidate.get("head_sha"):
         return "REJECTED_STALE_CANDIDATE"
-    if not receipt["reviewer_identity"] or receipt["reviewer_identity"] == receipt["implementer_identity"]:
+    if (not isinstance(receipt["reviewer_identity"], str)
+            or not isinstance(receipt["implementer_identity"], str)
+            or not receipt["reviewer_identity"]
+            or not receipt["implementer_identity"]
+            or receipt["reviewer_identity"] == receipt["implementer_identity"]):
         return "REJECTED_SELF_REVIEW"
     if (receipt["risk"] not in RISKS or not isinstance(receipt["findings"], list)
             or not isinstance(receipt["policy_ref"], str) or not receipt["policy_ref"]

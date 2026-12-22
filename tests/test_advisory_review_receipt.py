@@ -34,6 +34,12 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(assess({**self.receipt, "reviewed_paths": ["../secrets"]}, self.candidate),
                          "REJECTED_INVALID_SCOPE")
 
+    def test_malformed_record_and_identity_fail_closed(self):
+        self.assertEqual(assess([], self.candidate), "REJECTED_MALFORMED_RECORD")
+        self.assertEqual(assess(self.receipt, []), "REJECTED_MALFORMED_RECORD")
+        self.assertEqual(assess({**self.receipt, "reviewer_identity": 7}, self.candidate),
+                         "REJECTED_SELF_REVIEW")
+
     def test_tampered_untrusted_identity_cannot_be_certified(self):
         forged = {**self.receipt, "reviewer_identity": "claimed-independent-reviewer"}
         self.assertEqual(assess(forged, self.candidate), "ADVISORY_IDENTITY_UNVERIFIED")
