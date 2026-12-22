@@ -94,6 +94,10 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
         # The uploaded final QA archive keeps the shape the production executor reads.
         results = self.repo / "pr-qa-results"
         self.assertEqual(sorted(path.name for path in results.glob("*")) if results.exists() else [], [])
+        # The audit evidence and its digest are preserved in the report details instead.
+        details = " ".join(result.details) if hasattr(result, "details") else ""
+        self.assertIn("Evidence record sha256:", details)
+        self.assertIn("CVE-2026-137940", details)
         self.assertIsNotNone(self.run_eval(base="staging"))
 
     def test_other_vulnerabilities_stay_blocking(self):

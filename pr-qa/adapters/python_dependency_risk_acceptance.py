@@ -237,7 +237,7 @@ def evaluate_python_audit_acceptance(
         # production executor accepts only the four reviewed report files there.
         report = ctx.repo / "pr-qa-evidence" / "dependency-exception-python.json"
         report.parent.mkdir(exist_ok=True)
-        report.write_text(json.dumps({
+        evidence = {
             "decision": "time-limited acceptance; dependencies remain vulnerable",
             "scanner": "pip-audit",
             "repository": repository,
@@ -249,14 +249,20 @@ def evaluate_python_audit_acceptance(
                 )} for record in used.values()
             ],
             "findings": observed,
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        report.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        # The final QA archive carries only the reviewed report files, so the same audit
+        # evidence and its digest are preserved inside pr-quality-report.json as well.
+        compact = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(compact.encode("utf-8")).hexdigest()
         first = next(iter(used.values()))
         return warning(
             "Dependencies", "Python",
             f"{ctx.rel(root)}: pip-audit failed; {len(observed)} recorded advisory finding(s) accepted for {repository} "
             f"into {base_ref} only, until {min(r['expires_at'] for r in used.values())}. Residual risk remains; "
             "remediate as soon as a fixed release exists.",
-            [f"Evidence (local to this run, not part of the QA archive): pr-qa-evidence/dependency-exception-python.json; approver: {first['approver']}; "
+            [f"Evidence record sha256: {digest}", f"Evidence record: {compact}",
+             f"Evidence file (local to this run, not part of the QA archive): pr-qa-evidence/dependency-exception-python.json; approver: {first['approver']}; "
              f"remediation owner: {first['remediation_owner']}; "
              f"remediation deadline: {min(r['remediation_deadline'] for r in used.values())}"],
         )
