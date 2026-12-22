@@ -81,8 +81,9 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(valid_record(record, POLICY_DIRECTORY, self.now))
         self.assertNotIn("pr", record)
         self.assertEqual(record["approver"], "SaurabhVermaIN")
-        self.assertTrue(record["production_excluded"])
-        self.assertFalse({"main", "master", "production"} & {ref.lower() for ref in record["base_refs"]})
+        # Production is in scope only through an explicit production approval reference.
+        self.assertIn("main", record["base_refs"])
+        self.assertTrue(record["production_approval_reference"].strip())
         self.assertLessEqual(_timestamp(record["expires_at"]) - _timestamp(record["issued_at"]), MAX_WINDOW)
 
     def test_exact_recorded_advisory_becomes_a_visible_warning_for_any_pr(self):
@@ -103,7 +104,7 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
 
     def test_wrong_repository_base_branch_version_or_package_stays_blocking(self):
         self.assertIsNone(self.run_eval(repository="Synergie-ITCI/other"))
-        self.assertIsNone(self.run_eval(base="main"))
+        self.assertIsNone(self.run_eval(base="release"))
         self.assertIsNone(self.run_eval(base="Development"))
         self.assertIsNone(self.run_eval(audit_report(PILLOW, version="13.0.1")))
         self.assertIsNone(self.run_eval(audit_report(PILLOW, name="pillow-extra")))
@@ -120,15 +121,16 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
         self.assertIsNone(self.run_eval(record=dict(self.record, remediation_deadline=later)))
         for field, value in (
             ("approver", "someone"), ("approval_reference", " "), ("schema", "v0"),
-            ("evidence_sha256", "0" * 64), ("production_excluded", False),
+            ("evidence_sha256", "0" * 64), ("production_approval_reference", " "),
         ):
             self.assertIsNone(self.run_eval(record=dict(self.record, **{field: value})), field)
 
     def test_production_base_needs_an_explicit_production_approval(self):
-        production = dict(self.record, base_refs=["main"], production_excluded=False)
-        self.assertIsNone(self.run_eval(record=production, base="main"))
-        approved = dict(production, production_approval_reference="Saurabh Verma, written approval")
-        self.assertIsNotNone(self.run_eval(record=approved, base="main"))
+        self.assertIsNotNone(self.run_eval(base="main"))
+        unapproved = dict(self.record)
+        unapproved.pop("production_approval_reference")
+        self.assertIsNone(self.run_eval(record=unapproved, base="main"))
+        self.assertIsNone(self.run_eval(record=dict(unapproved, base_refs=["development"]), base="main"))
 
     def test_source_that_reaches_the_vulnerable_functionality_ends_the_acceptance(self):
         for source in ("from PIL import ImageMath\n", "x = ImageMath.eval('a', a=1)\n", "import PIL\n"):
