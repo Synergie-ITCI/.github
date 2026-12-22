@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,7 +48,13 @@ REQUIRED_TEXT_FIELDS = (
     "remediation",
 )
 AUDIT_COMMAND = ["pip-audit", "--format", "json", "--progress-spinner", "off"]
-SKIPPED_DIRECTORIES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache"}
+# Only paths PR-QA itself owns are skipped: the central framework checkouts (PR-QA rejects any
+# consumer file under the first two), its technical baseline copy, git metadata and generated
+# results. Nothing else is skipped, so Python under vendor/, build/, dist/, env/, virtualenvs or
+# node_modules is still scanned and cannot hide consumer code.
+SKIPPED_DIRECTORIES = frozenset({
+    ".git", ".pr-qa-framework", ".pr-qa-release-resolver", ".pr-qa-technical-baseline", "pr-qa-results",
+})
 MAX_SCANNED_BYTES = 2_000_000
 
 
@@ -167,20 +174,24 @@ def reachability_hits(root: Path, record: dict[str, Any]) -> list[str]:
     """Source lines that match the record's forbidden patterns (empty means still unreachable)."""
     patterns = [re.compile(pattern) for pattern in record["reachability_guard"]["forbidden_patterns"]]
     hits: list[str] = []
-    for path in sorted(root.rglob("*.py")):
-        if SKIPPED_DIRECTORIES.intersection(path.relative_to(root).parts):
-            continue
-        try:
-            if path.stat().st_size > MAX_SCANNED_BYTES:
-                hits.append(f"{path.relative_to(root)}: file too large to verify")
+    for directory, names, files in os.walk(root):
+        names[:] = sorted(name for name in names if name not in SKIPPED_DIRECTORIES)
+        for file in sorted(files):
+            if not file.endswith(".py"):
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            hits.append(f"{path.relative_to(root)}: unreadable")
-            continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if any(pattern.search(line) for pattern in patterns):
-                hits.append(f"{path.relative_to(root)}:{number}")
+            path = Path(directory) / file
+            relative = path.relative_to(root)
+            try:
+                if path.stat().st_size > MAX_SCANNED_BYTES:
+                    hits.append(f"{relative}: file too large to verify")
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                hits.append(f"{relative}: unreadable")
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                if any(pattern.search(line) for pattern in patterns):
+                    hits.append(f"{relative}:{number}")
     return hits
 
 
