@@ -971,7 +971,7 @@ def verify_qa_policy_evidence(
         raise ValueError("Final QA report does not prove the exact reviewed source/base")
     review = manifest.get("review_authorizations")
     generic_migration = (
-        manifest.get("scope") == "production"
+        manifest.get("scope") in {"production", "production-images"}
         and isinstance(review, dict)
         and review.get("baseline") is None
         and isinstance(review.get("sql"), str)

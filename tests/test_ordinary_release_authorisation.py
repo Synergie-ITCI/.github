@@ -143,6 +143,35 @@ class OrdinaryReleaseProofTests(unittest.TestCase):
         self.assertFalse(ordinary_release_proven(s, s["baseline_alignment"], source=A, base=D))
 
 
+class ImageStageTests(unittest.TestCase):
+    """The image stage has no database; it binds scope, source and base with its own identity."""
+
+    def images(self, sql=None):
+        from release_identity import derive_release
+
+        m = {"scope": "production-images", "operation": "prepare", "promotion_pr": 1318, "base_sha": B,
+             "application": {"source_sha": A}, "expires_at": (NOW + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+             "review_authorizations": {"baseline": None, "sql": sql or "release:" + "0" * 64}}
+        if sql is None:
+            m["review_authorizations"]["sql"] = derive_release(
+                m, api=api_without_sql, scope_verifier=SCOPE_FN)["identity"]
+        return m
+
+    def test_image_stage_is_authorised_without_a_record_and_without_a_database(self):
+        m = self.images()
+        verify_issued_windows(m, api=api_without_sql, activated_policies=dict(MARK), now=NOW, scope_verifier=SCOPE_FN)
+
+    def test_image_stage_with_a_wrong_identity_or_a_changed_scope_is_refused(self):
+        m = self.images()
+        bad = dict(m, review_authorizations={"baseline": None, "sql": "release:" + "1" * 64})
+        with self.assertRaisesRegex(ValueError, "differs"):
+            verify_issued_windows(bad, api=api_without_sql, activated_policies=dict(MARK), now=NOW, scope_verifier=SCOPE_FN)
+        other = dict(SCOPE, members=[{"pr": 7}])
+        with self.assertRaisesRegex(ValueError, "differs"):
+            verify_issued_windows(m, api=api_without_sql, activated_policies=dict(MARK), now=NOW,
+                                  scope_verifier=lambda *_a, **_k: other)
+
+
 class OrdinaryReleaseExecutionTests(unittest.TestCase):
     def run_window(self, m, policies=MARK, api=api_without_sql):
         return verify_issued_windows(

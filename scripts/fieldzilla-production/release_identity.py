@@ -23,7 +23,12 @@ IDENTITY = re.compile(r"release:[0-9a-f]{64}")
 def derive_release(manifest, *, api, scope_verifier=None, chain_hooks=None, ordinary=False, binding=None):
     """Return {identity, scope, chain, database}; raise if the release is not eligible."""
     hooks = chain_hooks or {}
-    if ordinary:
+    staged = manifest.get("scope") == "production-images"
+    if staged:
+        # The image stage publishes code only: it has no database. Its identity binds the derived
+        # scope, source and base; the application stage binds the chain and database separately.
+        chain = []
+    elif ordinary:
         pending = verify_database_transition(manifest, api=api, **{k: v for k, v in hooks.items() if k == "load"})
         if pending:
             raise ValueError("Ordinary release declares no schema change but migrations are pending")
@@ -34,7 +39,8 @@ def derive_release(manifest, *, api, scope_verifier=None, chain_hooks=None, ordi
         if type(binding.get("migration_count")) is not int or binding["migration_count"] != len(added):
             raise ValueError("QA migration count differs from the migrations the PR adds")
     scope = (scope_verifier or verify_candidate_scope)(manifest, api=api)
-    database = {"before": sorted(manifest["database"]["before"]), "after": sorted(manifest["database"]["after"])}
+    database = None if staged else {"before": sorted(manifest["database"]["before"]),
+                                    "after": sorted(manifest["database"]["after"])}
     body = {"scope": scope, "chain": chain, "database": database,
             "source_sha": manifest["application"]["source_sha"], "base_sha": manifest["base_sha"],
             "promotion_pr": manifest["promotion_pr"]}
@@ -63,7 +69,8 @@ def release_summary(derived):
     scope = derived["scope"]
     lines = ["## Release contents (derived, bound to your approval)", "",
              f"- Release PR #{scope['release_pr']}, source `{scope['source_sha'][:12]}`, base `{scope['base_sha'][:12]}`",
-             f"- Database: `{', '.join(derived['database']['before'])}` -> `{', '.join(derived['database']['after'])}`",
+             ("- Database: not part of the image stage" if derived["database"] is None else
+              f"- Database: `{', '.join(derived['database']['before'])}` -> `{', '.join(derived['database']['after'])}`"),
              "- Features included (each merged with required checks passing on its exact head):"]
     for member in scope["members"]:
         lines.append(f"  - PR #{member['pr']} head `{member['head_sha'][:12]}`: {len(member['files'])} files, {len(member['commits'])} commits")
