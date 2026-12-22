@@ -161,6 +161,22 @@ class ContextBoundReceipt:
         return self.receipt.consume()
 
 
+def publish_release_summary(manifest, policies, api):
+    """Show the approver exactly what the derived release identity covers (informational only)."""
+    sql = manifest.get("review_authorizations", {}).get("sql")
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not (isinstance(sql, str) and sql.startswith("release:") and target):
+        return
+    from release_identity import derive_release, release_summary
+
+    derived = derive_release(
+        manifest, api=api, ordinary=policies.get("__ordinary_release__") is True,
+        binding=policies.get("__qa_binding__"),
+    )
+    with open(target, "a", encoding="utf-8") as summary:
+        summary.write(release_summary(derived))
+
+
 def validate(raw, manifest, args, *, api, environment, central_sha):
     production = getattr(args, "execution_kind", "rehearsal") == "production"
     operation = "rollout" if production else "rehearsal"
@@ -215,22 +231,6 @@ def validate(raw, manifest, args, *, api, environment, central_sha):
     bound = ContextBoundReceipt(receipt, current_authority)
     bound.verify()
     return bound
-
-
-def publish_release_summary(manifest, policies, api):
-    """Show the approver exactly what the derived release identity covers (informational only)."""
-    sql = manifest.get("review_authorizations", {}).get("sql")
-    target = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not (isinstance(sql, str) and sql.startswith("release:") and target):
-        return
-    from release_identity import derive_release, release_summary
-
-    derived = derive_release(
-        manifest, api=api, ordinary=policies.get("__ordinary_release__") is True,
-        binding=policies.get("__qa_binding__"),
-    )
-    with open(target, "a", encoding="utf-8") as summary:
-        summary.write(release_summary(derived))
 
 
 def execute_infrastructure(manifest, receipt, journal, *, aws, executor=Executor):
