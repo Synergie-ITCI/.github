@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "pr-qa"))
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 
 from baseline_authorization import schema_errors  # noqa: E402
-from issued_windows import is_sql_free_update, verify_no_changed_sql  # noqa: E402
+from issued_windows import is_sql_free_update, legacy_sql_free_update, verify_no_changed_sql  # noqa: E402
 
 
 HEAD = "c02a430e18a7f1caaf9e8ace7d8a9a7e991b30e8"
@@ -53,8 +53,8 @@ class FieldzillaPr923DashboardReleaseAuthorizationTests(unittest.TestCase):
             },
         }
         self.assertTrue(is_sql_free_update(manifest))
-        self.assertFalse(is_sql_free_update({**manifest, "application": {"source_sha": "0" * 40}}))
-        self.assertFalse(is_sql_free_update({**manifest, "database": {**manifest["database"], "after": ["20260909_0041", "20261130_0084"]}}))
+        self.assertFalse(legacy_sql_free_update({**manifest, "application": {"source_sha": "0" * 40}}))
+        self.assertFalse(legacy_sql_free_update({**manifest, "database": {**manifest["database"], "after": ["20260909_0041", "20261130_0084"]}}))
 
         def no_sql(path):
             if path.endswith("/pulls/923/files?per_page=100&page=1"):

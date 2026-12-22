@@ -506,6 +506,33 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
         raise ValueError("Reviewed migration is absent from the exact PR")
 
 
+def ordinary_release_proven(summary, binding, *, source, base, allow_migrations=False):
+    """True only when the immutable final QA report proves no exception was used.
+
+    An ordinary release needs no centrally issued record: the exact source/base,
+    a passing report, no baseline alignment (requested or used), no relaxed check
+    and none of the content classes a record historically authorised (migration,
+    workflow or governance change, unsafe environment file). Any missing or
+    unexpected field fails closed, so such a release keeps its record requirement.
+    """
+    return (
+        isinstance(summary, dict)
+        and isinstance(binding, dict)
+        and summary.get("repository") == REPOSITORY
+        and summary.get("overall_result") == "PASS"
+        and binding.get("requested") is False
+        and binding.get("authorized") is False
+        and binding.get("relaxed_checks") == []
+        and binding.get("source_sha") == source
+        and binding.get("destination_sha") == base
+        and type(binding.get("migration_count")) is int
+        and (binding["migration_count"] >= 1 if allow_migrations else binding["migration_count"] == 0)
+        and binding.get("workflow_changes") == []
+        and binding.get("governance_files") == []
+        and binding.get("unsafe_environment_files") == []
+    )
+
+
 def verify_qa_policy_evidence(
     manifest, *, checks, api, resolver=resolve_consumer_release
 ):
@@ -942,8 +969,16 @@ def verify_qa_policy_evidence(
         or binding.get("destination_sha") != base
     ):
         raise ValueError("Final QA report does not prove the exact reviewed source/base")
+    review = manifest.get("review_authorizations")
+    generic_migration = (
+        manifest.get("scope") in {"production", "production-images"}
+        and isinstance(review, dict)
+        and review.get("baseline") is None
+        and isinstance(review.get("sql"), str)
+        and review["sql"].startswith("release:")
+    )
     if binding.get("authorized") is not True and not (
-        ordinary_qa or independently_reviewed_migration
+        ordinary_qa or independently_reviewed_migration or generic_migration
     ):
         raise ValueError(
             "QA baseline alignment lacks authorization or eligible independent reviews"
@@ -953,6 +988,15 @@ def verify_qa_policy_evidence(
     }
     if checks.get("__merge_metadata_recovery__") is True:
         policies["__merge_metadata_recovery__"] = True
+    if ordinary_qa and ordinary_release_proven(
+        summary, binding, source=source, base=base
+    ):
+        policies["__ordinary_release__"] = True
+    if generic_migration and ordinary_release_proven(
+        summary, binding, source=source, base=base, allow_migrations=True
+    ):
+        policies["__generic_migration__"] = True
+        policies["__qa_binding__"] = binding
     if independently_reviewed_migration and not ordinary_qa:
         # Ordinary QA alone cannot authorize production. Check the exact live,
         # unrevoked baseline and SQL reviews against the activated QA release.

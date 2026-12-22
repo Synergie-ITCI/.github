@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
 
 from candidate_images import RELEASES  # noqa: E402
-from issued_windows import PR983_BASE, PR983_REVISIONS, PR983_SOURCE, is_sql_free_update  # noqa: E402
+from issued_windows import PR983_BASE, PR983_REVISIONS, PR983_SOURCE, is_sql_free_update, legacy_sql_free_update  # noqa: E402
 
 
 class FieldzillaPr983BuilderBindingTests(unittest.TestCase):
@@ -34,8 +34,8 @@ class FieldzillaPr983BuilderBindingTests(unittest.TestCase):
             },
         }
         self.assertTrue(is_sql_free_update(manifest))
-        self.assertFalse(is_sql_free_update({**manifest, "application": {"source_sha": "0" * 40}}))
-        self.assertFalse(is_sql_free_update({**manifest, "database": {**manifest["database"], "after": ["20260909_0041"]}}))
+        self.assertFalse(legacy_sql_free_update({**manifest, "application": {"source_sha": "0" * 40}}))
+        self.assertFalse(legacy_sql_free_update({**manifest, "database": {**manifest["database"], "after": ["20260909_0041"]}}))
 
 
 if __name__ == "__main__":

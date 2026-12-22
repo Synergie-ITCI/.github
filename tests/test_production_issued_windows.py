@@ -20,6 +20,7 @@ from issued_windows import (
     PR966_BASE,
     PR966_REVISIONS,
     is_sql_free_update,
+    legacy_sql_free_update,
     verify_no_changed_sql,
     verify_issued_windows,
     verify_pr798_inherited_migration,
@@ -51,7 +52,8 @@ class IssuedWindowTests(unittest.TestCase):
             ("database", {**manifest["database"], "after": ["20260909_0041"]}),
         ):
             with self.subTest(key=key):
-                self.assertFalse(is_sql_free_update({**manifest, key: wrong}))
+                # Exactness is a property of the frozen legacy table.
+                self.assertFalse(legacy_sql_free_update({**manifest, key: wrong}))
 
     def test_pr957_sql_free_rollout_requires_exact_source_and_applied_heads(self):
         manifest = {
@@ -82,7 +84,8 @@ class IssuedWindowTests(unittest.TestCase):
             ("database", {**manifest["database"], "after": ["20260909_0041", "20261130_0083"]}),
         ):
             with self.subTest(key=key):
-                self.assertFalse(is_sql_free_update({**manifest, key: wrong}))
+                # Exactness is a property of the frozen legacy table.
+                self.assertFalse(legacy_sql_free_update({**manifest, key: wrong}))
 
     def test_current_sql_free_release_requires_exact_reviewed_shape(self):
         manifest = {
@@ -104,7 +107,7 @@ class IssuedWindowTests(unittest.TestCase):
             (("promotion_pr",), True),
             (("base_sha",), "invalid"),
             (("application", "source_sha"), "a" * 40),
-            (("review_authorizations", "baseline"), None),
+            (("review_authorizations", "baseline"), "not-a-uuid"),
             (("review_authorizations", "sql"), "11111111-1111-1111-1111-111111111111"),
             (("database", "after"), ["20260909_0041", "20261125_0080"]),
         ):
