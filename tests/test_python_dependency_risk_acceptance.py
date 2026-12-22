@@ -146,6 +146,15 @@ class PythonRiskAcceptanceTests(unittest.TestCase):
         (self.repo / "apps/api/app/clean.py").write_text("from PIL import ImageMath\n")
         self.assertIsNone(self.run_eval())
 
+    def test_no_other_directory_can_hide_consumer_python(self):
+        for name in ("vendor", "build", "dist", "target", "env", ".venv", "venv", "node_modules", ".terraform", ".next"):
+            hidden = self.repo / "apps/api" / name / "pkg"
+            hidden.mkdir(parents=True)
+            (hidden / "module.py").write_text("import PIL.ImageMath\n")
+            self.assertIsNone(self.run_eval(), name)
+            (hidden / "module.py").unlink()
+            self.assertIsNotNone(self.run_eval(), name)
+
     def test_unreadable_scanner_output_and_non_failures_stay_blocking(self):
         (self.policy / RECORD_PATH.name).write_text(json.dumps(self.record))
         failure = CommandOutcome("pip-audit", "", 1)
