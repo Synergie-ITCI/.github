@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Daily watch over Python advisory risk acceptances.
+
+Exits 1 and prints one line per record that needs action: a fixed release now exists (remediate
+through normal CI/CD and let the record lapse), the record expires within seven days, or the
+fix lookup could not be completed. Exits 0 when every record is still waiting on an upstream fix.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.request
+from datetime import timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "pr-qa"))
+
+from adapters.python_dependency_risk_acceptance import (  # noqa: E402
+    POLICY_DIRECTORY,
+    RECORD_GLOB,
+    _now,
+    _timestamp,
+)
+
+OSV = "https://api.osv.dev/v1/vulns/{}"
+
+
+def fetch_json(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - fixed https hosts
+        return json.load(response)
+
+
+def fixed_versions(osv_id: str, package: str, fetch=fetch_json) -> list[str]:
+    fixed: list[str] = []
+    for affected in fetch(OSV.format(osv_id)).get("affected", []):
+        if (affected.get("package") or {}).get("name", "").lower() != package.lower():
+            continue
+        for rng in affected.get("ranges", []):
+            fixed += [event["fixed"] for event in rng.get("events", []) if "fixed" in event]
+    return fixed
+
+
+def check(directory: Path = POLICY_DIRECTORY, fetch=fetch_json) -> list[str]:
+    problems = []
+    now = _now()
+    for path in sorted(directory.glob(RECORD_GLOB)):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        name = f"{record['repository']} {record['package']} {record['advisory_id']}"
+        try:
+            fixed = fixed_versions(record["patch_watch"]["osv_id"], record["package"], fetch)
+        except Exception as error:  # a failed lookup must not look like "no fix"
+            problems.append(f"{name}: fix lookup failed ({error}); {path.name}")
+            continue
+        if fixed:
+            problems.append(f"{name}: fixed release available ({', '.join(fixed)}); remediate and retire {path.name}")
+        expires = _timestamp(record["expires_at"])
+        if expires <= now:
+            problems.append(f"{name}: record expired {record['expires_at']}; retire {path.name}")
+        elif expires - now <= timedelta(days=7):
+            problems.append(f"{name}: record expires {record['expires_at']}; remediate or renew with approval")
+    return problems
+
+
+def main() -> int:
+    problems = check()
+    for line in problems:
+        print(line)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
