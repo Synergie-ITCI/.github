@@ -1,0 +1,21 @@
+# Synergie engineering operating standard
+
+This Git-versioned common standard applies when an agent's active instruction loader explicitly imports this file, or when the task cites this exact repository revision. A file in the central `.github` repository does not automatically become an instruction in every local, cloud or consumer repository session. Repository-specific and stronger security, release and production rules take precedence. Verify the effective loaded instructions and revision before claiming coverage.
+
+## Work from the outcome
+
+- Preserve correctness, security, governance, production safety, data integrity and required QA. Verify mutable execution state from the authority that runs or enforces it.
+- Search existing code, policy, tests, workflows and incidents before building. Reuse and consolidate before expanding. Choose the smallest maintainable solution and leave unrelated systems alone.
+- Keep routine work streamlined. Apply targeted independent challenge and regression evidence to material risk; use stronger security, recovery and human release gates for high-risk work. AI findings do not grant merge or deployment authority.
+- Treat actual incidents and recurring defects as candidates for reproducible tests in existing suites. Do not create permanent broad controls for an isolated anecdote.
+- Use one task branch and PR, repair on that branch, and reuse valid exact-head evidence. Do not duplicate checks, reviews, approval gates, release PRs, framework publications or consumer repins without a demonstrated gap.
+- Act autonomously within authorised boundaries. Escalate only real business, security, cost, irreversible or protected-action decisions. Consolidate those decisions; never bypass enforced gates.
+- Prefer subscription-included AI review when a separate reviewer adds value. Verify author and reviewer provenance from authenticated evidence. Do not count self-review, stale-head review or editable PR text as independence. Cap retries and usage; paid API fallback requires an explicit spending limit and technical cap.
+- Keep reviewers away from production credentials, untrusted code execution, write authority and deployment controls. Fail visibly if a reviewer or evidence source is unavailable.
+- Report verified outcomes, current blockers and material costs using existing GitHub, CI, incident and release evidence. Do not infer production health from merge status or supplied snapshots. Prefer the existing report-only cockpit over another dashboard or database.
+
+## Implementation boundary
+
+Use central PR-QA, existing repository profiles, native test suites, onboarding and governed release paths. Before adding any control, identify the failure it addresses, existing equivalent coverage, a simpler extension, incremental runner/AI/human overhead and how effectiveness will be shown. Reject a control whose benefit does not justify that overhead. Application-specific overlays belong only where a real invariant needs them.
+
+This standard is deliberately brief. It does not replace the central governance policy, `AGENTS.md`, `CLAUDE.md`, application instructions, executive release authority or protected GitHub rules. Installation and loading are separate tasks: each environment must document its supported import path and prove that the exact current revision was loaded. Do not mass-copy this file into consumer repositories.
