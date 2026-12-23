@@ -3413,6 +3413,27 @@
       "expires_after": "2026-12-23T16:16:26Z",
       "authorization_id": "5e8dfa8b-848d-4d60-b94c-37202b519199",
       "relaxations": []
+    },
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/myscholar",
+      "repository_id": 986067390,
+      "pr_number": 26,
+      "expected_head_sha": "524e4ffdcd0be4643d96aa0d5e17be3ed6c5c7a9",
+      "expected_base_sha": "ed4e654314446d2e17c66eb95981d513d263acf4",
+      "head_ref": "staging",
+      "base_ref": "main",
+      "allowed_effective_additions": 5770,
+      "allowed_changed_files": 58,
+      "minimum_changed_files": 58,
+      "purpose": "One-time exact-head diff-size authorization for MyScholar PR #26, the staging-to-main production release (security remediation, authorization and CSRF fixes, SSO settings, release engine pin). Relax only the diff-size threshold for the reviewed 58-file patch; secrets, repository integrity, migration, review, branch, Gate C and Gate D controls remain mandatory. This grants no merge, migration or deployment authority.",
+      "issued_at": "2026-12-23T11:39:02Z",
+      "expires_after": "2026-12-24T10:39:02Z",
+      "authorization_id": "a272fc24-a096-4d30-8720-8bf57f986bb5",
+      "required_pr_body_marker": "MYSCHOLAR-PR26-EXACT-SIZE-524E4FF",
+      "relaxations": [
+        "diff_size"
+      ]
     }
 
   ]
