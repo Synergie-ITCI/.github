@@ -18,7 +18,8 @@ MIGRATIONS="2026_11_25_applicant_consent f89b42e63dd1707d08b5cb77513b54f3c72c075
 2026_12_15_applicant_fees_paid af94ddd2b3e4b788c4709b14d9647667d4ea7ba106240a795c47467cbf184b6b
 2026_12_15_applicant_hcl_staff_details 282caf6140d1f70ca33f4ee40aff0506a4b639698e9446cad3e6dc5946ab0eeb
 2026_12_15_raise_query 11ab84c35d17b14b821df77c54df72426b2ef3c382d9a556495065ef571593d8
-2026_12_15_widen_received_years cf320852d90b7a2a2594a3661f658a80a3ee39523f6476b8955abd4ea423a379"
+2026_12_15_widen_received_years cf320852d90b7a2a2594a3661f658a80a3ee39523f6476b8955abd4ea423a379
+2026_12_22_sso_settings 35149589e7ac75509654aa3cc9025e76cb0c7af96a883eb82cc5ffa9c52f6226"
 # The settings this release's code reads. Names only; a value is never printed.
 REQUIRED_SETTINGS="APP_ENV DB_HOST DB_USERNAME DB_PASSWORD DB_DATABASE SSO_ENABLED MYSCHOLAR_SMS_USER MYSCHOLAR_SMS_PASSWORD MYSCHOLAR_SMS_API_KEY MYSCHOLAR_DOCUMENT_ACCOUNT_ID MYSCHOLAR_DOCUMENT_API_KEY MYSCHOLAR_DEFAULT_PASSWORD MYSCHOLAR_APPLICANT_PASSWORD_PREFIX"
 RETAINED_ON_RESTORE="application/models/loginmodel.php"
@@ -69,6 +70,7 @@ state_of() {
     2026_12_15_applicant_fees_paid) set -- col Applicant FeesPaidCurrentYear ;;
     2026_12_15_applicant_hcl_staff_details) set -- col Applicant StaffId col Applicant StaffAddress col Applicant StaffState col Applicant StaffCampus ;;
     2026_12_15_raise_query) set -- table RaiseQuery ;;
+    2026_12_22_sso_settings) set -- table sso_settings ;;
     2026_12_15_widen_received_years)
       t="$(col_type Applicant IfYesReceivedHCLMyScholar)"
       case "$t" in "varchar(120)") echo post ;; "varchar(50)") echo pre ;; *) echo odd ;; esac; return 0 ;;
@@ -284,7 +286,7 @@ case "$cmd" in
     if [ -e "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt" ]; then fail "this attempt already ran"; fi
     log_state > "$WORK_DIR/$DEPLOY_ENV.logstate"
     : > "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt"
-    # Migrations, in order, each once. A name that is not one of the seven stops everything.
+    # Migrations, in order, each once. A name that is not one of the eight stops everything.
     for name in "$@"; do
       want="$(migration_hash "$name")"; [ -n "$want" ] || fail "unknown migration $name"
       file="$WORK_DIR/stage/$sha/.release/migrations/$name.sql"

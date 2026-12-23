@@ -5,7 +5,7 @@ Git checkout and has no staging server, so the release is one file archive built
 from the commit, its database change is rehearsed in CI from those same bytes
 (see myscholar_rehearsal.py), and production unpacks exactly those bytes.
 
-Only the seven reviewed MyScholar SQL files can run. The file copied from
+Only the eight reviewed MyScholar SQL files can run. The file copied from
 Shiksha is named here so it can never be mistaken for a MyScholar migration.
 """
 
@@ -19,7 +19,8 @@ import tarfile
 from pathlib import Path
 
 MIGRATIONS = "database/migrations/"
-# Reviewed 17 December 2026 (database/MIGRATION_SAFETY.md at 5dbd014). Run in this order, once each.
+# Reviewed 17 December 2026 (database/MIGRATION_SAFETY.md at 5dbd014); sso_settings added 22 December 2026
+# (additive: one new table and a disabled, secretless row). Run in this order, once each.
 PINNED = {
     "2026_11_25_applicant_consent": "f89b42e63dd1707d08b5cb77513b54f3c72c0756965d2f926a74cd0ba8e32bdd",
     "2026_12_01_sso_used_tokens": "07f5823098aa0cd2f0853ba1f6272625f01a07fb1466b061e81ac04da6e28837",
@@ -27,7 +28,7 @@ PINNED = {
     "2026_12_15_applicant_fees_paid": "af94ddd2b3e4b788c4709b14d9647667d4ea7ba106240a795c47467cbf184b6b",
     "2026_12_15_applicant_hcl_staff_details": "282caf6140d1f70ca33f4ee40aff0506a4b639698e9446cad3e6dc5946ab0eeb",
     "2026_12_15_raise_query": "11ab84c35d17b14b821df77c54df72426b2ef3c382d9a556495065ef571593d8",
-    "2026_12_15_widen_received_years": "cf320852d90b7a2a2594a3661f658a80a3ee39523f6476b8955abd4ea423a379",
+    "2026_12_15_widen_received_years": "cf320852d90b7a2a2594a3661f658a80a3ee39523f6476b8955abd4ea423a379",    "2026_12_22_sso_settings": "35149589e7ac75509654aa3cc9025e76cb0c7af96a883eb82cc5ffa9c52f6226",
 }
 # Copied from Shiksha: fails on MyScholar's schema. Never released, never run.
 EXCLUDED = {"2026_10_27_application_form_2026_27": "916613b2580618906d7684497eefec6873cec0a15ebfc680b86e1262b15b9a8d"}

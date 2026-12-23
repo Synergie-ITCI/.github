@@ -13,13 +13,13 @@
 
 ## Migrations
 
-Only the seven reviewed files can run, in this order, each once (`database/MIGRATION_SAFETY.md` at 5dbd014): `2026_11_25_applicant_consent`, `2026_12_01_sso_used_tokens`, `2026_12_15_applicant_consent_record`, `2026_12_15_applicant_fees_paid`, `2026_12_15_applicant_hcl_staff_details`, `2026_12_15_raise_query`, `2026_12_15_widen_received_years`. Their names and SHA-256 values are pinned in `myscholar.py` and `myscholar.sh`. **The file copied from Shiksha (`2026_10_27_application_form_2026_27`) is pinned as excluded and is never run.** Any other file in `database/migrations/`, or a changed pinned file, stops the release.
+Only the eight reviewed files can run, in this order, each once (`database/MIGRATION_SAFETY.md` at 5dbd014): `2026_11_25_applicant_consent`, `2026_12_01_sso_used_tokens`, `2026_12_15_applicant_consent_record`, `2026_12_15_applicant_fees_paid`, `2026_12_15_applicant_hcl_staff_details`, `2026_12_15_raise_query`, `2026_12_15_widen_received_years`, `2026_12_22_sso_settings`. Their names and SHA-256 values are pinned in `myscholar.py` and `myscholar.sh`. **The file copied from Shiksha (`2026_10_27_application_form_2026_27`) is pinned as excluded and is never run.** Any other file in `database/migrations/`, or a changed pinned file, stops the release.
 
 The host has no migration table, and none is created. Each run is recorded in `<work dir>/migrations.ledger`. `preflight` compares that ledger with the live schema for every migration: a recorded one must show its change, an unrecorded one must be in its before state. A half-done or hand-made change stops the release.
 
 ## Rehearsal (what CI proves)
 
-`myscholar_rehearsal.py` loads `policy/myscholar-rehearsal/schema-snapshot.sql` (the production structure, 62 tables, no rows, exported 17 December 2026, fingerprint pinned) into MySQL 5.7.42 pinned by digest in strict mode, adds synthetic rows, then runs the real `myscholar.sh`: preflight, fetch, backup, install of all seven, a repeat install, health, restore. It checks that nothing was removed or narrowed, new columns accept the previous code's writes, earlier rows and the widened column's value are unchanged, and the restore returns every replaced file (except the login model) and leaves the schema.
+`myscholar_rehearsal.py` loads `policy/myscholar-rehearsal/schema-snapshot.sql` (the production structure, 62 tables, no rows, exported 17 December 2026, fingerprint pinned) into MySQL 5.7.42 pinned by digest in strict mode, adds synthetic rows, then runs the real `myscholar.sh`: preflight, fetch, backup, install of all eight, a repeat install, health, restore. It checks that nothing was removed or narrowed, new columns accept the previous code's writes, earlier rows and the widened column's value are unchanged, and the restore returns every replaced file (except the login model) and leaves the schema.
 
 **What is not rehearsed:** the bytes running before this pipeline. The base commit `55762ed` is rebuilt from source as a stand-in; the host's own saved copies are what rollback restores. The OIDC roles, SSM document, S3, and Apache are first exercised in production.
 
