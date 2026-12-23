@@ -378,15 +378,18 @@ def verify_live_release(
         )
 
 
-def verify_release_provenance(
-    release: str,
-    entry: dict,
+def verify_release_eligibility(
+    commit: str,
     lookup=github_json,
     list_endpoint=github_list,
 ) -> None:
-    """Require future tag-evidence releases to be backed by independent GitHub provenance."""
-    commit = str(entry.get("commit", ""))
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+    """Require an exact governed main commit whose required checks already passed.
+
+    Shared by the release provenance workflow (before a release can be evidenced)
+    and by verification of an existing release, so a commit that would fail
+    Architecture Governance as the newest release can never be released.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", str(commit)):
         raise ValueError("Release evidence must bind an exact 40-character commit")
 
     compare = lookup(f"compare/{commit}...{MAIN_BRANCH}")
@@ -423,6 +426,17 @@ def verify_release_provenance(
     if missing_checks:
         raise ValueError("Release commit is missing required successful checks: " + ", ".join(missing_checks))
 
+
+
+def verify_release_provenance(
+    release: str,
+    entry: dict,
+    lookup=github_json,
+    list_endpoint=github_list,
+) -> None:
+    """Require future tag-evidence releases to be backed by independent GitHub provenance."""
+    commit = str(entry.get("commit", ""))
+    verify_release_eligibility(commit, lookup, list_endpoint)
     workflow_run_id = entry.get("release_workflow_run_id")
     if type(workflow_run_id) is not int or workflow_run_id < 1:
         raise ValueError("Release evidence must bind an audited release workflow run")
@@ -583,11 +597,15 @@ if __name__ == "__main__":
     parser.add_argument("--resolve-for-consumer", action="store_true")
     parser.add_argument("--verify-bound", metavar="RELEASE")
     parser.add_argument("--commit")
+    parser.add_argument("--check-eligibility", metavar="COMMIT")
     args = parser.parse_args()
     workflow = (ROOT / ".github/workflows/pr-qa.yml").read_text()
     manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
     validate_workflow(workflow, manifest)
-    if args.verify_bound:
+    if args.check_eligibility:
+        verify_release_eligibility(args.check_eligibility)
+        print(f"Verified release eligibility of {args.check_eligibility}")
+    elif args.verify_bound:
         if not args.commit:
             parser.error("--verify-bound requires --commit")
         verify_bound_release(args.verify_bound, args.commit, manifest)
