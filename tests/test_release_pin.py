@@ -662,6 +662,30 @@ class ReleasePinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required successful checks"):
             resolve_active_release(self.manifest, lookup=lookup, list_refs=list_refs)
 
+    def test_release_eligibility_requires_passed_checks_before_a_release_is_evidenced(self):
+        from release_pin import verify_release_eligibility
+
+        def without_checks(overrides, entry):
+            overrides[f"commits/{entry['commit']}/check-runs"] = {"check_runs": [
+                {"name": "pr-qa / Pull Request Quality Assurance", "status": "completed", "conclusion": "success"},
+            ]}
+
+        _r, commit, _refs, lookup, list_refs = self.future_release_fixture(mutate_lookup=without_checks)
+        with self.assertRaisesRegex(ValueError, "missing required successful checks: Architecture Governance"):
+            verify_release_eligibility(commit, lookup, list_refs)
+        _r, commit, _refs, lookup, list_refs = self.future_release_fixture()
+        verify_release_eligibility(commit, lookup, list_refs)
+        with self.assertRaisesRegex(ValueError, "exact 40-character commit"):
+            verify_release_eligibility("main", lookup, list_refs)
+
+    def test_release_provenance_workflow_checks_eligibility_before_it_can_succeed(self):
+        workflow = (ROOT / ".github/workflows/pr-qa-release.yml").read_text()
+        self.assertIn('python3 pr-qa/release_pin.py --check-eligibility "$COMMIT"', workflow)
+        self.assertLess(workflow.index("--check-eligibility"), workflow.index("consumer-compatibility-preflight"))
+        self.assertIn("checks: read", workflow)
+        self.assertIn("pull-requests: read", workflow)
+        self.assertNotIn("write", workflow.split("jobs:")[0])
+
     def test_future_release_accepts_required_checks_on_merged_pr_head(self):
         pr_head = "e" * 40
 
