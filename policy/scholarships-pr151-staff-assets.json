@@ -1,0 +1,14 @@
+{
+  "repository": "Synergie-ITCI/scholarships",
+  "pr_number": 151,
+  "head_sha": "9be82c03b270249c430b99d1ebdff1c6f6786068",
+  "head_ref": "fix/gate-d-bind-staff-assets-20261223",
+  "base_ref": "main",
+  "technical_certification_owner": "SaurabhVermaIN",
+  "removed_paths": [],
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "3695cf7f45dc777c6c60aa3c691e8f8afafe096669c73a27fe06f444e2ccfbb3",
+    "deploy/GATE_D_STAFF_ASSETS_BACKUP_DECISION.md": "4c9785d563cde3e6046ec319ce5f5d382923f93a1fa74a74842964c1900c106c",
+    "deploy/gate-d-owner-receipt.py": "a749a3c9240ec8c1e637506d1060b322585eb2808c26c1a426fb0479d9888c76"
+  }
+}
