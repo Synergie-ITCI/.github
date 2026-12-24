@@ -7308,7 +7308,8 @@ def field_has_value(body: str, field: str) -> bool:
         start = index + len(field)
     else:
         start = match.end()
-    after = re.sub(r"^[\s:#*\-_]+", "", body[start:])
+    # Strip decoration but keep a "#123" issue reference: only a "#" not followed by a digit is decoration.
+    after = re.sub(r"^(?:[\s:*\-_]|#(?!\d))+", "", body[start:])
     next_heading = re.search(r"\n\s*#{1,6}\s+|\n\s*\*\*[^*]+\*\*", after)
     value = (after[: next_heading.start()] if next_heading else after).strip()
     if not value:
