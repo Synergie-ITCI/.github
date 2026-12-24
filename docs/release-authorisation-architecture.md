@@ -247,3 +247,19 @@ record, signed one-time approval, disclosed migration risk, backup, rollback, ca
 configured for FieldZilla api/admin on staging). Open questions before FieldZilla production could
 move: the worker fence and snapshot recovery of the ECS production executor, cutover and tenant
 acceptance steps, and the IAM trust model. A separate assessment and approval is needed.
+
+## Image release whose own PR carries no change (`scope_baseline_sha`)
+
+A promotion can be a verified identical-tree merge whose reviewed change reached main earlier, so
+`base..source` is empty and the PR lists no files. Image publication then needs an explicit baseline:
+`scope_baseline_sha` (the commit live in production) together with `scope_baseline_api_digest` (the exact
+production API image digest). Both are part of the manifest, the derived release identity and therefore the
+owner receipt. Nothing else is relaxed.
+
+- The baseline must be a strict ancestor of the PR base and of the protected main that runs the job.
+- Every commit in `baseline..source` must map to a merged PR whose required checks passed on its exact head;
+  every changed file must belong to one of those PRs.
+- The file list must be non-empty and non-truncated; any SQL or migration path is refused.
+- At publication the production registry must resolve the baseline commit's tag to exactly the named digest.
+  The deploy lane separately requires that digest to be the running API image.
+- Without the fields, behaviour is unchanged (an empty PR is still refused). No PR number appears in the code.

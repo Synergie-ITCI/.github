@@ -56,10 +56,14 @@ def validate_request(manifest):
         "recipes",
         "existing_images",
     }
+    optional = {"merge_metadata_recovery", "scope_baseline_sha", "scope_baseline_api_digest"}
     if not isinstance(manifest, dict) or not (
-        set(manifest) == fields
-        or (set(manifest) == fields | {"merge_metadata_recovery"}
-            and manifest["merge_metadata_recovery"] is True)
+        fields <= set(manifest) <= fields | optional
+        and manifest.get("merge_metadata_recovery", True) is True
+        and re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("scope_baseline_sha", "0" * 40)))
+        # the baseline commit and the exact production API image digest it names travel together
+        and ("scope_baseline_sha" in manifest) == ("scope_baseline_api_digest" in manifest)
+        and DIGEST.fullmatch(str(manifest.get("scope_baseline_api_digest", "sha256:" + "0" * 64)))
     ):
         raise ValueError("Image request must contain only supported metadata")
     if manifest["scope"] != "production-images" or manifest["operation"] != "prepare":
@@ -290,6 +294,35 @@ class Publisher:
             raise ValueError("Registry source tag, manifest or image config differs")
         return digest
 
+    def verify_baseline_image(self):
+        """The baseline commit must be exactly the production API image digest the manifest names."""
+        baseline = self.manifest.get("scope_baseline_sha")
+        if baseline is None:
+            return
+        if "api" not in self.kinds:
+            raise ValueError("A scope baseline needs the API image kind")
+        reply = self.aws(
+            "ecr",
+            "batch-get-image",
+            {
+                "registryId": ACCOUNT,
+                "repositoryName": self.repository("api"),
+                "imageIds": [{"imageTag": baseline}],
+                "acceptedMediaTypes": sorted(MEDIA),
+            },
+        )
+        images = reply.get("images")
+        if not isinstance(images, list) or len(images) != 1 or reply.get("failures"):
+            raise ValueError("Scope baseline image is absent or ambiguous in the registry")
+        raw = images[0].get("imageManifest", "")
+        digest = "sha256:" + hashlib.sha256(raw.encode()).hexdigest() if isinstance(raw, str) and raw else None
+        if (
+            images[0].get("imageId", {}).get("imageTag") != baseline
+            or images[0].get("imageId", {}).get("imageDigest") != digest
+            or digest != self.manifest["scope_baseline_api_digest"]
+        ):
+            raise ValueError("Scope baseline commit does not match the named production API image digest")
+
     def preflight(self):
         self.ready = False
         self.authorize()
@@ -325,6 +358,8 @@ class Publisher:
                 or rows[0].get("imageTagMutability") != "IMMUTABLE"
             ):
                 raise ValueError("Named immutable registry repository differs")
+            if kind == "api":
+                self.verify_baseline_image()
             if self.read_image(kind) != self.manifest["existing_images"][kind]:
                 raise ValueError(
                     "Registry state differs from the exact approved recovery/request"
