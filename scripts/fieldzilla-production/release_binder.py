@@ -102,6 +102,38 @@ def check_role_shape(aws):
         raise BinderRefusal("Deploy role has unexpected attached managed policies")
 
 
+REPOSITORY_ID, OWNER_ID = "1315697868", "209829096"
+DEPLOY_WORKFLOW = "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml"
+
+
+def expected_deploy_trust(executor_tag):
+    """The only trust the deploy role may have: this repository, production environment, main, the exact executor tag."""
+    host = "token.actions.githubusercontent.com"
+    return {"Version": "2012-10-17", "Statement": [{
+        "Effect": "Allow",
+        "Principal": {"Federated": f"arn:aws:iam::{ACCOUNT}:oidc-provider/{host}"},
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {"StringEquals": {
+            f"{host}:repository_owner_id": OWNER_ID, f"{host}:repository_id": REPOSITORY_ID,
+            f"{host}:sub": f"repo:Synergie-ITCI@{OWNER_ID}/programme-management-platform@{REPOSITORY_ID}:environment:synergie-app-production",
+            f"{host}:environment": "synergie-app-production",
+            f"{host}:job_workflow_ref": f"{DEPLOY_WORKFLOW}@refs/tags/{executor_tag}",
+            f"{host}:ref": "refs/heads/main", f"{host}:aud": "sts.amazonaws.com"}}}]}
+
+
+def assert_role_state(aws, manifest, executor_tag, *, now=None):
+    """Immediately before privileged use: the whole deploy role is exactly what was approved.
+
+    Boundary, inline policy set, managed attachments and trust policy are enumerated and compared, then
+    the live release binding must be this manifest's and unexpired. Returns the binding expiry.
+    """
+    check_role_shape(aws)
+    role = aws("iam", "get-role", {"RoleName": ROLE_NAME}).get("Role", {})
+    if _canon(role.get("AssumeRolePolicyDocument")) != _canon(expected_deploy_trust(executor_tag)):
+        raise BinderRefusal("Deploy role trust differs from the approved executor trust")
+    return assert_binding_current(aws, manifest, now=now)
+
+
 def bind(aws, manifest, expires_at, *, now=None):
     """Verify state, write the binding, read it back. `aws` is a callable (service, action, request)->dict."""
     statement = render_binding(manifest, expires_at, now=now)
