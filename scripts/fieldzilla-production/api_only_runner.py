@@ -79,22 +79,24 @@ QUEUE_PATH = re.compile(r"^apps/api/app/(modules/outbox/|worker/)")
 # Required status checks are read from the protected main ruleset, not hardcoded.
 
 
+GITHUB_COMPARE_FILE_CAP = 300
+GITHUB_COMPARE_COMMIT_CAP = 250
+
+
 def compare_files(base, head):
-    """Bounded, fully paged compare; any doubt about completeness is a rejection."""
-    files, commits = [], None
-    for page in range(1, 4):
-        span = github_api(f"repos/{REPOSITORY}/compare/{base}...{head}?per_page=100&page={page}")
-        if span.get("status") != "ahead":
-            raise UnsafeRollout("Running source is not an ancestor of the candidate")
-        commits = span.get("total_commits", 10**6)
-        rows = span.get("files", [])
-        files.extend(rows)
-        if len(rows) < 100:
-            break
-    else:
-        raise UnsafeRollout("Source comparison exceeds the bounded file count")
-    if commits > 250:
-        raise UnsafeRollout("Source comparison exceeds the bounded commit count")
+    """One unpaged compare read. GitHub returns the changed-file list only with the
+    first response and caps it at 300 files (and the commit list at 250), so there is
+    nothing further to page: a list at the cap, or a commit count at its cap, may be
+    truncated and is rejected."""
+    span = github_api(f"repos/{REPOSITORY}/compare/{base}...{head}")
+    if span.get("status") != "ahead":
+        raise UnsafeRollout("Running source is not an ancestor of the candidate")
+    commits, files = span.get("total_commits"), span.get("files")
+    if (not isinstance(commits, int) or isinstance(commits, bool)
+            or commits >= GITHUB_COMPARE_COMMIT_CAP or not isinstance(files, list)):
+        raise UnsafeRollout("Source comparison may be truncated or is malformed")
+    if len(files) >= GITHUB_COMPARE_FILE_CAP:
+        raise UnsafeRollout("Source comparison may be truncated at the GitHub file cap")
     return files
 
 

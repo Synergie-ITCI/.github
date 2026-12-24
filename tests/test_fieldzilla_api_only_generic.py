@@ -43,7 +43,7 @@ def generic_fixture():
 
 
 def github(overrides=None, files=None, worker_files=None, checks=None, span_status="ahead",
-           main_status="ahead", parents=None, trees=("t", "t"), contexts=CONTEXTS):
+           main_status="ahead", commits=7, parents=None, trees=("t", "t"), contexts=CONTEXTS):
     pr = {"state": "closed", "merged": True, "merge_commit_sha": MERGE,
           "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}, **(overrides or {})}
     default = {"id": 10, "head_sha": HEAD, "status": "completed", "conclusion": "success",
@@ -64,13 +64,14 @@ def github(overrides=None, files=None, worker_files=None, checks=None, span_stat
         if f"/compare/{MERGE}...{CALLER}" in path:
             return {"status": main_status}
         if f"/compare/{PRIOR_SRC}...{HEAD}" in path:
-            page = int(path.rsplit("page=", 1)[1])
+            # Real GitHub: one response, files only there, capped at 300; paging adds nothing.
+            assert "page=" not in path and "per_page" not in path, path
             names = files or ["apps/api/app/modules/reporting/repository.py"]
-            return {"status": span_status, "total_commits": 7,
-                    "files": listing(names[(page - 1) * 100: page * 100])}
+            return {"status": span_status, "total_commits": commits, "files": listing(names[:300])}
         if f"/compare/{WORKER_SRC}...{HEAD}" in path:
+            assert "page=" not in path and "per_page" not in path, path
             names = worker_files or ["apps/api/app/modules/reporting/repository.py"]
-            return {"status": "ahead", "total_commits": 2, "files": listing(names)}
+            return {"status": "ahead", "total_commits": 2, "files": listing(names[:300])}
         if path.endswith("/rules/branches/main"):
             return [{"type": "required_status_checks", "parameters": {"required_status_checks": [
                 {"context": c} for c in contexts]}}]
@@ -214,13 +215,33 @@ class GenericSourceTests(unittest.TestCase):
             with self.assertRaises(rollout.UnsafeRollout):
                 runner.verify_source(manifest, CALLER)
 
-    def test_more_than_one_page_of_files_is_read_not_truncated(self):
-        many = [f"apps/mobile/f{i}.ts" for i in range(150)] + ["apps/api/alembic/versions/x.py"]
+    def test_truncated_or_capped_comparisons_are_rejected(self):
+        # 299 files is complete; 300 or more may be cut off by GitHub's cap and is refused.
+        self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(299)])
+        for count in (300, 301, 1000):
+            with self.assertRaises(rollout.UnsafeRollout, msg=count):
+                self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(count)])
+        # A migration hidden beyond the cap can never be missed because the list is refused.
+        hidden = [f"apps/mobile/f{i}.ts" for i in range(300)] + ["apps/api/alembic/versions/x.py"]
         with self.assertRaises(rollout.UnsafeRollout):
-            self.verify(files=many)
-        self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(150)])
-        with self.assertRaises(rollout.UnsafeRollout):
-            self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(300)])
+            self.verify(files=hidden)
+        for commits in (250, 251, None, True, "7"):
+            with self.assertRaises(rollout.UnsafeRollout, msg=commits):
+                self.verify(commits=commits)
+        self.verify(commits=249)
+
+    def test_malformed_file_list_is_rejected(self):
+        manifest, _, _ = generic_fixture()
+        api = github()
+
+        def broken(path):
+            reply = api(path)
+            if f"/compare/{PRIOR_SRC}...{HEAD}" in path:
+                reply = {**reply, "files": None}
+            return reply
+        with patch.object(runner, "github_api", broken):
+            with self.assertRaises(rollout.UnsafeRollout):
+                runner.verify_source(manifest, CALLER)
 
 
 class NoPerReleaseCodeTests(unittest.TestCase):
