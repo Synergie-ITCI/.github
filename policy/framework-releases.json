@@ -4,7 +4,6 @@
   "consumer_release_selection": {
     "default": {"release": "pr-qa-v1-rc598", "commit": "85e37fd42dca3cd89e5e515d7fa9c9795f734e79"},
     "repositories": {
-      "Synergie-ITCI/csr-intelligence-engine": {"release": "pr-qa-v1-rc227", "commit": "854c27f46e9c827b6d75d2dfa5282dffbbd5af92"},
       "Synergie-ITCI/programme-management-platform": {"release": "pr-qa-v1-rc589", "commit": "1224c040b85ec37c5c0124c20ae4cc235c53d52c"},
       "Synergie-ITCI/scholarships": {"release": "pr-qa-v1-rc595", "commit": "498bd8b2eb9da75194fd8d57c8c86144ef42bcd1"},
       "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc552", "commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"},
