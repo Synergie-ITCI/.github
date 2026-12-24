@@ -16,6 +16,19 @@ WF = (ROOT / ".github/workflows/fieldzilla-production-release-binder.yml").read_
 DEPLOY = (ROOT / ".github/workflows/fieldzilla-production-api-only.yml").read_text()
 
 
+class BinderInspectionTests(unittest.TestCase):
+    def test_inspection_is_limited_to_the_one_deploy_role(self):
+        aws = runner.BinderAws()
+        for action in ("get-role", "list-role-policies", "list-attached-role-policies"):
+            for request in ({"RoleName": "OtherRole"}, {"RoleName": rb.ROLE_NAME, "PolicyName": rb.POLICY_NAME},
+                            {"RoleName": rb.ROLE_NAME, "Extra": 1}):
+                with self.subTest(action=action, request=request), self.assertRaisesRegex(UnsafeRollout, "only inspect"):
+                    aws("iam", action, request)
+        for action in ("list-roles", "get-user", "list-policies", "get-role-policy-versions"):
+            with self.assertRaisesRegex(UnsafeRollout, "outside binder authority"):
+                aws("iam", action, {"RoleName": rb.ROLE_NAME, "PolicyName": rb.POLICY_NAME})
+
+
 class BinderAdapterTests(unittest.TestCase):
     def test_only_get_and_put_of_the_one_policy_are_possible(self):
         aws = runner.BinderAws()

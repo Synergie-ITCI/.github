@@ -19,11 +19,15 @@ from api_only_rollout import UnsafeRollout
 
 class BinderAws:
     ALLOWED = {("iam", "get-role-policy"), ("iam", "put-role-policy")}
+    READ_ROLE = {("iam", "get-role"), ("iam", "list-role-policies"), ("iam", "list-attached-role-policies")}
 
     def __call__(self, service, action, request):
-        if (service, action) not in self.ALLOWED:
+        if (service, action) in self.READ_ROLE:
+            if set(request) != {"RoleName"} or request["RoleName"] != rb.ROLE_NAME:
+                raise UnsafeRollout("Binder may only inspect the one deploy role")
+        elif (service, action) not in self.ALLOWED:
             raise UnsafeRollout("AWS action is outside binder authority")
-        if request.get("RoleName") != rb.ROLE_NAME or request.get("PolicyName") != rb.POLICY_NAME:
+        elif request.get("RoleName") != rb.ROLE_NAME or request.get("PolicyName") != rb.POLICY_NAME:
             raise UnsafeRollout("Binder may only touch its one designated policy")
         result = subprocess.run(
             ["aws", service, action, "--output", "json", "--no-cli-pager", "--cli-input-json", json.dumps(request)],
