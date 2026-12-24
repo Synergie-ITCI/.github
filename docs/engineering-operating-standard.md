@@ -8,6 +8,7 @@ This Git-versioned common standard applies when an agent's active instruction lo
 - Search existing code, policy, tests, workflows and incidents before building. Reuse and consolidate before expanding. Choose the smallest maintainable solution and leave unrelated systems alone.
 - Keep routine work streamlined. Apply targeted independent challenge and regression evidence to material risk; use stronger security, recovery and human release gates for high-risk work. AI findings do not grant merge or deployment authority.
 - Treat actual incidents and recurring defects as candidates for reproducible tests in existing suites. Do not create permanent broad controls for an isolated anecdote.
+- Fail visibly. Do not suppress errors, weaken or delete a test to obtain a pass, or report a result that was not produced. Match validation to where the risk lives: an in-memory SQLite suite does not prove behaviour on the production database engine or schema (MobileKids #24: an enum/NOT NULL defect passed 46 tests and was found only against the production schema).
 - Use one task branch and PR, repair on that branch, and reuse valid exact-head evidence. Do not duplicate checks, reviews, approval gates, release PRs, framework publications or consumer repins without a demonstrated gap.
 - Act autonomously within authorised boundaries. Escalate only real business, security, cost, irreversible or protected-action decisions. Consolidate those decisions; never bypass enforced gates.
 - Prefer subscription-included AI review when a separate reviewer adds value. Verify author and reviewer provenance from authenticated evidence. Do not count self-review, stale-head review or editable PR text as independence. Cap retries and usage; paid API fallback requires an explicit spending limit and technical cap.
@@ -19,3 +20,9 @@ This Git-versioned common standard applies when an agent's active instruction lo
 Use central PR-QA, existing repository profiles, native test suites, onboarding and governed release paths. Before adding any control, identify the failure it addresses, existing equivalent coverage, a simpler extension, incremental runner/AI/human overhead and how effectiveness will be shown. Reject a control whose benefit does not justify that overhead. Application-specific overlays belong only where a real invariant needs them.
 
 This standard is deliberately brief. It does not replace the central governance policy, `AGENTS.md`, `CLAUDE.md`, application instructions, executive release authority or protected GitHub rules. Installation and loading are separate tasks: each environment must document its supported import path and prove that the exact current revision was loaded. Do not mass-copy this file into consumer repositories.
+
+## Verified loading paths
+
+Claude: `@` import of a local mirror from the user-level `~/.claude/CLAUDE.md`. Codex: no import support, so `~/.codex/AGENTS.md` instructs an explicit read of the same mirror. On 24 Dec 2026 a fresh session of each returned this file's first rule and, for Codex, the mirrored commit; the evidence is in the local assurance execution register, not in this repository. Hosted and consumer-repository loading remain unverified.
+
+The mirror records the exact reviewed revision (commit and blob). Drift from central `main` is reported by comparing blobs, never applied automatically: moving a mirror to a newer revision is an explicit local update after that revision is merged through normal governance.
