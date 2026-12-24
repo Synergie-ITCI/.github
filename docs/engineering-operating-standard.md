@@ -23,4 +23,6 @@ This standard is deliberately brief. It does not replace the central governance 
 
 ## Verified loading paths
 
-Claude: `@` import of a local mirror from the user-level `~/.claude/CLAUDE.md`. Codex: no import support, so `~/.codex/AGENTS.md` instructs an explicit read of the same mirror. A fresh session of each was shown to return this file's first rule and, for Codex, the mirrored commit (24 Dec 2026, one short prompt each; Codex used about 28k tokens). Hosted and consumer-repository loading remain unverified. The mirror must equal the blob on central main (`git hash-object` against the contents API `sha`); refresh it from main when it differs.
+Claude: `@` import of a local mirror from the user-level `~/.claude/CLAUDE.md`. Codex: no import support, so `~/.codex/AGENTS.md` instructs an explicit read of the same mirror. On 24 Dec 2026 a fresh session of each returned this file's first rule and, for Codex, the mirrored commit; the evidence is in the local assurance execution register, not in this repository. Hosted and consumer-repository loading remain unverified.
+
+The mirror records the exact reviewed revision (commit and blob). Drift from central `main` is reported by comparing blobs, never applied automatically: moving a mirror to a newer revision is an explicit local update after that revision is merged through normal governance.
