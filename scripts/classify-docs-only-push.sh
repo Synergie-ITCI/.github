@@ -1,3 +1,6 @@
+#!/usr/bin/env bash
+# Reusable fail-safe classifier for push-triggered deploys. Env: EVENT_NAME, BEFORE_SHA, AFTER_SHA; run in a full checkout.
+# Use as a classify job whose output gates the deploy job; the deploy job must still run if classify fails.
 # Prints deploy=true unless the push is positively documentation-only.
 # Any doubt (not a push, no usable base, git error, empty diff) means deploy=true.
 set -u
