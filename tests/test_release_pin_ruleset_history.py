@@ -97,6 +97,48 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(OLD["ruleset_updated_at"], live(), manifest)
 
+    def test_duplicate_equivalent_timestamps_fail(self):
+        manifest = copy.deepcopy(MANIFEST)
+        rows = manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"]
+        twin = dict(rows[0], current=False, ruleset_updated_at="2026-10-14T07:49:05.354+00:00")
+        rows.append(twin)
+        with self.assertRaisesRegex(ValueError, "not approved"):
+            run(OLD["ruleset_updated_at"], live(), manifest)
+
+    def test_a_historical_snapshot_that_no_longer_covers_the_tag_is_refused(self):
+        manifest = copy.deepcopy(MANIFEST)
+        rows = manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"]
+        rows[0]["include"] = ["refs/tags/fieldzilla-exec-v*"]
+        rows[0]["config_fingerprint"] = __import__("release_pin").ruleset_config_fingerprint(
+            __import__("release_pin").wildcard_policy_snapshot(rows[0]))
+        # not in the approved include allow-list, so refused whatever its fingerprint says
+        with self.assertRaises(ValueError):
+            run(OLD["ruleset_updated_at"], live(), manifest)
+
+    def test_a_recalculated_fingerprint_does_not_make_an_unapproved_include_pass(self):
+        manifest = copy.deepcopy(MANIFEST)
+        rows = manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"]
+        rows[0]["include"] = ["refs/tags/*"]
+        rows[0]["config_fingerprint"] = __import__("release_pin").ruleset_config_fingerprint(
+            __import__("release_pin").wildcard_policy_snapshot(rows[0]))
+        with self.assertRaises(ValueError):
+            run(OLD["ruleset_updated_at"], live(), manifest)
+
+    def test_dropping_the_pr_qa_namespace_fails_for_every_release(self):
+        only_exec = live({"conditions": {"ref_name": {"include": ["refs/tags/fieldzilla-exec-v*"], "exclude": []},
+                                         "repository_name": {"include": [".github"], "exclude": [], "protected": False}}})
+        for stamp in (OLD["ruleset_updated_at"], CURRENT["ruleset_updated_at"]):
+            with self.subTest(recorded=stamp), self.assertRaises(ValueError):
+                run(stamp, only_exec)
+
+    def test_repository_scoped_view_still_fails_on_any_later_edit(self):
+        repo_view = live()
+        del repo_view["conditions"]["repository_name"]
+        run(CURRENT["ruleset_updated_at"], repo_view)
+        repo_view["updated_at"] = "2026-12-25T00:00:00.000+00:00"
+        with self.assertRaises(ValueError):
+            run(CURRENT["ruleset_updated_at"], repo_view)
+
     def test_publisher_style_lookup_without_a_timestamp_returns_the_current_snapshot(self):
         self.assertIs(approved_wildcard_policy(RELEASE, {"ruleset_id": CURRENT["ruleset_id"]}, MANIFEST)["current"], True)
 
