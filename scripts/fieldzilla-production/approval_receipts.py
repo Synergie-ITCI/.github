@@ -192,6 +192,13 @@ class LinkedRecoveryReceipt(ApprovalReceipt):
         ):
             raise ValueError("Recovery is not bound to this run's rollout")
 
+    def preflight(self):
+        """Before any change: the owner comment is valid and the recovery marker is unused.
+
+        The rollout record cannot exist yet, so it is checked at verify(), which runs before consume().
+        """
+        return super().verify()
+
     def verify(self):
         self._rollout_record()
         return super().verify()

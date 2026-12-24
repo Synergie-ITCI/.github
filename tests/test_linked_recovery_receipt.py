@@ -109,3 +109,80 @@ class LinkedRecoveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EndToEndWithRealReceipts(unittest.TestCase):
+    """The real receipts drive the orchestration; only the ECS executions are stubbed, and they consume as the real ones do."""
+
+    def setUp(self):
+        import api_only_runner as runner
+        self.runner, self.log = runner, []
+        self.hub = Hub()
+        self.rollout = self.hub.receipt("rollout")
+        self.recovery = self.hub.receipt("recover", cls=ar.LinkedRecoveryReceipt)
+        self.manifest = {"acceptance": {"window_seconds": 600, "interval_seconds": 60, "thresholds": {
+            "max_5xx": 0, "max_error_log_lines": 0, "min_healthy_targets": 1, "max_p95_seconds": 5.0,
+            "max_db_cpu_percent": 60.0}}, "prior_api_task_definition": "api:90", "source_sha": "s",
+            "admin_task_arn": "a", "worker_task_arn": "w"}
+        self.orig = (runner.execute, runner.execute_rollback)
+
+        def fake_execute(m, receipt, aws, sleep=None):
+            receipt.consume()
+            self.log.append("deploy")
+            return {"status": "DEPLOYED"}
+
+        def fake_rollback(m, receipt, aws, sleep=None):
+            receipt.consume()
+            self.log.append(("restore", m["prior_api_task_definition"]))
+            return {"status": "PRIOR_API_RUNTIME_RESTORED"}
+
+        runner.execute, runner.execute_rollback = fake_execute, fake_rollback
+
+    def tearDown(self):
+        self.runner.execute, self.runner.execute_rollback = self.orig
+
+    def go(self, probe):
+        return self.runner.execute_with_acceptance(
+            self.manifest, self.rollout, self.recovery, object(), probe, sleep=lambda n: None)
+
+    GOOD = {"http_5xx": 0, "error_log_lines": 0, "healthy_targets": 1, "p95_seconds": 0.3, "db_cpu_percent": 8.0}
+
+    def test_breach_consumes_rollout_then_recovery_once_and_restores_only_the_prior_target(self):
+        out = self.go(lambda: {**self.GOOD, "http_5xx": 2})
+        self.assertEqual(out["status"], "ACCEPTANCE_BREACH_PRIOR_API_RESTORED")
+        self.assertEqual(self.log, ["deploy", ("restore", "api:90")])
+        self.assertEqual([d["payload"]["operation"] for d in self.hub.deployments], ["rollout", "recover"])
+        with self.assertRaisesRegex(ValueError, "already consumed"):  # a second recovery from the same comment
+            self.hub.receipt("recover", cls=ar.LinkedRecoveryReceipt).verify()
+
+    def test_unused_recovery_leaves_no_recovery_record_when_accepted(self):
+        import api_only_acceptance as acc
+        orig = acc.run_acceptance
+        acc.run_acceptance = lambda a, p, sleep=None: {"accepted": True, "breaches": [], "samples": []}
+        try:
+            self.go(lambda: self.GOOD)
+        finally:
+            acc.run_acceptance = orig
+        self.assertEqual([d["payload"]["operation"] for d in self.hub.deployments], ["rollout"])
+
+    def test_an_already_used_recovery_marker_stops_the_rollout_before_any_change(self):
+        self.hub.receipt("rollout", run="555").consume()
+        self.hub.deployments.append({"id": 99, "payload": {**self.hub.deployments[0]["payload"],
+                                                           "authorization": self.hub.deployments[0]["payload"]["authorization"] + ":recover"}})
+        with self.assertRaises(ValueError):
+            self.go(lambda: self.GOOD)
+        self.assertEqual(self.log, [])
+
+    def test_unavailable_measurement_stops_the_rollout_before_any_change(self):
+        def broken():
+            raise RuntimeError("no CloudWatch access")
+        with self.assertRaises(RuntimeError):
+            self.go(broken)
+        self.assertEqual(self.log, [])
+        self.assertEqual(self.hub.deployments, [])
+
+    def test_a_replayed_run_cannot_recover(self):
+        self.go(lambda: {**self.GOOD, "http_5xx": 2})
+        replay = self.hub.receipt("recover", run="778", cls=ar.LinkedRecoveryReceipt)
+        with self.assertRaises(ValueError):
+            replay.verify()

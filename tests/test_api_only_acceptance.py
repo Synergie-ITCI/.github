@@ -81,6 +81,14 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(calls[-1], 120)
 
 
+class StubReceipt:
+    def preflight(self):
+        pass
+
+    def verify(self):
+        pass
+
+
 class OrchestrationTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
@@ -96,7 +104,7 @@ class OrchestrationTests(unittest.TestCase):
 
     def run_it(self, probe):
         clock = Clock()
-        return runner.execute_with_acceptance(self.manifest, object(), object(), object(), probe, sleep=clock.sleep)
+        return runner.execute_with_acceptance(self.manifest, object(), StubReceipt(), object(), probe, sleep=clock.sleep)
 
     def test_accepted_release_never_rolls_back(self):
         # real clock would wait; patch the monotonic clock via a fast probe sequence instead
