@@ -25,7 +25,7 @@ from api_only_rollout import (
     verify_deployed, verify_rolled_back,
 )
 from application_runner import github_api
-from approval_receipts import ApprovalReceipt
+from approval_receipts import ApprovalReceipt, LinkedRecoveryReceipt
 from execution_artifact import read_manifest_artifact
 from execution_gate import REPOSITORY
 
@@ -50,6 +50,8 @@ class ApiAws:
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
+        "logs": {"start-query", "get-query-results"},
+        "cloudwatch": {"get-metric-statistics"},
     }
 
     def __call__(self, service, action, request):
@@ -400,21 +402,40 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     acceptance = manifest.get("acceptance")
     if acceptance is None:
         raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
+    recovery_receipt.preflight()  # a recovery that could not be authorised must stop the rollout before it starts
+    evaluate_baseline = probe()   # raises if measurement is unavailable: refuse to deploy blind
+    if not isinstance(evaluate_baseline, dict):
+        raise UnsafeRollout("Acceptance probe returned no measurements")
     report = execute(manifest, rollout_receipt, aws, sleep=sleep)
     outcome = run_acceptance(acceptance, probe, sleep=sleep)
     report["acceptance"] = outcome
     if outcome["accepted"]:
         report["status"] = "API_RUNTIME_ACCEPTED_WITHIN_APPROVED_THRESHOLDS"
         return report
+    recovery_receipt.verify()  # same-run consumed rollout record, unused marker; consume follows inside the rollback
     recovery = execute_rollback(manifest, recovery_receipt, aws, sleep=sleep)
     recovery["acceptance"] = outcome
     recovery["status"] = "ACCEPTANCE_BREACH_PRIOR_API_RESTORED"
     return recovery
 
 
+def load_linked(args):
+    """One owner rollout comment authorises the rollout and a bounded recovery in this same run."""
+    manifest, rollout = load(args, operation="rollout")
+    recovery = LinkedRecoveryReceipt(
+        api=github_api, raw_manifest=rollout.raw, operation="recover",
+        promotion_pr=manifest["promotion_pr"], comment_id=args.approval_comment_id,
+        expires_at=args.expires_at, caller_sha=args.caller_sha,
+        run_id=os.environ["GITHUB_RUN_ID"], run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+    )
+    recovery.preflight()
+    return manifest, rollout, recovery
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("validate", "execute", "validate-rollback", "rollback"))
+    parser.add_argument("mode", choices=("validate", "execute", "validate-rollback", "rollback",
+                                         "validate-accepted", "execute-accepted"))
     parser.add_argument("--artifact-id", type=int, required=True)
     parser.add_argument("--artifact-run-id", type=int, required=True)
     parser.add_argument("--manifest-sha256", required=True)
@@ -426,6 +447,25 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.central_sha):
         raise UnsafeRollout("Central SHA is malformed")
+    if args.mode in {"validate-accepted", "execute-accepted"}:
+        from api_only_acceptance import CloudWatchProbe
+        manifest, rollout, recovery = load_linked(args)
+        if "acceptance" not in manifest:
+            raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
+        if args.mode == "validate-accepted":
+            print("Exact API-only artifact, acceptance section and unused linked approval verified")
+            return
+        if args.report is None:
+            raise UnsafeRollout("Private execution report path is required")
+        aws = ApiAws()
+        report = execute_with_acceptance(
+            manifest, rollout, recovery, aws,
+            CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()))
+        with args.report.open("x", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        print(report["status"])
+        return
     operation = "recover" if args.mode in {"validate-rollback", "rollback"} else "rollout"
     manifest, receipt = load(args, operation=operation)
     if args.mode in {"validate", "validate-rollback"}:

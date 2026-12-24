@@ -73,3 +73,63 @@ def run_acceptance(acceptance, probe: Probe, *, sleep=time.sleep, clock=time.mon
         if clock() - start >= acceptance["window_seconds"]:
             return {"accepted": True, "breaches": [], "samples": samples}
         sleep(acceptance["interval_seconds"])
+
+
+LOG_GROUP = "/synergie/fieldzilla/production/api"
+DB_INSTANCE = "fieldzilla-production"
+SAMPLE_SECONDS = 300
+
+
+class CloudWatchProbe:
+    """Read-only production measurements through the bounded AWS adapter. Any failure raises (fail closed)."""
+
+    def __init__(self, aws, *, target_group, started_at, now=time.time, sleep=time.sleep):
+        self.aws, self.target_group, self.started_at = aws, target_group, int(started_at)
+        self.now, self.sleep = now, sleep
+
+    def _insights(self, query, start, end):
+        started = self.aws("logs", "start-query", {
+            "logGroupName": LOG_GROUP, "startTime": start, "endTime": end, "queryString": query})
+        query_id = started.get("queryId")
+        if not isinstance(query_id, str):
+            raise UnsafeRollout("Log query did not start")
+        for _ in range(40):
+            result = self.aws("logs", "get-query-results", {"queryId": query_id})
+            if result.get("status") == "Complete":
+                rows = result.get("results", [])
+                return {f["field"]: f["value"] for f in rows[0]} if rows else {}
+            if result.get("status") in {"Failed", "Cancelled", "Timeout"}:
+                break
+            self.sleep(3)
+        raise UnsafeRollout("Log query did not complete")
+
+    @staticmethod
+    def _number(row, key):
+        try:
+            return float(row[key])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def __call__(self):
+        end = int(self.now())
+        start = max(self.started_at, end - SAMPLE_SECONDS)
+        http = self._insights(
+            'filter event="http.request" | stats sum(status >= 500) as e5, pct(duration_ms, 95) as p95',
+            start, end)
+        errors = self._insights('filter level="ERROR" | stats count(*) as n', start, end)
+        cpu = self.aws("cloudwatch", "get-metric-statistics", {
+            "Namespace": "AWS/RDS", "MetricName": "CPUUtilization",
+            "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": DB_INSTANCE}],
+            "StartTime": start, "EndTime": end, "Period": 60, "Statistics": ["Maximum"]})
+        points = [p.get("Maximum") for p in cpu.get("Datapoints", []) if isinstance(p.get("Maximum"), (int, float))]
+        health = self.aws("elbv2", "describe-target-health", {"TargetGroupArn": self.target_group})
+        healthy = sum(1 for t in health.get("TargetHealthDescriptions", [])
+                      if t.get("TargetHealth", {}).get("State") == "healthy")
+        p95 = self._number(http, "p95")
+        return {
+            "http_5xx": self._number(http, "e5"),
+            "error_log_lines": self._number(errors, "n") if errors else 0,
+            "healthy_targets": healthy,
+            "p95_seconds": None if p95 is None else p95 / 1000.0,
+            "db_cpu_percent": max(points) if points else None,
+        }
