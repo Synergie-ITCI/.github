@@ -60,6 +60,7 @@ class ApprovalReceipt:
         self.run = run_id
         self.digest = manifest_digest(raw_manifest)
         self.marker = f"fieldzilla-application-approval:{comment_id}"
+        self.comment_operation = operation  # the words the owner wrote in the comment
         self.receipt_id: int | None = None
 
     def _existing(self) -> list[dict[str, Any]]:
@@ -95,7 +96,7 @@ class ApprovalReceipt:
             raise ValueError("Execution approval comment identity/association differs")
         verify_comment(
             comment,
-            operation=self.operation,
+            operation=self.comment_operation,
             raw_manifest=self.raw,
             promotion_pr=self.pr,
             expires_at=self.expiry,
@@ -146,3 +147,51 @@ class ApprovalReceipt:
         self.receipt_id = identity
         self.verify()
         return identity
+
+
+class LinkedRecoveryReceipt(ApprovalReceipt):
+    """Recovery authorised by the owner's single rollout comment, bounded to the same run.
+
+    No second comment exists. The owner's `operation=rollout` comment names the exact manifest bytes,
+    which carry the only permitted recovery target. Recovery has its own one-use marker, may be consumed
+    at most once, and only while the rollout record of THIS run exists for the same manifest and caller.
+    """
+
+    def __init__(self, **kwargs):
+        if kwargs.get("operation") != "recover":
+            raise ValueError("Linked recovery is only for the recover operation")
+        super().__init__(**kwargs)
+        self.comment_operation = "rollout"
+        self.base_marker = self.marker
+        self.marker = self.base_marker + ":recover"
+
+    def _rollout_record(self):
+        found = []
+        for page in range(1, 101):
+            rows = self.api(
+                f"repos/{REPOSITORY}/deployments?environment={ENVIRONMENT}&per_page=100&page={page}"
+            )
+            if not isinstance(rows, list):
+                raise TypeError("Approval deployment history unavailable")
+            found.extend(
+                row for row in rows if payload_of(row).get("authorization") == self.base_marker
+            )
+            if len(rows) < 100:
+                break
+        else:
+            raise ValueError("Approval deployment history too large to prove uniqueness")
+        if len(found) != 1:
+            raise ValueError("Recovery requires exactly one consumed rollout approval")
+        payload = payload_of(found[0])
+        if (
+            payload.get("operation") != "rollout"
+            or payload.get("manifest_sha256") != self.digest
+            or payload.get("caller_sha") != self.caller
+            or payload.get("run_id") != self.run
+            or payload.get("run_attempt") != 1
+        ):
+            raise ValueError("Recovery is not bound to this run's rollout")
+
+    def verify(self):
+        self._rollout_record()
+        return super().verify()
