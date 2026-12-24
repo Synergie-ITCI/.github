@@ -146,8 +146,12 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "api_task_arn", "old_host", "new_host",
     }
     generic = is_generic(manifest)
-    _require(set(manifest) == (required | GENERIC_FIELDS if generic else required),
-             "API-only manifest fields differ")
+    allowed = (required | GENERIC_FIELDS) if generic else required
+    if generic and "acceptance" in manifest:
+        allowed = allowed | {"acceptance"}
+        from api_only_acceptance import validate_acceptance
+        validate_acceptance(manifest["acceptance"])
+    _require(set(manifest) == allowed, "API-only manifest fields differ")
     release = manifest.get("promotion_pr")
     releases = _legacy_releases()
     if generic:

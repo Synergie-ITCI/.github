@@ -394,6 +394,24 @@ def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
     raise UnsafeRollout("Prior API target did not become healthy; inspect ECS state")
 
 
+def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep):
+    """Deploy, measure, and on breach restore only the manifest's prior API target, once."""
+    from api_only_acceptance import run_acceptance
+    acceptance = manifest.get("acceptance")
+    if acceptance is None:
+        raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
+    report = execute(manifest, rollout_receipt, aws, sleep=sleep)
+    outcome = run_acceptance(acceptance, probe, sleep=sleep)
+    report["acceptance"] = outcome
+    if outcome["accepted"]:
+        report["status"] = "API_RUNTIME_ACCEPTED_WITHIN_APPROVED_THRESHOLDS"
+        return report
+    recovery = execute_rollback(manifest, recovery_receipt, aws, sleep=sleep)
+    recovery["acceptance"] = outcome
+    recovery["status"] = "ACCEPTANCE_BREACH_PRIOR_API_RESTORED"
+    return recovery
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("validate", "execute", "validate-rollback", "rollback"))
