@@ -1,0 +1,117 @@
+"""Release binder: writes the one release-specific IAM statement from an owner-approved manifest.
+
+The deploy role's policy is a fixed static base (api_only_static_policy.json, reviewed in code) plus exactly
+one statement, RELEASE_SID, that names the promotion PR and source SHA and expires with the owner's approval.
+This module renders that statement, refuses to touch a role whose existing policy is not exactly
+static-base + (at most) one earlier RELEASE_SID statement, writes, reads back and returns an audit record.
+It has no deploy, trust, boundary or other-role capability; its caller must have verified the owner
+approval (ApprovalReceipt.verify, never consume) before calling bind().
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from datetime import datetime, timedelta, UTC
+from pathlib import Path
+
+RELEASE_SID = "RegisterOnlyExactApiSource"
+POLICY_NAME = "FieldzillaPr1026ApiOnlyDeploy"
+ROLE_NAME = "SynergieFieldzillaProductionApiOnlyDeploy"
+ACCOUNT = "918870682888"
+RESOURCE = f"arn:aws:ecs:ap-south-1:{ACCOUNT}:task-definition/fieldzilla-production-api:*"
+STATIC = Path(__file__).with_name("api_only_static_policy.json")
+SHA = re.compile(r"[0-9a-f]{40}")
+MAX_WINDOW = timedelta(hours=2)
+
+
+class BinderRefusal(Exception):
+    pass
+
+
+def static_statements():
+    doc = json.loads(STATIC.read_text())
+    return doc["Statement"]
+
+
+def render_binding(manifest, expires_at, *, now=None):
+    """The single release statement, derived only from the approved manifest and the approval expiry."""
+    pr, source, head = manifest.get("promotion_pr"), manifest.get("source_sha"), manifest.get("head_sha")
+    if type(pr) is not int or pr < 1 or not isinstance(source, str) or not SHA.fullmatch(source) or source != head:
+        raise BinderRefusal("Manifest release identity is malformed")
+    expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    now = now or datetime.now(UTC)
+    if expiry.utcoffset() is None or not now < expiry <= now + MAX_WINDOW:
+        raise BinderRefusal("Approval expiry must be in the future and within two hours")
+    return {
+        "Sid": RELEASE_SID,
+        "Effect": "Allow",
+        "Action": "ecs:RegisterTaskDefinition",
+        "Resource": RESOURCE,
+        "Condition": {
+            "BoolIfExists": {"ecs:privileged": "false"},
+            "StringEquals": {
+                "aws:RequestTag/environment": "production",
+                "aws:RequestTag/promotion-pr": str(pr),
+                "aws:RequestTag/source-sha": source,
+            },
+            "DateLessThan": {"aws:CurrentTime": expiry.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        },
+    }
+
+
+def _canon(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def check_existing(policy_document):
+    """The live policy must be exactly the static base plus at most one earlier release statement."""
+    if not isinstance(policy_document, dict) or policy_document.get("Version") != "2012-10-17":
+        raise BinderRefusal("Live policy document is malformed")
+    statements = policy_document.get("Statement")
+    if not isinstance(statements, list):
+        raise BinderRefusal("Live policy statements are malformed")
+    others = [s for s in statements if s.get("Sid") != RELEASE_SID]
+    releases = [s for s in statements if s.get("Sid") == RELEASE_SID]
+    if len(releases) > 1:
+        raise BinderRefusal("Live policy holds more than one release statement")
+    if sorted(map(_canon, others)) != sorted(map(_canon, static_statements())):
+        raise BinderRefusal("Live policy differs from the reviewed static base")
+    return releases[0] if releases else None
+
+
+def bind(aws, manifest, expires_at, *, now=None):
+    """Verify state, write the binding, read it back. `aws` is a callable (service, action, request)->dict."""
+    statement = render_binding(manifest, expires_at, now=now)
+    before = aws("iam", "get-role-policy", {"RoleName": ROLE_NAME, "PolicyName": POLICY_NAME})
+    previous = check_existing(before.get("PolicyDocument"))
+    document = {"Version": "2012-10-17", "Statement": copy.deepcopy(static_statements()) + [statement]}
+    aws("iam", "put-role-policy", {
+        "RoleName": ROLE_NAME, "PolicyName": POLICY_NAME, "PolicyDocument": json.dumps(document),
+    })
+    after = aws("iam", "get-role-policy", {"RoleName": ROLE_NAME, "PolicyName": POLICY_NAME})
+    if _canon(after.get("PolicyDocument")) != _canon(document):
+        raise BinderRefusal("Read-back differs from the written binding")
+    return {
+        "role": ROLE_NAME, "policy": POLICY_NAME, "promotion_pr": manifest["promotion_pr"],
+        "source_sha": manifest["source_sha"], "expires_at": expires_at,
+        "previous_release_statement": previous,
+        "before_sha256": hashlib.sha256(_canon(before["PolicyDocument"]).encode()).hexdigest(),
+        "after_sha256": hashlib.sha256(_canon(document).encode()).hexdigest(),
+    }
+
+
+def assert_binding_current(aws, manifest, *, now=None):
+    """Deploy-side preflight: the live binding is exactly this manifest's and still in its window."""
+    live = aws("iam", "get-role-policy", {"RoleName": ROLE_NAME, "PolicyName": POLICY_NAME})
+    release = check_existing(live.get("PolicyDocument"))
+    if release is None:
+        raise BinderRefusal("No release binding is present")
+    cond = release["Condition"]
+    expires = cond["DateLessThan"]["aws:CurrentTime"]
+    expected = render_binding(manifest, expires, now=(now or datetime.now(UTC)))
+    if _canon(release) != _canon(expected):
+        raise BinderRefusal("Live release binding is not this manifest's")
+    return expires
