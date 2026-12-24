@@ -73,7 +73,7 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Extra manifest facts a generic release must state; each is re-read from live AWS
 # and GitHub by preflight()/verify_source() and bound by the one-use owner receipt.
-GENERIC_FIELDS = {"admin_host", "worker_host", "prior_source_sha"}
+GENERIC_FIELDS = {"admin_host", "worker_host", "prior_source_sha", "worker_source_sha"}
 
 
 def is_generic(manifest: dict[str, Any]) -> bool:
@@ -98,13 +98,14 @@ def _validate_generic(manifest: dict[str, Any]) -> None:
     pr = manifest["promotion_pr"]
     _require(isinstance(pr, int) and not isinstance(pr, bool) and pr > 0,
              "Promotion PR is malformed")
-    for key in ("head_sha", "source_sha", "prior_source_sha"):
+    for key in ("head_sha", "source_sha", "prior_source_sha", "worker_source_sha"):
         _require(isinstance(manifest[key], str) and _SHA.fullmatch(manifest[key]) is not None,
                  f"{key} is not a full commit SHA")
     # The production image tag published for a reviewed head is that head.
     _require(manifest["source_sha"] == manifest["head_sha"],
              "Image tag must be the reviewed head")
-    _require(manifest["prior_source_sha"] != manifest["head_sha"],
+    _require(manifest["worker_source_sha"] != manifest["head_sha"]
+             and manifest["prior_source_sha"] != manifest["head_sha"],
              "Replacement must differ from the running source")
     for key in ("api_digest", "prior_api_digest", "admin_digest", "worker_digest"):
         _require(isinstance(manifest[key], str) and _DIGEST.fullmatch(manifest[key]) is not None,
@@ -244,7 +245,8 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE,
-                     prior_digest: str | None = None) -> dict[str, Any]:
+                     prior_digest: str | None = None,
+                     worker_digest: str | None = None) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
     _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE, DASHBOARD_MERGE}
              or _SHA.fullmatch(candidate_tag) is not None,
@@ -340,18 +342,23 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     }).get("imageDetails", [])
     _require(len(images) == 1 and candidate_tag in images[0].get("imageTags", []),
              "Exact reviewed merge image is unavailable")
-    prior_tags: set[str] = set()
-    if prior_digest is not None:
-        # The running API image's own immutable tags prove which source it was built from.
-        running = aws("ecr", "describe-images", {
+    def tags_of(digest: str, what: str) -> set[str]:
+        # Registry tags are immutable in the production repository; reading them back
+        # by digest (not only digest-by-tag) proves tag and digest name one image.
+        rows = aws("ecr", "describe-images", {
             "repositoryName": "synergie/fieldzilla/production/api",
-            "imageIds": [{"imageDigest": prior_digest}],
+            "imageIds": [{"imageDigest": digest}],
         }).get("imageDetails", [])
-        _require(len(running) == 1 and running[0].get("imageDigest") == prior_digest,
-                 "Running API image is not in the registry")
-        prior_tags = set(running[0].get("imageTags", []))
+        _require(len(rows) == 1 and rows[0].get("imageDigest") == digest,
+                 f"{what} image is not in the registry")
+        return set(rows[0].get("imageTags", []))
+
+    prior_tags = tags_of(prior_digest, "Running API") if prior_digest is not None else set()
+    worker_tags = tags_of(worker_digest, "Running Worker") if worker_digest is not None else set()
+    candidate_tags = (tags_of(images[0].get("imageDigest"), "Candidate API")
+                      if prior_digest is not None else set())
     return {
-        "prior_tags": prior_tags,
+        "prior_tags": prior_tags, "worker_tags": worker_tags, "candidate_tags": candidate_tags,
         "container_instances": set(arns), "services": by_name,
         "tasks": tasks, "api_target_health": api_health,
         "api_target_host": api_host, "admin_target_health": admin_health,
@@ -412,6 +419,10 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     if is_generic(manifest):
         _require(manifest["prior_source_sha"] in snapshot.get("prior_tags", set()),
                  "Running API image was not built from the stated prior source")
+        _require(manifest["worker_source_sha"] in snapshot.get("worker_tags", set()),
+                 "Running Worker image was not built from the stated source")
+        _require(manifest["source_sha"] in snapshot.get("candidate_tags", set()),
+                 "Candidate image digest does not carry the reviewed head tag")
     _require(snapshot.get("candidate_digest") == manifest["api_digest"]
              and snapshot.get("candidate_tag") == manifest["source_sha"],
              "Published API candidate provenance differs")

@@ -13,7 +13,9 @@ import api_only_rollout as rollout  # noqa: E402
 import api_only_runner as runner  # noqa: E402
 from test_fieldzilla_pr1007_api_only import fixture  # noqa: E402
 
-HEAD, BASE, MERGE, PRIOR_SRC, CALLER = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40)
+HEAD, BASE, MERGE, PRIOR_SRC, CALLER, WORKER_SRC = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40, "6" * 40)
+CONTEXTS = ("pr-qa / Pull Request Quality Assurance", "Architecture Governance",
+            "Architecture Governance (code-level tenant filters, superuser)")
 NEW_DIGEST, OLD_DIGEST = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 PR = 4321
 
@@ -23,7 +25,7 @@ def generic_fixture():
     manifest.update({
         "promotion_pr": PR, "head_sha": HEAD, "source_sha": HEAD,
         "api_digest": NEW_DIGEST, "prior_api_digest": OLD_DIGEST,
-        "prior_source_sha": PRIOR_SRC,
+        "prior_source_sha": PRIOR_SRC, "worker_source_sha": WORKER_SRC,
         "admin_host": manifest["old_host"], "worker_host": manifest["new_host"],
     })
     snapshot["services"][rollout.API]["deploymentConfiguration"] = {
@@ -34,15 +36,22 @@ def generic_fixture():
         snapshot["tasks"][name]["containers"][0]["imageDigest"] = manifest[f"{prefix}_digest"]
     snapshot["tasks"][rollout.WORKER]["containerInstanceArn"] = manifest["new_host"]
     snapshot.update({"candidate_tag": HEAD, "candidate_digest": NEW_DIGEST,
-                     "prior_tags": {PRIOR_SRC}})
+                     "prior_tags": {PRIOR_SRC}, "worker_tags": {WORKER_SRC},
+                     "candidate_tags": {HEAD}})
     prior["containerDefinitions"][0]["image"] = rollout.API_REPOSITORY + "@" + OLD_DIGEST
     return manifest, snapshot, prior
 
 
-def github(overrides=None, files=None, checks="success", span_status="ahead",
-           main_status="ahead", parents=None, trees=("t", "t")):
+def github(overrides=None, files=None, worker_files=None, checks=None, span_status="ahead",
+           main_status="ahead", parents=None, trees=("t", "t"), contexts=CONTEXTS):
     pr = {"state": "closed", "merged": True, "merge_commit_sha": MERGE,
           "base": {"ref": "main", "sha": BASE}, "head": {"sha": HEAD}, **(overrides or {})}
+    default = {"id": 10, "head_sha": HEAD, "status": "completed", "conclusion": "success",
+               "app": {"slug": "github-actions"}}
+    runs = checks if checks is not None else [{**default, "name": n} for n in CONTEXTS]
+
+    def listing(names):
+        return [{"filename": f} for f in names]
 
     def api(path):
         if path.endswith(f"/pulls/{PR}"):
@@ -55,12 +64,19 @@ def github(overrides=None, files=None, checks="success", span_status="ahead",
         if f"/compare/{MERGE}...{CALLER}" in path:
             return {"status": main_status}
         if f"/compare/{PRIOR_SRC}...{HEAD}" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            names = files or ["apps/api/app/modules/reporting/repository.py"]
             return {"status": span_status, "total_commits": 7,
-                    "files": [{"filename": f} for f in (files or ["apps/api/app/x.py"])]}
+                    "files": listing(names[(page - 1) * 100: page * 100])}
+        if f"/compare/{WORKER_SRC}...{HEAD}" in path:
+            names = worker_files or ["apps/api/app/modules/reporting/repository.py"]
+            return {"status": "ahead", "total_commits": 2, "files": listing(names)}
+        if path.endswith("/rules/branches/main"):
+            return [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": c} for c in contexts]}}]
         if "/check-runs" in path:
-            return {"total_count": 2, "check_runs": [
-                {"name": n, "head_sha": HEAD, "status": "completed", "conclusion": checks, "id": 1}
-                for n in ("Architecture Governance", "pr-qa / Pull Request Quality Assurance")]}
+            page = int(path.rsplit("page=", 1)[1])
+            return {"check_runs": runs[(page - 1) * 100: page * 100]}
         raise AssertionError(path)
     return api
 
@@ -106,6 +122,8 @@ class GenericManifestTests(unittest.TestCase):
         manifest, snapshot, _ = generic_fixture()
         cases = []
         changed = copy.deepcopy(snapshot); changed["prior_tags"] = {"7" * 40}; cases.append(changed)
+        changed = copy.deepcopy(snapshot); changed["worker_tags"] = {"7" * 40}; cases.append(changed)
+        changed = copy.deepcopy(snapshot); changed["candidate_tags"] = {"7" * 40}; cases.append(changed)
         changed = copy.deepcopy(snapshot); changed["candidate_digest"] = "sha256:" + "c" * 64; cases.append(changed)
         changed = copy.deepcopy(snapshot); changed["candidate_tag"] = "8" * 40; cases.append(changed)
         changed = copy.deepcopy(snapshot)
@@ -133,6 +151,16 @@ class GenericSourceTests(unittest.TestCase):
         self.verify()
 
     def test_every_evidence_failure_is_rejected(self):
+        ok = {"id": 10, "head_sha": HEAD, "status": "completed", "conclusion": "success",
+              "app": {"slug": "github-actions"}}
+        def runs(**changes):
+            rows = [{**ok, "name": n} for n in CONTEXTS]
+            rows[0] = {**rows[0], **changes}
+            return rows
+        stale = runs() + [{**ok, "name": CONTEXTS[0], "id": 11, "status": "in_progress",
+                           "conclusion": None}]
+        failed_later = runs() + [{**ok, "name": CONTEXTS[1], "id": 11, "conclusion": "failure"}]
+        old_fail_new_ok = [{**ok, "name": CONTEXTS[0], "id": 5, "conclusion": "failure"}] + runs(id=6)
         cases = {
             "unmerged": dict(overrides={"merged": False}),
             "open": dict(overrides={"state": "open"}),
@@ -146,12 +174,53 @@ class GenericSourceTests(unittest.TestCase):
             "alembic": dict(files=["apps/api/alembic/versions/20261224_0111_x.py"]),
             "sql": dict(files=["apps/api/app/schema.sql"]),
             "migrations dir": dict(files=["db/migrations/1.py"]),
-            "checks": dict(checks="failure"),
-            "truncated": dict(files=[f"apps/api/app/f{i}.py" for i in range(300)]),
+            "orm model": dict(files=["apps/api/app/modules/reporting/models.py"]),
+            "orm model package": dict(files=["apps/api/app/modules/cases/models/base.py"]),
+            "startup": dict(files=["apps/api/app/main.py"]),
+            "core config": dict(files=["apps/api/app/core/config.py"]),
+            "dependencies": dict(files=["apps/api/pyproject.toml"]),
+            "image recipe": dict(files=["apps/api/Dockerfile"]),
+            "queue contract not in worker": dict(worker_files=["apps/api/app/modules/outbox/handlers.py"]),
+            "worker loop not in worker": dict(worker_files=["apps/api/app/worker/loop.py"]),
+            "worker mapping": dict(worker_files=["apps/api/app/modules/outbox/models.py"]),
+            "check failure": dict(checks=runs(conclusion="failure")),
+            "tenant check missing": dict(checks=runs()[:2]),
+            "check from another app": dict(checks=runs(app={"slug": "someone-else"})),
+            "check for another head": dict(checks=runs(head_sha="9" * 40)),
+            "newer pending run": dict(checks=stale),
+            "newer failing run": dict(checks=failed_later),
+            "older failure but newest ok still pending elsewhere": dict(
+                checks=old_fail_new_ok + [{**ok, "name": CONTEXTS[2], "id": 12, "status": "queued",
+                                           "conclusion": None}]),
+            "policy unavailable": dict(contexts=()),
+            "policy lacks governance": dict(contexts=("pr-qa / Pull Request Quality Assurance",)),
         }
         for name, kw in cases.items():
             with self.assertRaises(rollout.UnsafeRollout, msg=name):
                 self.verify(**kw)
+
+    def test_rename_away_from_a_protected_path_is_rejected(self):
+        manifest, _, _ = generic_fixture()
+        api = github()
+        original = api
+
+        def renamed(path):
+            reply = original(path)
+            if f"/compare/{PRIOR_SRC}...{HEAD}" in path:
+                reply = {**reply, "files": [{"filename": "apps/api/app/x.py",
+                                             "previous_filename": "apps/api/app/modules/a/models.py"}]}
+            return reply
+        with patch.object(runner, "github_api", renamed):
+            with self.assertRaises(rollout.UnsafeRollout):
+                runner.verify_source(manifest, CALLER)
+
+    def test_more_than_one_page_of_files_is_read_not_truncated(self):
+        many = [f"apps/mobile/f{i}.ts" for i in range(150)] + ["apps/api/alembic/versions/x.py"]
+        with self.assertRaises(rollout.UnsafeRollout):
+            self.verify(files=many)
+        self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(150)])
+        with self.assertRaises(rollout.UnsafeRollout):
+            self.verify(files=[f"apps/mobile/f{i}.ts" for i in range(300)])
 
 
 class NoPerReleaseCodeTests(unittest.TestCase):

@@ -67,6 +67,42 @@ class ApiAws:
 
 
 MIGRATION_PATH = re.compile(r"(^|/)(alembic|migrations?)/|\.sql$", re.IGNORECASE)
+# Anything the running code and the schema share: ORM mappings, startup/configuration,
+# schema readiness, dependencies and the container recipe. Old and new API tasks and
+# the Worker must see the same mappings, so none may differ in either comparison.
+SHARED_PATH = re.compile(
+    r"^apps/api/(app/main\.py|app/core/|app/modules/[^/]+/models(\.py|/)|app/shared/"
+    r"|pyproject\.toml|Dockerfile|requirements[^/]*\.txt)")
+# The queue contract and the Worker itself: the unchanged Worker must already contain
+# every change to them, so none may differ between its source and the candidate.
+QUEUE_PATH = re.compile(r"^apps/api/app/(modules/outbox/|worker/)")
+# Required status checks are read from the protected main ruleset, not hardcoded.
+
+
+def compare_files(base, head):
+    """Bounded, fully paged compare; any doubt about completeness is a rejection."""
+    files, commits = [], None
+    for page in range(1, 4):
+        span = github_api(f"repos/{REPOSITORY}/compare/{base}...{head}?per_page=100&page={page}")
+        if span.get("status") != "ahead":
+            raise UnsafeRollout("Running source is not an ancestor of the candidate")
+        commits = span.get("total_commits", 10**6)
+        rows = span.get("files", [])
+        files.extend(rows)
+        if len(rows) < 100:
+            break
+    else:
+        raise UnsafeRollout("Source comparison exceeds the bounded file count")
+    if commits > 250:
+        raise UnsafeRollout("Source comparison exceeds the bounded commit count")
+    return files
+
+
+def _paths(files):
+    for row in files:
+        for key in ("filename", "previous_filename"):
+            if row.get(key):
+                yield row[key]
 
 
 def verify_generic_source(manifest, caller_sha):
@@ -74,10 +110,13 @@ def verify_generic_source(manifest, caller_sha):
 
     Everything the legacy table hardcodes is read from GitHub: the promotion PR
     must be merged by a two-parent merge whose tree equals the reviewed head, the
-    head needs the required checks, the merge must be on main, and nothing the
-    database depends on may differ between the source the running API image was
-    built from and the candidate (no migration or SQL file), so old and new API
-    tasks, and the Worker, can run side by side against the same schema."""
+    complete required check set of main must be current successes on that head and
+    the merge must be on main. For mixed-version operation, between the source of
+    the running API image and the candidate nothing the schema or startup depends on
+    may differ (migrations, SQL, ORM mappings, configuration, dependencies, image
+    recipe), and between the source of the running Worker and the candidate nothing
+    it depends on may differ either (the above plus the queue contract and the Worker).
+    The unchanged Worker therefore already contains every queue and mapping change."""
     promotion_pr, head_sha = manifest["promotion_pr"], manifest["head_sha"]
     pr = github_api(f"repos/{REPOSITORY}/pulls/{promotion_pr}")
     merge_sha, base_sha = pr.get("merge_commit_sha"), pr.get("base", {}).get("sha")
@@ -94,31 +133,53 @@ def verify_generic_source(manifest, caller_sha):
     onto_main = github_api(f"repos/{REPOSITORY}/compare/{merge_sha}...{caller_sha}")
     if onto_main.get("status") not in {"ahead", "identical"}:
         raise UnsafeRollout("Reviewed merge is not on the protected main caller")
-    span = github_api(
-        f"repos/{REPOSITORY}/compare/{manifest['prior_source_sha']}...{head_sha}?per_page=100"
-    )
-    files = span.get("files", [])
-    if (span.get("status") != "ahead" or span.get("total_commits", 10**6) > 250
-            or len(files) >= 300):
-        raise UnsafeRollout("Running source is not a bounded ancestor of the candidate")
-    if any(MIGRATION_PATH.search(row.get("filename", "")) or
-           MIGRATION_PATH.search(row.get("previous_filename", "")) for row in files):
-        raise UnsafeRollout("Schema or SQL change between running source and candidate")
-    _require_checks(head_sha)
+    api_span = list(_paths(compare_files(manifest["prior_source_sha"], head_sha)))
+    worker_span = list(_paths(compare_files(manifest["worker_source_sha"], head_sha)))
+    for path in api_span + worker_span:
+        if MIGRATION_PATH.search(path) or SHARED_PATH.search(path):
+            raise UnsafeRollout("Schema, mapping, startup or dependency change blocks overlap")
+    for path in worker_span:
+        if QUEUE_PATH.search(path):
+            raise UnsafeRollout("Queue or Worker change is not in the running Worker")
+    require_current_checks(head_sha)
 
 
-def _require_checks(head_sha):
-    checks = github_api(f"repos/{REPOSITORY}/commits/{head_sha}/check-runs?per_page=100")
-    if checks.get("total_count", 0) > 100:
+def required_contexts():
+    """The complete required status-check policy of main, read live (never a subset)."""
+    rules = github_api(f"repos/{REPOSITORY}/rules/branches/main")
+    contexts = {check.get("context")
+                for rule in rules if rule.get("type") == "required_status_checks"
+                for check in rule.get("parameters", {}).get("required_status_checks", [])}
+    if not contexts or None in contexts or "Architecture Governance" not in contexts:
+        raise UnsafeRollout("Required check policy of main is unavailable or incomplete")
+    return contexts
+
+
+def require_current_checks(head_sha):
+    """Every required check: newest run for the exact head, from GitHub Actions, completed
+    successfully, with no newer or concurrent run pending or failing."""
+    contexts = required_contexts()
+    rows = []
+    for page in range(1, 6):
+        reply = github_api(
+            f"repos/{REPOSITORY}/commits/{head_sha}/check-runs?per_page=100&page={page}")
+        batch = reply.get("check_runs", [])
+        rows.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
         raise UnsafeRollout("Exact-head check history is too large to prove PASS")
-    runs = checks.get("check_runs", [])
-    for name in ("Architecture Governance", "pr-qa / Pull Request Quality Assurance"):
-        matching = [row for row in runs if row.get("name") == name
-                    and row.get("head_sha") == head_sha]
-        latest = max(matching, key=lambda row: (row.get("completed_at") or "", row.get("id") or 0),
-                     default={})
-        if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-            raise UnsafeRollout("Exact-head governance or QA is not successful")
+    for name in contexts:
+        named = [row for row in rows if row.get("name") == name]
+        if not named or any(row.get("head_sha") != head_sha
+                            or row.get("app", {}).get("slug") != "github-actions"
+                            for row in named):
+            raise UnsafeRollout(f"Required check '{name}' is missing or not from GitHub Actions")
+        newest = max(named, key=lambda row: row.get("id") or 0)
+        if newest.get("status") != "completed" or newest.get("conclusion") != "success":
+            raise UnsafeRollout(f"Newest run of required check '{name}' is not a success")
+        if any(row.get("status") != "completed" for row in named):
+            raise UnsafeRollout(f"A run of required check '{name}' is still pending")
 
 
 def verify_source(manifest=None, caller_sha=None):
@@ -198,8 +259,10 @@ def load(args, operation="rollout"):
 
 def snap(aws, manifest):
     """Generic releases also prove which source the running API image was built from."""
+    generic = is_generic(manifest)
     return collect_snapshot(aws, manifest["source_sha"],
-                            manifest["prior_api_digest"] if is_generic(manifest) else None)
+                            manifest["prior_api_digest"] if generic else None,
+                            manifest["worker_digest"] if generic else None)
 
 
 def check_writers(aws, manifest):
