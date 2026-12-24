@@ -93,7 +93,7 @@ class ReleasePinTests(unittest.TestCase):
             release, entry = resolve_consumer_release(self.manifest, "Synergie-ITCI/csr-intelligence-engine")
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
         verify.assert_called_once()
-        self.assertEqual(self.manifest["consumer_release_selection"]["default"]["release"], "pr-qa-v1-rc216")
+        self.assertEqual(self.manifest["consumer_release_selection"]["default"]["release"], "pr-qa-v1-rc598")
 
     def test_fieldzilla_uses_the_central_selection_like_every_repository(self):
         fieldzilla = "Synergie-ITCI/programme-management-platform"

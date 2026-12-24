@@ -2,7 +2,7 @@
   "version": 1,
   "repository": "Synergie-ITCI/.github",
   "consumer_release_selection": {
-    "default": {"release": "pr-qa-v1-rc216", "commit": "300758cbf29384909a0b5027719242689a26698f"},
+    "default": {"release": "pr-qa-v1-rc598", "commit": "85e37fd42dca3cd89e5e515d7fa9c9795f734e79"},
     "repositories": {
       "Synergie-ITCI/BDPP": {"release": "pr-qa-v1-rc218", "commit": "ec03dcee66773539100b286afe530f6700c0bd50"},
       "Synergie-ITCI/Castrol": {"release": "pr-qa-v1-rc420", "commit": "f73e5ecbd9ffcfea2b4e90e3753826da7f4abff0"},
