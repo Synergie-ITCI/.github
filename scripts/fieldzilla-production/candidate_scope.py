@@ -68,9 +68,45 @@ def required_checks_pass(api, sha):
             raise ValueError(f"Required check '{name}' did not succeed on exact head {sha[:12]}")
 
 
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def verify_scope_baseline(manifest, *, api):
+    """Return the verified evidence baseline for a release whose own PR carries no change, else None.
+
+    A promotion can be a verified identical-tree merge whose reviewed change reached main earlier, so
+    base..source is empty. The scope is then derived from an explicit baseline instead: the exact commit
+    that is live in production. The baseline is bound into the manifest (and so the identity and the
+    owner receipt). It must be a strict ancestor of both the PR base and the protected main that
+    executes the run. A baseline that is missing, equal to the source, diverged or ahead is refused.
+    """
+    baseline = manifest.get("scope_baseline_sha")
+    if baseline is None:
+        return None
+    source, base, caller = manifest["application"]["source_sha"], manifest["base_sha"], manifest.get("caller_sha")
+    if not all(isinstance(v, str) and SHA.fullmatch(v) for v in (baseline, source, base, caller or "")):
+        raise ValueError("Scope baseline must be an exact commit")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(manifest.get("scope_baseline_api_digest"))):
+        raise ValueError("Scope baseline must name the exact production API image digest")
+    if baseline in {source, base}:
+        raise ValueError("Scope baseline must precede the release base")
+    for tip in (base, caller):
+        data = api(f"repos/{REPOSITORY}/compare/{baseline}...{tip}?per_page=1")
+        if (
+            not isinstance(data, dict)
+            or data.get("status") != "ahead"
+            or data.get("behind_by") not in (0, None)
+            or data.get("merge_base_commit", {}).get("sha") != baseline
+        ):
+            raise ValueError("Scope baseline is not a strict ancestor of the release base and protected main")
+    return baseline
+
+
 def verify_candidate_scope(manifest, *, api):
     """Derive and verify the candidate scope; return the record to be bound. Raise on anything unexplained."""
     number, source, base = manifest["promotion_pr"], manifest["application"]["source_sha"], manifest["base_sha"]
+    baseline = verify_scope_baseline(manifest, api=api)
+    start = baseline or base
     release = api(f"repos/{REPOSITORY}/pulls/{number}")
     if (
         release.get("head", {}).get("sha") != source
@@ -82,7 +118,7 @@ def verify_candidate_scope(manifest, *, api):
     own = {c.get("sha") for c in _commits(api, number)}
     found: dict[int, set[str]] = {}
     own_commits: set[str] = set()
-    for sha in candidate_commits(api, base, source):
+    for sha in candidate_commits(api, start, source):
         owners = api(f"repos/{REPOSITORY}/commits/{sha}/pulls")
         merged = [
             row for row in owners if isinstance(row, dict) and row.get("merged_at") and row.get("number") != number
@@ -100,13 +136,19 @@ def verify_candidate_scope(manifest, *, api):
         member_files |= set(record["files"])
         members.append(record)
     own_files = _files(api, number) if own_commits else set()
-    files = candidate_files(api, base, source)
+    files = candidate_files(api, start, source)
+    if baseline is not None and not files:
+        raise ValueError("Baseline scope derived no changed files")
     if files - member_files - own_files:
         raise ValueError("Candidate changes files that no approved member PR changed")
-    return {
+    record = {
         "release_pr": number, "base_sha": base, "source_sha": source,
         "own_commits": sorted(own_commits), "members": members, "files": sorted(files),
     }
+    if baseline is not None:
+        record["baseline_api_digest"] = manifest["scope_baseline_api_digest"]
+        record["baseline_sha"] = baseline  # absent otherwise, so existing release identities are unchanged
+    return record
 
 
 def _commits(api, number):

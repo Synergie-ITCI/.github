@@ -435,6 +435,17 @@ def verify_no_changed_sql(manifest, *, api):
             raise ValueError("Reviewed production migration bytes differ")
     elif scope not in {"production", "production-images"}:
         raise ValueError("Only image publication or the exact reviewed rollout may omit SQL review")
+    if manifest.get("scope_baseline_sha") is not None:
+        # The release PR itself carries no change: the changed files are those of the exact
+        # baseline..source span, read once and never truncated. No SQL or migration may be among them.
+        from candidate_scope import candidate_files, verify_scope_baseline
+
+        verify_scope_baseline(manifest, api=api)
+        names = candidate_files(api, manifest["scope_baseline_sha"], manifest["application"]["source_sha"])
+        if not names or any(not isinstance(n, str) or not n or len(n) > 1024 for n in names):
+            raise ValueError("Baseline changed-file evidence is empty or malformed")
+        if any(n.lower().endswith(".sql") or n.lower().startswith("apps/api/alembic/") for n in names):
+            raise ValueError("Changed SQL or migration requires exact SQL review")
     for page in range(1, 11):
         rows = api(
             f"repos/{REPOSITORY}/pulls/{manifest['promotion_pr']}/files"
@@ -442,7 +453,7 @@ def verify_no_changed_sql(manifest, *, api):
         )
         if not isinstance(rows, list) or len(rows) > 100:
             raise ValueError("Exact PR changed-file evidence is unavailable")
-        if page == 1 and not rows:
+        if page == 1 and not rows and manifest.get("scope_baseline_sha") is None:
             raise ValueError("Exact PR changed-file evidence is empty")
         for row in rows:
             if not isinstance(row, dict):
