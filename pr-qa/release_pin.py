@@ -167,20 +167,15 @@ def ruleset_config_fingerprint(snapshot: dict) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def approved_wildcard_policy(release: str, entry: dict, manifest: dict | None) -> dict:
-    namespace = (manifest or {}).get("tag_protection_policies", {}).get(
-        PROTECTION_MODE_WILDCARD_NAMESPACE, {}
-    )
-    minimum = namespace.get("min_release_number")
-    if type(minimum) is not int or release_number(release) < minimum:
-        raise ValueError("wildcard_namespace is not approved for this release number")
-    approved = namespace.get("approved_rulesets", [])
-    policy = next(
-        (item for item in approved if item.get("ruleset_id") == entry.get("ruleset_id")),
-        None,
-    )
-    if not isinstance(policy, dict):
-        raise ValueError("Wildcard ruleset is not approved by central policy")
+# Exact reviewed tag namespaces the central ruleset may protect. The FieldZilla executor
+# namespace was added on 24 Dec 2026; any other include list still fails closed.
+APPROVED_NAMESPACE_INCLUDES = (
+    ["refs/tags/pr-qa-v1-rc*"],
+    ["refs/tags/pr-qa-v1-rc*", "refs/tags/fieldzilla-exec-v*"],
+)
+
+
+def _valid_policy_entry(policy: dict) -> dict:
     snapshot = wildcard_policy_snapshot(policy)
     if (
         policy.get("config_fingerprint") != ruleset_config_fingerprint(snapshot)
@@ -190,13 +185,47 @@ def approved_wildcard_policy(release: str, entry: dict, manifest: dict | None) -
         or policy.get("repository_protected") is not False
         or policy.get("target") != "tag"
         or policy.get("enforcement") != "active"
-        or policy.get("include") != ["refs/tags/pr-qa-v1-rc*"]
+        or policy.get("include") not in APPROVED_NAMESPACE_INCLUDES
         or policy.get("exclude") != []
         or not {"update", "deletion"}.issubset(set(policy.get("rules", [])))
         or not policy.get("ruleset_updated_at")
     ):
         raise ValueError("Wildcard ruleset policy is invalid or insufficiently scoped")
     return policy
+
+
+def approved_wildcard_policy(release: str, entry: dict, manifest: dict | None) -> dict:
+    """The approved snapshot a release's recorded evidence names, or the current one without a timestamp.
+
+    Approved entries are history: exactly one per ruleset is marked `current` and the live ruleset
+    must equal it. An older release verifies only against its own approved snapshot, and only
+    while the current snapshot still protects its tag (checked by the caller).
+    """
+    namespace = (manifest or {}).get("tag_protection_policies", {}).get(
+        PROTECTION_MODE_WILDCARD_NAMESPACE, {}
+    )
+    minimum = namespace.get("min_release_number")
+    if type(minimum) is not int or release_number(release) < minimum:
+        raise ValueError("wildcard_namespace is not approved for this release number")
+    approved = [
+        item for item in namespace.get("approved_rulesets", [])
+        if isinstance(item, dict) and item.get("ruleset_id") == entry.get("ruleset_id")
+    ]
+    if not approved:
+        raise ValueError("Wildcard ruleset is not approved by central policy")
+    current = [item for item in approved if item.get("current") is True]
+    if len(current) != 1 or any(
+        item.get("current") not in (None, True, False) for item in approved
+    ):
+        raise ValueError("Wildcard ruleset must have exactly one current approved snapshot")
+    _valid_policy_entry(current[0])
+    wanted = entry.get("ruleset_updated_at")
+    if not wanted:
+        return current[0]
+    matches = [item for item in approved if same_timestamp(item.get("ruleset_updated_at"), wanted)]
+    if len(matches) != 1:
+        raise ValueError("Wildcard ruleset is not approved by central policy")
+    return _valid_policy_entry(matches[0])
 
 
 def github_json(path: str, *, repository: str = REPOSITORY) -> dict:
@@ -277,7 +306,8 @@ def verify_live_release(
         raise ValueError("Release tag does not resolve to registered commit")
     mode = protection_mode(release, entry)
     if mode == PROTECTION_MODE_WILDCARD_NAMESPACE:
-        policy = approved_wildcard_policy(release, entry, manifest)
+        evidence_policy = approved_wildcard_policy(release, entry, manifest)
+        policy = approved_wildcard_policy(release, {"ruleset_id": entry["ruleset_id"]}, manifest)
         ruleset = lookup(f"rulesets/{entry['ruleset_id']}")
         ref_conditions = ruleset.get("conditions", {}).get("ref_name", {})
         includes = ref_conditions.get("include", [])
@@ -316,8 +346,11 @@ def verify_live_release(
                 ruleset.get("updated_at"), policy["ruleset_updated_at"]
             ),
             "evidence_timestamp": same_timestamp(
-                entry.get("ruleset_updated_at"), policy["ruleset_updated_at"]
+                entry.get("ruleset_updated_at"), evidence_policy["ruleset_updated_at"]
             ),
+            "evidence_snapshot_covers_tag": any(
+                fnmatch.fnmatchcase(release_ref, pattern) for pattern in evidence_policy["include"]
+            ) and {"update", "deletion"}.issubset(set(evidence_policy["rules"])),
             "visible_bypass_empty": (
                 "bypass_actors" not in ruleset or ruleset["bypass_actors"] == []
             ),
