@@ -69,6 +69,74 @@ def _require(condition: bool, message: str) -> None:
         raise UnsafeRollout(message)
 
 
+_SHA = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# Extra manifest facts a generic release must state; each is re-read from live AWS
+# and GitHub by preflight()/verify_source() and bound by the one-use owner receipt.
+GENERIC_FIELDS = {"admin_host", "worker_host", "prior_source_sha", "worker_source_sha"}
+
+
+def is_generic(manifest: dict[str, Any]) -> bool:
+    """A release with no reviewed-in-code entry: everything comes from evidence."""
+    return manifest.get("promotion_pr") not in _legacy_releases()
+
+
+def _legacy_releases() -> dict[int, tuple[str, str, str, str]]:
+    return {
+        1007: (HEAD, MERGE, CANDIDATE_DIGEST, PRIOR_DIGEST),
+        1023: (OWNER_V3_HEAD, OWNER_V3_MERGE, OWNER_V3_CANDIDATE_DIGEST, OWNER_V3_PRIOR_DIGEST),
+        1026: (FILTER_HEAD, FILTER_MERGE, FILTER_API_DIGEST, FILTER_PRIOR_API_DIGEST),
+        1051: (PERFORMANCE_HEAD, PERFORMANCE_MERGE, PERFORMANCE_API_DIGEST, PERFORMANCE_PRIOR_API_DIGEST),
+        1059: (DASHBOARD_HEAD, DASHBOARD_MERGE, DASHBOARD_API_DIGEST, DASHBOARD_PRIOR_API_DIGEST),
+    }
+
+
+def _validate_generic(manifest: dict[str, Any]) -> None:
+    """Shape and relationships only. Every fact is proven elsewhere from evidence:
+    GitHub (verify_source), live ECS/ALB/ECR (preflight) and the one-use owner
+    receipt bound to these exact manifest bytes."""
+    pr = manifest["promotion_pr"]
+    _require(isinstance(pr, int) and not isinstance(pr, bool) and pr > 0,
+             "Promotion PR is malformed")
+    for key in ("head_sha", "source_sha", "prior_source_sha", "worker_source_sha"):
+        _require(isinstance(manifest[key], str) and _SHA.fullmatch(manifest[key]) is not None,
+                 f"{key} is not a full commit SHA")
+    # The production image tag published for a reviewed head is that head.
+    _require(manifest["source_sha"] == manifest["head_sha"],
+             "Image tag must be the reviewed head")
+    _require(manifest["worker_source_sha"] != manifest["head_sha"]
+             and manifest["prior_source_sha"] != manifest["head_sha"],
+             "Replacement must differ from the running source")
+    for key in ("api_digest", "prior_api_digest", "admin_digest", "worker_digest"):
+        _require(isinstance(manifest[key], str) and _DIGEST.fullmatch(manifest[key]) is not None,
+                 f"{key} is not an immutable digest")
+    _require(manifest["api_digest"] != manifest["prior_api_digest"],
+             "API replacement digest must differ")
+    for key, family in (
+        ("prior_api_task_definition", API),
+        ("admin_task_definition", ADMIN),
+        ("worker_task_definition", WORKER),
+    ):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:task-definition/{family}:[1-9][0-9]*",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    for key in ("api_task_arn", "admin_task_arn", "worker_task_arn"):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:task/{CLUSTER}/[0-9a-f]{{32}}",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    for key in ("old_host", "new_host", "admin_host", "worker_host"):
+        _require(isinstance(manifest[key], str) and re.fullmatch(
+            rf"arn:aws:ecs:ap-south-1:918870682888:container-instance/{CLUSTER}/[0-9a-f]{{32}}",
+            manifest[key],
+        ) is not None, f"{key} identity differs")
+    _require(manifest["old_host"] != manifest["new_host"], "Overlap needs two hosts")
+    hosts = {manifest["old_host"], manifest["new_host"]}
+    _require(manifest["admin_host"] in hosts and manifest["worker_host"] in hosts,
+             "Admin and Worker must run on the two approved hosts")
+
+
 def validate_manifest(manifest: dict[str, Any]) -> None:
     required = {
         "promotion_pr", "head_sha", "source_sha", "api_digest",
@@ -77,15 +145,14 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "worker_task_definition", "worker_task_arn", "worker_digest",
         "api_task_arn", "old_host", "new_host",
     }
-    _require(set(manifest) == required, "API-only manifest fields differ")
+    generic = is_generic(manifest)
+    _require(set(manifest) == (required | GENERIC_FIELDS if generic else required),
+             "API-only manifest fields differ")
     release = manifest.get("promotion_pr")
-    releases = {
-        1007: (HEAD, MERGE, CANDIDATE_DIGEST, PRIOR_DIGEST),
-        1023: (OWNER_V3_HEAD, OWNER_V3_MERGE, OWNER_V3_CANDIDATE_DIGEST, OWNER_V3_PRIOR_DIGEST),
-        1026: (FILTER_HEAD, FILTER_MERGE, FILTER_API_DIGEST, FILTER_PRIOR_API_DIGEST),
-        1051: (PERFORMANCE_HEAD, PERFORMANCE_MERGE, PERFORMANCE_API_DIGEST, PERFORMANCE_PRIOR_API_DIGEST),
-        1059: (DASHBOARD_HEAD, DASHBOARD_MERGE, DASHBOARD_API_DIGEST, DASHBOARD_PRIOR_API_DIGEST),
-    }
+    releases = _legacy_releases()
+    if generic:
+        _validate_generic(manifest)
+        return
     _require(release in releases, "Promotion PR differs")
     head, merge, candidate, prior = releases[release]
     _require(manifest["head_sha"] == head and manifest["source_sha"] == merge,
@@ -177,9 +244,12 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 
 
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
-                     candidate_tag: str = MERGE) -> dict[str, Any]:
+                     candidate_tag: str = MERGE,
+                     prior_digest: str | None = None,
+                     worker_digest: str | None = None) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE, DASHBOARD_MERGE},
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE, DASHBOARD_MERGE}
+             or _SHA.fullmatch(candidate_tag) is not None,
              "Candidate tag differs from reviewed merge")
     asg_reply = aws("autoscaling", "describe-auto-scaling-groups", {
         "AutoScalingGroupNames": [ASG],
@@ -272,7 +342,23 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     }).get("imageDetails", [])
     _require(len(images) == 1 and candidate_tag in images[0].get("imageTags", []),
              "Exact reviewed merge image is unavailable")
+    def tags_of(digest: str, what: str) -> set[str]:
+        # Registry tags are immutable in the production repository; reading them back
+        # by digest (not only digest-by-tag) proves tag and digest name one image.
+        rows = aws("ecr", "describe-images", {
+            "repositoryName": "synergie/fieldzilla/production/api",
+            "imageIds": [{"imageDigest": digest}],
+        }).get("imageDetails", [])
+        _require(len(rows) == 1 and rows[0].get("imageDigest") == digest,
+                 f"{what} image is not in the registry")
+        return set(rows[0].get("imageTags", []))
+
+    prior_tags = tags_of(prior_digest, "Running API") if prior_digest is not None else set()
+    worker_tags = tags_of(worker_digest, "Running Worker") if worker_digest is not None else set()
+    candidate_tags = (tags_of(images[0].get("imageDigest"), "Candidate API")
+                      if prior_digest is not None else set())
     return {
+        "prior_tags": prior_tags, "worker_tags": worker_tags, "candidate_tags": candidate_tags,
         "container_instances": set(arns), "services": by_name,
         "tasks": tasks, "api_target_health": api_health,
         "api_target_host": api_host, "admin_target_health": admin_health,
@@ -284,6 +370,8 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
 
 def protected_host(manifest: dict[str, Any], name: str) -> str:
     """Preserve each unchanged service's reviewed host during API overlap."""
+    if is_generic(manifest):
+        return manifest["admin_host"] if name == ADMIN else manifest["worker_host"]
     if manifest["promotion_pr"] == 1051:
         return manifest["old_host"] if name == ADMIN else manifest["new_host"]
     return (manifest["old_host"] if manifest["promotion_pr"] in {1007, 1026, 1059}
@@ -306,7 +394,7 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
               configuration.get("deploymentCircuitBreaker", {}).get("rollback"))
              == expected_configuration,
              "Existing API deployment settings differ from approved baseline")
-    if manifest["promotion_pr"] in {1023, 1026, 1051, 1059}:
+    if is_generic(manifest) or manifest["promotion_pr"] in {1023, 1026, 1051, 1059}:
         _require(configuration.get("deploymentCircuitBreaker", {}).get("enable") is True,
                  "API automatic rollback is not enabled")
     for service, key in ((api, "prior_api_task_definition"),
@@ -328,6 +416,13 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
              and snapshot.get("admin_target_health") == "healthy"
              and snapshot.get("admin_target_host") == protected_host(manifest, ADMIN),
              "Existing API and Admin ALB targets must be healthy")
+    if is_generic(manifest):
+        _require(manifest["prior_source_sha"] in snapshot.get("prior_tags", set()),
+                 "Running API image was not built from the stated prior source")
+        _require(manifest["worker_source_sha"] in snapshot.get("worker_tags", set()),
+                 "Running Worker image was not built from the stated source")
+        _require(manifest["source_sha"] in snapshot.get("candidate_tags", set()),
+                 "Candidate image digest does not carry the reviewed head tag")
     _require(snapshot.get("candidate_digest") == manifest["api_digest"]
              and snapshot.get("candidate_tag") == manifest["source_sha"],
              "Published API candidate provenance differs")
@@ -439,7 +534,7 @@ def verify_deployed(snapshot: dict[str, Any], manifest: dict[str, Any],
 def rollback_request(manifest: dict[str, Any]) -> dict[str, Any]:
     """Restore the exact reviewed prior API task with overlap preserved."""
     validate_manifest(manifest)
-    _require(manifest["promotion_pr"] in {1023, 1026, 1051, 1059},
+    _require(is_generic(manifest) or manifest["promotion_pr"] in {1023, 1026, 1051, 1059},
              "Explicit API recovery is outside reviewed releases")
     return api_update_request(manifest["prior_api_task_definition"])
 

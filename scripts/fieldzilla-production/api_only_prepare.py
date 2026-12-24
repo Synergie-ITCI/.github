@@ -41,7 +41,7 @@ def main() -> None:
         raise ValueError("Immutable central release checkout differs")
     manifest = json.loads(raw, object_pairs_hook=_unique_object)
     validate_manifest(manifest)
-    verify_source(manifest)
+    verify_source(manifest, caller)
     with args.output.open("xb") as output:
         output.write(raw)
     print("Exact API rollout manifest prepared without AWS access")

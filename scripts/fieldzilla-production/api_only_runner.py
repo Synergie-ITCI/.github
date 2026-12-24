@@ -21,7 +21,7 @@ from api_only_rollout import (
     OWNER_V3_HEAD, OWNER_V3_MERGE, FILTER_HEAD, FILTER_MERGE,
     PERFORMANCE_HEAD, PERFORMANCE_MERGE, DASHBOARD_HEAD, DASHBOARD_MERGE, protected_host,
     UnsafeRollout,
-    begin, begin_rollback, collect_snapshot, preflight, validate_manifest,
+    begin, begin_rollback, collect_snapshot, is_generic, preflight, validate_manifest,
     verify_deployed, verify_rolled_back,
 )
 from application_runner import github_api
@@ -66,7 +66,128 @@ class ApiAws:
         return json.loads(result.stdout or "{}")
 
 
-def verify_source(manifest=None):
+MIGRATION_PATH = re.compile(r"(^|/)(alembic|migrations?)/|\.sql$", re.IGNORECASE)
+# Anything the running code and the schema share: ORM mappings, startup/configuration,
+# schema readiness, dependencies and the container recipe. Old and new API tasks and
+# the Worker must see the same mappings, so none may differ in either comparison.
+SHARED_PATH = re.compile(
+    r"^apps/api/(app/main\.py|app/core/|app/modules/[^/]+/models(\.py|/)|app/shared/"
+    r"|pyproject\.toml|Dockerfile|requirements[^/]*\.txt)")
+# The queue contract and the Worker itself: the unchanged Worker must already contain
+# every change to them, so none may differ between its source and the candidate.
+QUEUE_PATH = re.compile(r"^apps/api/app/(modules/outbox/|worker/)")
+# Required status checks are read from the protected main ruleset, not hardcoded.
+
+
+GITHUB_COMPARE_FILE_CAP = 300
+GITHUB_COMPARE_COMMIT_CAP = 250
+
+
+def compare_files(base, head):
+    """One unpaged compare read. GitHub returns the changed-file list only with the
+    first response and caps it at 300 files (and the commit list at 250), so there is
+    nothing further to page: a list at the cap, or a commit count at its cap, may be
+    truncated and is rejected."""
+    span = github_api(f"repos/{REPOSITORY}/compare/{base}...{head}")
+    if span.get("status") != "ahead":
+        raise UnsafeRollout("Running source is not an ancestor of the candidate")
+    commits, files = span.get("total_commits"), span.get("files")
+    if (not isinstance(commits, int) or isinstance(commits, bool)
+            or commits >= GITHUB_COMPARE_COMMIT_CAP or not isinstance(files, list)):
+        raise UnsafeRollout("Source comparison may be truncated or is malformed")
+    if len(files) >= GITHUB_COMPARE_FILE_CAP:
+        raise UnsafeRollout("Source comparison may be truncated at the GitHub file cap")
+    return files
+
+
+def _paths(files):
+    for row in files:
+        for key in ("filename", "previous_filename"):
+            if row.get(key):
+                yield row[key]
+
+
+def verify_generic_source(manifest, caller_sha):
+    """Evidence-derived equivalent of the reviewed-in-code identity.
+
+    Everything the legacy table hardcodes is read from GitHub: the promotion PR
+    must be merged by a two-parent merge whose tree equals the reviewed head, the
+    complete required check set of main must be current successes on that head and
+    the merge must be on main. For mixed-version operation, between the source of
+    the running API image and the candidate nothing the schema or startup depends on
+    may differ (migrations, SQL, ORM mappings, configuration, dependencies, image
+    recipe), and between the source of the running Worker and the candidate nothing
+    it depends on may differ either (the above plus the queue contract and the Worker).
+    The unchanged Worker therefore already contains every queue and mapping change."""
+    promotion_pr, head_sha = manifest["promotion_pr"], manifest["head_sha"]
+    pr = github_api(f"repos/{REPOSITORY}/pulls/{promotion_pr}")
+    merge_sha, base_sha = pr.get("merge_commit_sha"), pr.get("base", {}).get("sha")
+    if (pr.get("state") != "closed" or pr.get("merged") is not True
+            or pr.get("base", {}).get("ref") != "main"
+            or pr.get("head", {}).get("sha") != head_sha
+            or not isinstance(merge_sha, str) or not isinstance(base_sha, str)):
+        raise UnsafeRollout("Exact API release reviewed and merged identity differs")
+    head = github_api(f"repos/{REPOSITORY}/git/commits/{head_sha}")
+    merge = github_api(f"repos/{REPOSITORY}/git/commits/{merge_sha}")
+    if (head.get("tree", {}).get("sha") != merge.get("tree", {}).get("sha")
+            or [row.get("sha") for row in merge.get("parents", [])] != [base_sha, head_sha]):
+        raise UnsafeRollout("QA-reviewed head and deployed merge trees differ")
+    onto_main = github_api(f"repos/{REPOSITORY}/compare/{merge_sha}...{caller_sha}")
+    if onto_main.get("status") not in {"ahead", "identical"}:
+        raise UnsafeRollout("Reviewed merge is not on the protected main caller")
+    api_span = list(_paths(compare_files(manifest["prior_source_sha"], head_sha)))
+    worker_span = list(_paths(compare_files(manifest["worker_source_sha"], head_sha)))
+    for path in api_span + worker_span:
+        if MIGRATION_PATH.search(path) or SHARED_PATH.search(path):
+            raise UnsafeRollout("Schema, mapping, startup or dependency change blocks overlap")
+    for path in worker_span:
+        if QUEUE_PATH.search(path):
+            raise UnsafeRollout("Queue or Worker change is not in the running Worker")
+    require_current_checks(head_sha)
+
+
+def required_contexts():
+    """The complete required status-check policy of main, read live (never a subset)."""
+    rules = github_api(f"repos/{REPOSITORY}/rules/branches/main")
+    contexts = {check.get("context")
+                for rule in rules if rule.get("type") == "required_status_checks"
+                for check in rule.get("parameters", {}).get("required_status_checks", [])}
+    if not contexts or None in contexts or "Architecture Governance" not in contexts:
+        raise UnsafeRollout("Required check policy of main is unavailable or incomplete")
+    return contexts
+
+
+def require_current_checks(head_sha):
+    """Every required check: newest run for the exact head, from GitHub Actions, completed
+    successfully, with no newer or concurrent run pending or failing."""
+    contexts = required_contexts()
+    rows = []
+    for page in range(1, 6):
+        reply = github_api(
+            f"repos/{REPOSITORY}/commits/{head_sha}/check-runs?per_page=100&page={page}")
+        batch = reply.get("check_runs", [])
+        rows.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise UnsafeRollout("Exact-head check history is too large to prove PASS")
+    for name in contexts:
+        named = [row for row in rows if row.get("name") == name]
+        if not named or any(row.get("head_sha") != head_sha
+                            or row.get("app", {}).get("slug") != "github-actions"
+                            for row in named):
+            raise UnsafeRollout(f"Required check '{name}' is missing or not from GitHub Actions")
+        newest = max(named, key=lambda row: row.get("id") or 0)
+        if newest.get("status") != "completed" or newest.get("conclusion") != "success":
+            raise UnsafeRollout(f"Newest run of required check '{name}' is not a success")
+        if any(row.get("status") != "completed" for row in named):
+            raise UnsafeRollout(f"A run of required check '{name}' is still pending")
+
+
+def verify_source(manifest=None, caller_sha=None):
+    if manifest is not None and is_generic(manifest):
+        verify_generic_source(manifest, caller_sha or os.environ.get("CALLER_SHA", ""))
+        return
     promotion_pr = 1007 if manifest is None else manifest["promotion_pr"]
     if promotion_pr not in {1007, 1023, 1026, 1051, 1059}:
         raise UnsafeRollout("Promotion PR is outside API-only authority")
@@ -124,9 +245,9 @@ def load(args, operation="rollout"):
         caller_sha=args.caller_sha, manifest_sha256=args.manifest_sha256,
     )
     validate_manifest(manifest)
-    if operation == "recover" and manifest["promotion_pr"] not in {1023, 1026, 1051, 1059}:
+    if operation == "recover" and not is_generic(manifest) and manifest["promotion_pr"] not in {1023, 1026, 1051, 1059}:
         raise UnsafeRollout("Explicit API recovery is outside reviewed releases")
-    verify_source(manifest)
+    verify_source(manifest, args.caller_sha)
     receipt = ApprovalReceipt(
         api=github_api, raw_manifest=raw, operation=operation,
         promotion_pr=manifest["promotion_pr"], comment_id=args.approval_comment_id,
@@ -136,6 +257,14 @@ def load(args, operation="rollout"):
     )
     receipt.verify()
     return manifest, receipt
+
+
+def snap(aws, manifest):
+    """Generic releases also prove which source the running API image was built from."""
+    generic = is_generic(manifest)
+    return collect_snapshot(aws, manifest["source_sha"],
+                            manifest["prior_api_digest"] if generic else None,
+                            manifest["worker_digest"] if generic else None)
 
 
 def check_writers(aws, manifest):
@@ -204,7 +333,7 @@ def check_api_overlap(aws, manifest):
 
 
 def execute(manifest, receipt, aws, *, sleep=time.sleep):
-    snapshot = collect_snapshot(aws, manifest["source_sha"])
+    snapshot = snap(aws, manifest)
     preflight(snapshot, manifest)
     result = aws("ecs", "describe-task-definition", {
         "taskDefinition": manifest["prior_api_task_definition"],
@@ -213,13 +342,13 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
     new_definition = begin(
         snapshot, manifest, prior,
         authorize=receipt.consume,
-        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
+        read_snapshot=lambda: snap(aws, manifest), aws=aws,
     )
     for _ in range(120):
         check_writers(aws, manifest)
         check_api_overlap(aws, manifest)
         try:
-            final = collect_snapshot(aws, manifest["source_sha"])
+            final = snap(aws, manifest)
             api_task = final["tasks"][API]["taskArn"]
             verify_deployed(final, manifest, new_definition, api_task)
         except UnsafeRollout:
@@ -239,17 +368,17 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
 
 def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
     """Separate recovery receipt restores the reviewed prior API task."""
-    snapshot = collect_snapshot(aws, manifest["source_sha"])
+    snapshot = snap(aws, manifest)
     check_writers(aws, manifest)
     begin_rollback(
         snapshot, manifest, authorize=receipt.consume,
-        read_snapshot=lambda: collect_snapshot(aws, manifest["source_sha"]), aws=aws,
+        read_snapshot=lambda: snap(aws, manifest), aws=aws,
     )
     for _ in range(120):
         check_writers(aws, manifest)
         check_api_overlap(aws, manifest)
         try:
-            final = collect_snapshot(aws, manifest["source_sha"])
+            final = snap(aws, manifest)
             verify_rolled_back(final, manifest)
         except UnsafeRollout:
             sleep(5)
