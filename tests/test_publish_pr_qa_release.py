@@ -36,8 +36,8 @@ def ruleset(*, organization: bool = False) -> dict:
 def wildcard_ruleset(*, organization: bool = False) -> dict:
     result = ruleset(organization=organization)
     result["id"] = 25061784
-    result["updated_at"] = "2026-10-14T08:49:05.354+01:00"
-    result["conditions"]["ref_name"]["include"] = ["refs/tags/pr-qa-v1-rc*"]
+    result["updated_at"] = "2026-12-24T13:25:04.563-08:00"
+    result["conditions"]["ref_name"]["include"] = ["refs/tags/pr-qa-v1-rc*", "refs/tags/fieldzilla-exec-v*"]
     return result
 
 
@@ -47,7 +47,7 @@ class PublishReleaseTests(unittest.TestCase):
         commit = "22a571223ee33f8c386bc808576a5e7ca6e63604"
         tag_object = "4c049c6e4ea5057d1cbd7234888fd860af44fac2"
         branch = f"refs/heads/pr-qa-release-source/{name}"
-        protection = ("2026-10-14T08:49:05.354+01:00", "wildcard_namespace")
+        protection = ("2026-12-24T13:25:04.563-08:00", "wildcard_namespace")
         expected = release.annotation(name, commit, 25061784, protection[0], 47302648478, protection[1])
         pushes: list[tuple[str, ...]] = []
         published = False
@@ -101,7 +101,7 @@ class PublishReleaseTests(unittest.TestCase):
         commit = "48e74d0f6e9d82b7cd04e1063b42bbd84c70f118"
         tag_object = "53bfe5241c83a62e5424c400edf97ff614e490ce"
         branch = f"refs/heads/pr-qa-release-source/{name}"
-        protection = ("2026-10-14T08:49:05.354+01:00", "wildcard_namespace")
+        protection = ("2026-12-24T13:25:04.563-08:00", "wildcard_namespace")
         expected = release.annotation(name, commit, 25061784, protection[0], 45459967385, protection[1])
         pushes: list[tuple[str, ...]] = []
         published = False
@@ -164,13 +164,13 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(release.validate_protection(
             "pr-qa-v1-rc219", 25061784,
             wildcard_ruleset(organization=True), wildcard_ruleset(),
-        ), ("2026-10-14T08:49:05.354+01:00", "wildcard_namespace"))
+        ), ("2026-12-24T13:25:04.563-08:00", "wildcard_namespace"))
         self.assertEqual(release.validate_protection(
             "pr-qa-v1-rc192", 42, ruleset(organization=True), ruleset(),
         )[1], "legacy_exact")
         evidence = json.loads(release.annotation(
             "pr-qa-v1-rc219", "a" * 40, 25061784,
-            "2026-10-14T08:49:05.354+01:00", 123, "wildcard_namespace",
+            "2026-12-24T13:25:04.563-08:00", 123, "wildcard_namespace",
         ).split("\n", 1)[1])
         self.assertEqual(evidence["protection_mode"], "wildcard_namespace")
 

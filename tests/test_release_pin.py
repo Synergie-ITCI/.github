@@ -263,6 +263,7 @@ class ReleasePinTests(unittest.TestCase):
             "repository_protected": False,
             "rules": ["update", "deletion"],
             "bypass_actors": [],
+            "current": True,
         }
         policy["config_fingerprint"] = ruleset_config_fingerprint(
             wildcard_policy_snapshot(policy)
@@ -307,7 +308,8 @@ class ReleasePinTests(unittest.TestCase):
             verify_live_release(release, entry, lookup, manifest)
 
     def test_registered_wildcard_policy_matches_reviewed_configuration(self):
-        policy = self.manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"][0]
+        policy = next(item for item in self.manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"]
+                      if item.get("current") is True)
         self.assertEqual(policy["ruleset_id"], 25061784)
         self.assertEqual(policy["config_fingerprint"], ruleset_config_fingerprint(wildcard_policy_snapshot(policy)))
         release, entry, _synthetic_policy, ruleset, manifest, _lookup = self.wildcard_fixture(185)
@@ -315,6 +317,7 @@ class ReleasePinTests(unittest.TestCase):
         entry["ruleset_updated_at"] = policy["ruleset_updated_at"]
         ruleset["id"] = policy["ruleset_id"]
         ruleset["updated_at"] = policy["ruleset_updated_at"]
+        ruleset["conditions"]["ref_name"]["include"] = list(policy["include"])
         manifest["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"] = [policy]
         ref = {"ref": f"refs/tags/{release}", "object": {"type": "commit", "sha": entry["commit"]}}
 
@@ -330,6 +333,7 @@ class ReleasePinTests(unittest.TestCase):
                                    ("repository_include", ["~ALL"]), ("bypass_actors", [{"actor_id": 1}])):
             changed = copy.deepcopy(manifest)
             changed["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"][0][field] = replacement
+            changed["tag_protection_policies"]["wildcard_namespace"]["approved_rulesets"][0]["current"] = True
             with self.subTest(field=field), self.assertRaises(ValueError):
                 verify_live_release(release, entry, lookup, changed)
         ruleset["rules"] = [{"type": "update"}]

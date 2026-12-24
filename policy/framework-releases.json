@@ -152,14 +152,45 @@
           "ruleset_updated_at": "2026-10-14T08:49:05.354+01:00",
           "target": "tag",
           "enforcement": "active",
-          "include": ["refs/tags/pr-qa-v1-rc*"],
+          "include": [
+            "refs/tags/pr-qa-v1-rc*"
+          ],
           "exclude": [],
-          "repository_include": [".github"],
+          "repository_include": [
+            ".github"
+          ],
           "repository_exclude": [],
           "repository_protected": false,
-          "rules": ["update", "deletion"],
+          "rules": [
+            "update",
+            "deletion"
+          ],
           "bypass_actors": [],
-          "config_fingerprint": "626cd233bdba46535cab71c270a7ac833bdc36b5ccf68d1285fd4392cb372f56"
+          "config_fingerprint": "626cd233bdba46535cab71c270a7ac833bdc36b5ccf68d1285fd4392cb372f56",
+          "current": false
+        },
+        {
+          "ruleset_id": 25061784,
+          "ruleset_updated_at": "2026-12-24T13:25:04.563-08:00",
+          "target": "tag",
+          "enforcement": "active",
+          "include": [
+            "refs/tags/pr-qa-v1-rc*",
+            "refs/tags/fieldzilla-exec-v*"
+          ],
+          "exclude": [],
+          "repository_include": [
+            ".github"
+          ],
+          "repository_exclude": [],
+          "repository_protected": false,
+          "rules": [
+            "update",
+            "deletion"
+          ],
+          "bypass_actors": [],
+          "config_fingerprint": "10ddb4458cf7f2956e88324af8ee24bf81316e23d894e0911bb83b5436a9d027",
+          "current": true
         }
       ]
     }
