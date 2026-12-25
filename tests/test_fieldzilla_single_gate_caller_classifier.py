@@ -53,7 +53,10 @@ class SingleGateCallerClassifierTests(unittest.TestCase):
             self.assertNotIn("steps:", body)
             self.assertNotIn("secrets", body)
             self.assertNotIn("role-to-assume", body)
-            self.assertEqual(body.count("@refs/tags/fieldzilla-exec-v1"), body.count("uses:"))
+            self.assertEqual(body.count("@fieldzilla-exec-v1\n"), body.count("uses:"))
+            # GitHub rejects the fully qualified form in `uses` ("reference to workflow should be either a valid
+            # branch, tag, or commit", seen on the first dispatch); the OIDC claim still reads refs/tags/<tag>.
+            self.assertNotIn("@refs/", body)
 
 
 if __name__ == "__main__":
