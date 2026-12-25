@@ -475,6 +475,21 @@ def execute_recovery(manifest, receipt, aws, candidate, *, sleep=time.sleep, dea
 
 
 
+RECOVER_ACCEPTED_SECONDS = 2400
+
+
+def discover_candidate(aws, manifest):
+    """For the owner-authorised fallback: the API service's current definition if it is not the approved prior.
+
+    The run that registered it is gone, so identity cannot come from memory; execute_recovery still verifies the
+    definition's family, image digest and promotion/source/environment tags against this manifest."""
+    rows = aws("ecs", "describe-services", {"cluster": CLUSTER, "services": [API]}).get("services", [])
+    if len(rows) != 1 or rows[0].get("serviceName") != API:
+        raise UnsafeRollout("API service could not be read for recovery")
+    current = rows[0].get("taskDefinition")
+    return None if current == manifest["prior_api_task_definition"] else current
+
+
 def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep,
                             preflight=None, budget=None, bounded=None, clock=time.monotonic):
     """Deploy, measure, and on breach restore only the manifest's prior API target, once.
@@ -561,7 +576,8 @@ def load_linked(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("validate", "execute", "validate-rollback", "rollback",
-                                         "validate-accepted", "execute-accepted"))
+                                         "validate-accepted", "execute-accepted",
+                                         "validate-recover-accepted", "recover-accepted"))
     parser.add_argument("--artifact-id", type=int, required=True)
     parser.add_argument("--artifact-run-id", type=int, required=True)
     parser.add_argument("--manifest-sha256", required=True)
@@ -573,6 +589,24 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.central_sha):
         raise UnsafeRollout("Central SHA is malformed")
+    if args.mode in {"validate-recover-accepted", "recover-accepted"}:
+        manifest, receipt = load(args, operation="recover")  # the owner's own recover comment, bound to these bytes
+        if args.mode == "validate-recover-accepted":
+            print("Exact artifact and unused owner recovery approval verified")
+            return
+        if args.report is None:
+            raise UnsafeRollout("Private execution report path is required")
+        tag = os.environ["WORKFLOW_TAG"]
+        if not re.fullmatch(r"fieldzilla-exec-v[1-9][0-9]*", tag):
+            raise UnsafeRollout("Accepted recovery runs only from an immutable executor tag")
+        bounded = BoundedAws(ApiAws(), Deadline(time.monotonic() + RECOVER_ACCEPTED_SECONDS))
+        report = execute_recovery(manifest, receipt, bounded, discover_candidate(bounded, manifest),
+                                  deadline=Deadline(time.monotonic() + RECOVER_ACCEPTED_SECONDS))
+        with args.report.open("x", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        print(report["status"])
+        return
     if args.mode in {"validate-accepted", "execute-accepted"}:
         from api_only_acceptance import CloudWatchProbe
         manifest, rollout, recovery = load_linked(args)
