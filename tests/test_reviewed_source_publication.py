@@ -351,8 +351,9 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_every_runner_call_uses_reviewed_source_authority(self):
         calls = self.text.count("image_runner.py")
-        self.assertEqual(calls, 4)
+        self.assertEqual(calls, 5)  # prepare, validate, build, load, publish
         self.assertEqual(self.text.count("--authority reviewed-source"), calls)
+        self.assertNotIn("approval-comment-id", self.text)
 
     def test_build_has_no_aws_and_publish_is_the_only_job_with_the_ecr_only_role(self):
         build, publish = self.text.split("  publish:\n")
@@ -480,3 +481,73 @@ class InterruptedPublicationRehearsal(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["payload"]["authorization"], "fieldzilla-image-publication:" + "a" * 40)
         self.assertEqual(rows[1]["payload"]["authorization"], "fieldzilla-image-publication:" + "b" * 40)
+
+class PublisherTrustTests(unittest.TestCase):
+    def test_batch_e_adds_exactly_one_exact_workflow_and_changes_nothing_else(self):
+        import image_publication as ip
+        legacy = ip.publisher_trust("pr-qa-v1-rc597")
+        target = ip.publisher_trust_with_accepted("pr-qa-v1-rc597", "fieldzilla-exec-v2")
+        key = "token.actions.githubusercontent.com:job_workflow_ref"
+        a, b = legacy["Statement"][0]["Condition"]["StringEquals"], target["Statement"][0]["Condition"]["StringEquals"]
+        self.assertEqual([x for x in a if a[x] != b[x]], [key])
+        self.assertEqual(b[key], [a[key], "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-images-accepted.yml@refs/tags/fieldzilla-exec-v2"])
+        self.assertEqual({k: v for k, v in target["Statement"][0].items() if k != "Condition"},
+                         {k: v for k, v in legacy["Statement"][0].items() if k != "Condition"})
+        self.assertEqual(list(target["Statement"][0]["Condition"]), ["StringEquals"])
+        self.assertFalse(any("*" in v for v in b[key]))
+        self.assertEqual(ip.publisher_trust("pr-qa-v1-rc597"), legacy)  # legacy builder untouched
+
+    def test_only_an_executor_tag_is_accepted(self):
+        import image_publication as ip
+        for bad in ("pr-qa-v1-rc600", "fieldzilla-exec-v*", "fieldzilla-exec-v0", "main", ""):
+            with self.assertRaises(ValueError):
+                ip.publisher_trust_with_accepted("pr-qa-v1-rc597", bad)
+
+
+class RunnerAuthorityTests(unittest.TestCase):
+    """Runner-level negative cases with fake API; the context check is injected, so this proves wiring and refusals."""
+
+    def args(self, **kw):
+        import argparse
+        base = dict(authority="reviewed-source", approval_comment_id=None, expires_at="2026-12-26T00:00:00Z",
+                    central_sha="c" * 40)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def manifest(self):
+        return {"expires_at": "2026-12-26T00:00:00Z", "caller_sha": CALLER, "application": {"source_sha": SRC}}
+
+    def setUp(self):
+        import image_runner
+        self.runner = image_runner
+        self.env = {"GITHUB_RUN_ID": "9", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ACTOR": OWNER, "GITHUB_TRIGGERING_ACTOR": OWNER}
+        self._orig = (image_runner.validate_request, image_runner.github_api)
+        image_runner.validate_request = lambda m: None
+        image_runner.github_api = lambda *a, **k: []
+
+    def tearDown(self):
+        self.runner.validate_request, self.runner.github_api = self._orig
+
+    def test_an_approval_comment_is_refused_for_reviewed_source(self):
+        with self.assertRaises(ValueError):
+            self.runner.authority(b"{}", self.manifest(), self.args(approval_comment_id=5), self.env)
+
+    def test_a_different_actor_or_trigger_or_retry_is_refused_before_any_context_check(self):
+        for change in ({"GITHUB_ACTOR": "x"}, {"GITHUB_TRIGGERING_ACTOR": "x"}, {"GITHUB_RUN_ATTEMPT": "2"}):
+            with self.assertRaises(ValueError):
+                self.runner.authority(b"{}", self.manifest(), self.args(), {**self.env, **change})
+
+    def test_stale_or_unreviewed_context_stops_the_run(self):
+        def stale(**_):
+            raise ValueError("Protected caller advanced; reprepare the exact request")
+        original = self.runner.verify_accepted_image_context
+        self.runner.verify_accepted_image_context = stale
+        try:
+            with self.assertRaises(ValueError):
+                self.runner.authority(b"{}", self.manifest(), self.args(), self.env)
+        finally:
+            self.runner.verify_accepted_image_context = original
+
+    def test_a_manifest_expiry_that_differs_from_the_run_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.runner.authority(b"{}", self.manifest(), self.args(expires_at="2026-12-27T00:00:00Z"), self.env)

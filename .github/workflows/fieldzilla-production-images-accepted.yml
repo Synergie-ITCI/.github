@@ -12,18 +12,16 @@ on:
       caller-sha:
         type: string
         required: true
-      artifact-id:
+      manifest:
+        description: Exact bounded image-request metadata (JSON); never secrets
         type: string
-        required: false
-      artifact-run-id:
-        type: string
-        required: false
+        required: true
       manifest-sha256:
         type: string
-        required: false
+        required: true
       expires-at:
         type: string
-        required: false
+        required: true
 
 permissions:
   actions: read
@@ -42,15 +40,100 @@ env:
   WORKFLOW_TAG: ${{ inputs.workflow-tag }}
   CENTRAL_SHA: ${{ inputs.central-sha }}
   CALLER_SHA: ${{ inputs.caller-sha }}
-  ARTIFACT_ID: ${{ inputs.artifact-id }}
-  ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+  ARTIFACT_RUN_ID: ${{ github.run_id }}
   MANIFEST_SHA: ${{ inputs.manifest-sha256 }}
   APPROVAL_EXPIRY: ${{ inputs.expires-at }}
   CENTRAL_WORKFLOW_REF: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-images-accepted.yml@refs/tags/${{ inputs.workflow-tag }}
 
 jobs:
+  prepare:
+    name: Verify the exact reviewed image request without AWS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      deployments: read
+      id-token: write
+      issues: read
+      pull-requests: read
+    outputs:
+      artifact-id: ${{ steps.manifest.outputs.artifact-id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXECUTION_MANIFEST: ${{ inputs.manifest }}
+    steps:
+      - name: Verify actual build identity without a production environment
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.parse, urllib.request
+          assert os.environ['GITHUB_REPOSITORY'] == 'Synergie-ITCI/programme-management-platform'
+          assert os.environ['GITHUB_REF'] == 'refs/heads/main'
+          assert os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+          assert os.environ['GITHUB_RUN_ATTEMPT'] == '1'
+          assert os.environ['GITHUB_SHA'] == os.environ['CALLER_SHA']
+          assert re.fullmatch(r'fieldzilla-exec-v[1-9][0-9]*', os.environ['WORKFLOW_TAG'])
+          assert re.fullmatch(r'[0-9a-f]{40}', os.environ['CENTRAL_SHA'])
+          release_url = 'https://api.github.com/repos/Synergie-ITCI/.github/git/'
+          def release_api(path):
+              request = urllib.request.Request(release_url + path, headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          release_ref = release_api('ref/tags/' + os.environ['WORKFLOW_TAG']).get('object', {})
+          tag_object_sha = release_ref.get('sha', '')
+          if release_ref.get('type') != 'tag' or not re.fullmatch(r'[0-9a-f]{40}', tag_object_sha):
+              raise SystemExit('Image build release tag object is unavailable')
+          release_tag = release_api('tags/' + tag_object_sha)
+          target = release_tag.get('object', {})
+          if release_tag.get('tag') != os.environ['WORKFLOW_TAG'] or target.get('type') != 'commit' or target.get('sha') != os.environ['CENTRAL_SHA']:
+              raise SystemExit('Image build release tag source differs')
+          audience = 'fieldzilla-production-image-build'
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          url += ('&' if '?' in url else '?') + urllib.parse.urlencode({'audience': audience})
+          req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(req, timeout=20) as response:
+              token = json.load(response)['value']
+          payload = token.split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          expected = {'aud': audience, 'repository_id': '1315697868', 'repository_owner_id': '209829096', 'ref': 'refs/heads/main', 'sha': os.environ['CALLER_SHA'], 'job_workflow_ref': os.environ['CENTRAL_WORKFLOW_REF'], 'job_workflow_sha': tag_object_sha}
+          mismatched = [k for k, v in expected.items() if str(claims.get(k)) != v]
+          if claims.get('environment') is not None:
+              mismatched.append('environment')
+          if mismatched:
+              # Report claim names only. Never print the OIDC token or claim values.
+              raise SystemExit('Image build identity mismatch (' + ', '.join(mismatched) + '); no AWS role may be assumed')
+          print('Exact immutable build identity verified without a production environment')
+          PY
+      - name: Checkout actual immutable executor
+        uses: actions/checkout@v4
+        with:
+          repository: Synergie-ITCI/.github
+          ref: ${{ inputs.workflow-tag }}
+          path: .central-framework
+          persist-credentials: false
+      - name: Verify executor and prepare exact metadata without AWS
+        run: |
+          set -euo pipefail
+          test "$(git -C .central-framework rev-parse HEAD)" = "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/exec_tag_pin.py --verify-bound "${WORKFLOW_TAG}" --commit "${CENTRAL_SHA}"
+          python3 .central-framework/scripts/fieldzilla-production/image_runner.py prepare \
+            --manifest-sha256 "${MANIFEST_SHA}" --authority reviewed-source \
+            --expires-at "${APPROVAL_EXPIRY}" --central-sha "${CENTRAL_SHA}" \
+            --output "${RUNNER_TEMP}/execution-manifest.json"
+      - name: Preserve only the reviewed image metadata
+        id: manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: fieldzilla-application-execution-manifest
+          path: ${{ runner.temp }}/execution-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
   build:
     name: Build reviewed API and Admin images
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -66,6 +149,7 @@ jobs:
       artifact-digest: ${{ steps.archive.outputs.artifact-digest }}
     env:
       GH_TOKEN: ${{ github.token }}
+      ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
     steps:
       - name: Verify actual build identity without a production environment
         run: |
@@ -169,13 +253,14 @@ jobs:
 
   publish:
     name: Publish and acknowledge named ECR images only
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: synergie-app-production
     env:
       GH_TOKEN: ${{ github.token }}
       AWS_REGION: ap-south-1
+      ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
       IMAGE_ARTIFACT: ${{ needs.build.outputs.artifact-id }}
       IMAGE_ARCHIVE_DIGEST: ${{ needs.build.outputs.artifact-digest }}
     steps:

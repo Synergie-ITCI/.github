@@ -5153,7 +5153,9 @@ def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> boo
 FIELDZILLA_SINGLE_GATE_CALLERS = {
     ".github/workflows/fieldzilla-production-accepted.yml": "examples/fieldzilla-production-accepted-caller.yml",
     ".github/workflows/fieldzilla-production-recover-accepted.yml": "examples/fieldzilla-production-recover-accepted-caller.yml",
+    ".github/workflows/fieldzilla-production-publish-accepted.yml": "examples/fieldzilla-production-publish-accepted-caller.yml",
 }
+FIELDZILLA_EXEC_TAG_PATTERN = re.compile(r"fieldzilla-exec-v[1-9][0-9]*")
 
 
 def fieldzilla_single_gate_caller_details(ctx: PRContext, path: str, text: str) -> bool:
@@ -5170,7 +5172,16 @@ def fieldzilla_single_gate_caller_details(ctx: PRContext, path: str, text: str) 
         expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")
     except OSError:
         return False
-    return text == expected
+    if text == expected:
+        return True
+    # A new executor version changes only the tag literal. Accept exactly one version, used everywhere in the file
+    # and nowhere else different, so a future executor needs no framework release. What the tag may do is decided
+    # by its protected ruleset, its owner signature and the IAM trust that names it, not by this shape check.
+    versions = set(FIELDZILLA_EXEC_TAG_PATTERN.findall(text))
+    if len(versions) != 1:
+        return False
+    return FIELDZILLA_EXEC_TAG_PATTERN.sub("fieldzilla-exec-v2", text) == FIELDZILLA_EXEC_TAG_PATTERN.sub(
+        "fieldzilla-exec-v2", expected)
 
 
 FIELDZILLA_IOS_RELEASE_WORKFLOW_PATH = ".github/workflows/fieldzilla-ios-testflight.yml"

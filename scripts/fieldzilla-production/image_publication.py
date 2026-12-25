@@ -150,6 +150,26 @@ def publisher_trust(workflow_tag):
     }
 
 
+ACCEPTED_IMAGES_WORKFLOW = (
+    "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-images-accepted.yml@refs/tags/"
+)
+
+
+def publisher_trust_with_accepted(legacy_tag, executor_tag):
+    """Review-only target for adoption batch e: the legacy trust unchanged, plus ONE exact additional workflow ref.
+
+    Both values stay exact (no wildcard, no pattern); every other condition is identical. The legacy value is removed
+    only by a later, separately reviewed change once the accepted lane has run in production.
+    """
+    if not re.fullmatch(r"fieldzilla-exec-v[1-9][0-9]*", str(executor_tag)):
+        raise ValueError("Accepted publisher trust requires an immutable executor tag")
+    trust = publisher_trust(legacy_tag)
+    key = "token.actions.githubusercontent.com:job_workflow_ref"
+    condition = trust["Statement"][0]["Condition"]["StringEquals"]
+    condition[key] = [condition[key], ACCEPTED_IMAGES_WORKFLOW + executor_tag]
+    return trust
+
+
 def admin_candidate_publisher_trust(workflow_tag):
     """Review-only OIDC trust for the release-scoped candidate publisher job."""
     trust = publisher_trust(workflow_tag)

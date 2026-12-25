@@ -35,7 +35,7 @@ from image_publication import (
 from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_accepted_image_context, verify_image_context
-from reviewed_source_receipt import ReviewedSourceReceipt
+from reviewed_source_receipt import OWNER_LOGIN, ReviewedSourceReceipt
 
 AWS_CREDENTIAL_INPUTS = (
     "AWS_ACCESS_KEY_ID",
@@ -377,8 +377,17 @@ def prepare_request(raw, args, environment):
     validate_request(manifest)
     if manifest["expires_at"] != args.expires_at:
         raise ValueError("Manifest and execution expiry differ")
+    if args.authority == "reviewed-source" and (
+        environment.get("GITHUB_ACTOR") != OWNER_LOGIN
+        or environment.get("GITHUB_TRIGGERING_ACTOR") != OWNER_LOGIN
+    ):
+        raise ValueError("Only the release owner may prepare production images")
     print("Image preparation: verifying exact caller and governed checks", flush=True)
-    checks = verify_image_context(
+    checks = (
+        verify_accepted_image_context
+        if args.authority == "reviewed-source"
+        else verify_image_context
+    )(
         manifest=manifest,
         environment=environment,
         api=github_api,
