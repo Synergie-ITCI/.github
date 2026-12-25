@@ -10,6 +10,7 @@ can be published once. The caller-side context, QA and review-window checks stil
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -33,6 +34,8 @@ class ReviewedSourceReceipt:
         actor: str,
         triggering_actor: str,
         owner: str = OWNER_LOGIN,
+        sleep: Callable[[float], None] = time.sleep,
+        readback_attempts: int = 5,
     ):
         if (
             not re.fullmatch(r"[0-9a-f]{40}", source_sha)
@@ -50,6 +53,8 @@ class ReviewedSourceReceipt:
         self.run = run_id
         self.marker = f"fieldzilla-image-publication:{source_sha}"
         self.receipt_id: int | None = None
+        self.sleep = sleep
+        self.readback_attempts = readback_attempts
 
     @property
     def receipt(self):
@@ -68,19 +73,39 @@ class ReviewedSourceReceipt:
                 return found
         raise ValueError("Publication history too large to prove uniqueness")
 
+    def _matches(self, row):
+        payload = payload_of(row)
+        return (
+            row.get("id") == self.receipt_id
+            and payload.get("manifest_sha256") == self.digest
+            and payload.get("run_id") == self.run
+            and payload.get("run_attempt") == 1
+            and payload.get("caller_sha") == self.caller
+        )
+
     def verify(self):
         existing = self._existing()
         if self.receipt_id is None:
             if existing:
                 raise ValueError("This reviewed head was already published; use reviewed recovery")
-        elif (
-            len(existing) != 1
-            or existing[0].get("id") != self.receipt_id
-            or payload_of(existing[0]).get("manifest_sha256") != self.digest
-            or payload_of(existing[0]).get("run_id") != self.run
-            or payload_of(existing[0]).get("caller_sha") != self.caller
-        ):
+        elif len(existing) != 1 or not self._matches(existing[0]):
             raise ValueError("Publication record no longer uniquely belongs to this run")
+
+    def _confirm(self):
+        """Read the record back until it is visible, tolerating only delayed visibility.
+
+        Zero rows may be listing lag, so retry a bounded number of times. One row that is not ours, or more than one
+        row (a concurrent creator), is a hard stop: both racers then fail and neither publishes.
+        """
+        for attempt in range(self.readback_attempts):
+            existing = self._existing()
+            if len(existing) == 1 and self._matches(existing[0]):
+                return
+            if existing:
+                raise ValueError("Publication record is contested; do not publish or retry")
+            if attempt + 1 < self.readback_attempts:
+                self.sleep(attempt + 1)
+        raise ValueError("Publication record not confirmed after creation; do not retry, use reviewed recovery")
 
     def consume(self):
         if self.receipt_id is not None:
@@ -109,5 +134,5 @@ class ReviewedSourceReceipt:
         if type(identity) is not int or identity < 1:
             raise ValueError("Publication record outcome ambiguous; do not retry")
         self.receipt_id = identity
-        self.verify()
+        self._confirm()
         return identity

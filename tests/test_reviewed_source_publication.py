@@ -78,31 +78,203 @@ class ReceiptTests(unittest.TestCase):
             r.consume()
 
 
-class SignedTagTests(unittest.TestCase):
-    ANNOT = {"verification": {"verified": True, "reason": "valid"}, "tagger": {"email": "Owner@Example.org"}}
-    COMMITS = [{"author": {"login": OWNER}, "commit": {"author": {"email": "owner@example.org"},
-                                                         "verification": {"verified": True}}}]
+def _keygen(folder, name):
+    import subprocess
+    key = Path(folder) / name
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    return key, Path(str(key) + ".pub").read_text().strip().rsplit(" ", 1)[0]
 
-    def check(self, annotated=None, commits=None, **kw):
-        ex.verify_signed_creator("fieldzilla-exec-v2", annotated or self.ANNOT, lambda path: commits or self.COMMITS, **kw)
 
-    def test_owner_signed_tag_passes(self):
-        self.check()
+_COUNTER = __import__('itertools').count()
 
-    def test_unsigned_or_invalid_signature_fails(self):
-        for verification in ({}, {"verified": False, "reason": "unsigned"}, {"verified": True, "reason": "unknown_key"}):
+
+def _signed_tag(folder, key, *, tag="fieldzilla-exec-v2", commit="a" * 40, namespace="git", obj=None):
+    """Build a git tag object exactly as `git tag -s` with an SSH key does, plus the API view of it."""
+    import hashlib
+    import subprocess
+    payload = (f"object {obj or commit}\ntype commit\ntag {tag}\ntagger Owner <o@example.org> 1766700000 +0000\n\n"
+               "FieldZilla governed executor\n")
+    import itertools
+    payload_file = Path(folder) / f"{key.name}-{next(_COUNTER)}.payload"
+    payload_file.write_text(payload)
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", namespace, str(payload_file)], check=True)
+    signature = Path(str(payload_file) + ".sig").read_text()
+    body = payload.encode() + signature.encode()
+    sha = hashlib.sha1(b"tag %d\0" % len(body) + body).hexdigest()
+    return sha, {"verification": {"verified": False, "reason": "no_user", "signature": signature, "payload": payload}}
+
+
+def _policy(keys, principal="SaurabhVermaIN", schema=1):
+    import base64
+    import json
+    content = base64.b64encode(json.dumps({"schema": schema, "principal": principal, "ssh_public_keys": keys}).encode()).decode()
+    seen = []
+
+    def lookup(path):
+        seen.append(path)
+        return {"encoding": "base64", "content": content}
+    lookup.seen = seen
+    return lookup
+
+
+class ReceiptRaceTests(unittest.TestCase):
+    """The list-then-create sequence is not atomic; the contract is that races and lag can only stop publication."""
+
+    def make(self, api, **kw):
+        args = dict(api=api, raw_manifest=b'{"m":1}', source_sha=SRC, caller_sha=CALLER, run_id="9", run_attempt="1",
+                    actor=OWNER, triggering_actor=OWNER, sleep=lambda _s: None)
+        args.update(kw)
+        return ReviewedSourceReceipt(**args)
+
+    def test_two_racers_that_both_pass_the_check_and_both_create_both_stop(self):
+        rows = []
+        rival_payload = {"authorization": f"fieldzilla-image-publication:{SRC}", "manifest_sha256": ReviewedSourceReceipt(
+            api=lambda *a, **k: [], raw_manifest=b'{"m":1}', source_sha=SRC, caller_sha=CALLER, run_id="10",
+            run_attempt="1", actor=OWNER, triggering_actor=OWNER).digest, "run_id": "10", "run_attempt": 1, "caller_sha": CALLER}
+
+        def api(path, method="GET", payload=None):
+            if "deployments?" in path:
+                return list(rows)
+            rows.append({"id": 1, **payload})
+            rows.append({"id": 2, "payload": rival_payload})  # the rival's create lands in the same instant
+            return rows[0]
+
+        first = self.make(api)
+        with self.assertRaises(ValueError) as stopped:
+            first.consume()
+        self.assertIn("contested", str(stopped.exception))
+        rival = self.make(api, run_id="10")
+        rival.receipt_id = 2
+        with self.assertRaises(ValueError):
+            rival._confirm()  # the rival sees two rows as well: neither publishes
+
+    def test_a_row_created_between_check_and_create_makes_the_creator_stop(self):
+        rows = []
+
+        def api(path, method="GET", payload=None):
+            if "deployments?" in path:
+                return list(rows)
+            rows.append({"id": 77, "payload": {"authorization": f"fieldzilla-image-publication:{SRC}",
+                                               "manifest_sha256": "0" * 64, "run_id": "55", "run_attempt": 1,
+                                               "caller_sha": CALLER}})
+            rows.append({"id": 78, **payload})
+            return rows[-1]
+
+        with self.assertRaises(ValueError):
+            self.make(api).consume()
+
+    def test_delayed_visibility_is_tolerated_for_a_bounded_time_then_stops(self):
+        rows, lag = [], {"left": 2}
+
+        def api(path, method="GET", payload=None):
+            if "deployments?" in path:
+                if rows and lag["left"] > 0:
+                    lag["left"] -= 1
+                    return []
+                return list(rows)
+            row = {"id": 1, **payload}
+            rows.append(row)
+            return row
+
+        sleeps = []
+        receipt = self.make(api, sleep=sleeps.append)
+        self.assertEqual(receipt.consume(), 1)
+        self.assertEqual(len(sleeps), 2)
+        rows.clear()
+        lag["left"] = 10**6
+        with self.assertRaises(ValueError) as stopped:
+            self.make(api, sleep=sleeps.append).consume()
+        self.assertIn("reviewed recovery", str(stopped.exception))
+
+    def test_failure_after_creation_leaves_a_record_that_blocks_every_retry(self):
+        rows = []
+
+        def api(path, method="GET", payload=None):
+            if "deployments?" in path:
+                if rows:
+                    raise TypeError("listing failed after the record was created")
+                return []
+            rows.append({"id": 1, **payload})
+            return rows[-1]
+
+        with self.assertRaises(TypeError):
+            self.make(api).consume()
+        self.assertEqual(len(rows), 1)
+        fresh = lambda path, method="GET", payload=None: list(rows) if "deployments?" in path else self.fail("must not create")
+        for attempt in ("11", "12"):
             with self.assertRaises(ValueError):
-                self.check({**self.ANNOT, "verification": verification})
+                self.make(fresh, run_id=attempt).consume()
 
-    def test_signature_by_another_identity_fails(self):
-        with self.assertRaises(ValueError):
-            self.check({**self.ANNOT, "tagger": {"email": "other@example.org"}})
+    def test_every_central_production_workflow_that_can_mutate_shares_one_non_cancelling_lock(self):
+        workflows = ROOT / ".github/workflows"
+        for name in ("fieldzilla-production-images.yml", "fieldzilla-production-images-accepted.yml",
+                     "fieldzilla-production-api-only.yml", "fieldzilla-production-release-binder.yml",
+                     "fieldzilla-production-application.yml", "fieldzilla-production-hosting.yml"):
+            text = (workflows / name).read_text()
+            self.assertIn("group: fieldzilla-production-hosting\n", text, name)
+            self.assertIn("cancel-in-progress: false", text, name)
 
-    def test_unverified_owner_commits_do_not_establish_the_email(self):
-        commits = [{"author": {"login": OWNER}, "commit": {"author": {"email": "owner@example.org"},
-                                                             "verification": {"verified": False}}}]
+
+class SignedTagTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.owner_key, self.owner_pub = _keygen(self.dir.name, "owner")
+        self.other_key, self.other_pub = _keygen(self.dir.name, "other")
+
+    def verify(self, sha, annotated, keys, tag="fieldzilla-exec-v2"):
+        lookup = _policy(keys)
+        ex.verify_signed_creator(tag, sha, annotated, lookup)
+        return lookup
+
+    def test_a_tag_signed_by_the_pinned_owner_key_passes_and_policy_is_read_from_main(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        lookup = self.verify(sha, annotated, [self.owner_pub])
+        self.assertEqual(lookup.seen, ["contents/policy/executor-signers.json?ref=main"])
+
+    def test_another_key_even_if_github_calls_it_verified_is_refused(self):
+        sha, annotated = _signed_tag(self.dir.name, self.other_key)
+        annotated["verification"].update(verified=True, reason="valid")
         with self.assertRaises(ValueError):
-            self.check(commits=commits)
+            self.verify(sha, annotated, [self.owner_pub])
+
+    def test_no_pinned_key_means_no_v2_executor_can_verify(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        with self.assertRaises(ValueError):
+            self.verify(sha, annotated, [])
+
+    def test_unsigned_malformed_or_other_format_signatures_are_refused(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        for change in ({"signature": None}, {"payload": None}, {"signature": "-----BEGIN PGP SIGNATURE-----\nx"}):
+            bad = {"verification": {**annotated["verification"], **change}}
+            with self.assertRaises(ValueError):
+                self.verify(sha, bad, [self.owner_pub])
+
+    def test_a_tampered_payload_or_a_different_object_id_is_refused(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        tampered = {"verification": {**annotated["verification"],
+                                     "payload": annotated["verification"]["payload"].replace("a" * 40, "b" * 40)}}
+        with self.assertRaises(ValueError):
+            self.verify(sha, tampered, [self.owner_pub])
+        with self.assertRaises(ValueError):
+            self.verify("0" * 40, annotated, [self.owner_pub])
+
+    def test_the_signed_name_must_be_this_tag_and_the_namespace_must_be_git(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key, tag="fieldzilla-exec-v3")
+        with self.assertRaises(ValueError):
+            self.verify(sha, annotated, [self.owner_pub], tag="fieldzilla-exec-v2")
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key, namespace="synergie-release-override")
+        with self.assertRaises(ValueError):
+            self.verify(sha, annotated, [self.owner_pub])
+
+    def test_malformed_signer_policy_fails_closed(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        for keys, kw in (([self.owner_pub + "\nattacker"], {}), (["not a key"], {}), ([self.owner_pub], {"schema": 2}),
+                         ([self.owner_pub], {"principal": "bad principal"})):
+            lookup = _policy(keys, **kw)
+            with self.assertRaises(ValueError):
+                ex.verify_signed_creator("fieldzilla-exec-v2", sha, annotated, lookup)
 
     def test_v1_stays_a_recorded_residual_and_later_versions_require_a_signature(self):
         self.assertFalse(ex.requires_signature("fieldzilla-exec-v1"))
@@ -116,7 +288,9 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("fieldzilla-production-images.yml", rc.EXEC_WORKFLOWS)
         import re
         self.assertTrue(re.fullmatch(rc.EXEC_TAG, "fieldzilla-exec-v2"))
-        self.assertFalse(re.fullmatch(rc.EXEC_TAG, "pr-qa-v1-rc600"))
+        self.assertTrue(re.fullmatch(rc.EXEC_TAG, "fieldzilla-exec-v12"))
+        for refused in ("pr-qa-v1-rc600", "fieldzilla-exec-v1", "fieldzilla-exec-v0", "fieldzilla-exec-v01", "fieldzilla-exec-v1x"):
+            self.assertFalse(re.fullmatch(rc.EXEC_TAG, refused), refused)
         self.assertFalse(re.fullmatch(rc.RC_TAG, "fieldzilla-exec-v2"))
 
     def test_the_receipt_lane_still_refuses_an_executor_tag(self):
@@ -125,6 +299,16 @@ class ContextTests(unittest.TestCase):
                     "application": {"source_sha": "e" * 40}}
         with self.assertRaises(ValueError):
             rc.verify_image_context(manifest=manifest, environment={}, api=lambda p: {}, central_checkout_sha="c" * 40)
+
+    def test_the_accepted_lane_refuses_unsigned_v1_at_the_workflow_boundary(self):
+        manifest = {"scope": "production-images", "operation": "prepare", "caller_sha": "a" * 40, "base_sha": "b" * 40,
+                    "central_sha": "c" * 40, "central_tag": "fieldzilla-exec-v1", "promotion_pr": 1,
+                    "application": {"source_sha": "e" * 40}}
+        with self.assertRaises(ValueError):
+            rc.verify_accepted_image_context(manifest=manifest, environment={}, api=lambda p: {}, central_checkout_sha="c" * 40)
+        text = (ROOT / ".github/workflows/fieldzilla-production-images-accepted.yml").read_text()
+        self.assertNotIn("fieldzilla-exec-v[1-9][0-9]*", text)
+        self.assertEqual(text.count("fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)"), 2)
 
     def test_the_accepted_lane_refuses_an_rc_tag(self):
         manifest = {"scope": "production-images", "operation": "prepare", "caller_sha": "a" * 40, "base_sha": "b" * 40,
@@ -149,7 +333,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_no_owner_comment_input_and_the_executor_tag_is_the_only_accepted_tag(self):
         for forbidden in ("approval-comment-id", "APPROVAL_COMMENT", "diagnostic-only", "pr-qa-v1-rc"):
             self.assertNotIn(forbidden, self.text)
-        self.assertIn("fieldzilla-exec-v[1-9][0-9]*", self.text)
+        self.assertIn("fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)", self.text)
         self.assertIn("exec_tag_pin.py --verify-bound", self.text)
 
     def test_every_runner_call_uses_reviewed_source_authority(self):

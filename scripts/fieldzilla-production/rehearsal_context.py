@@ -16,7 +16,8 @@ from merge_metadata_recovery import verify_merge_metadata_recovery
 from issued_windows import PR893_MERGE, PR915_MERGE, PR923_MERGE, PR929_MERGE, PR938_MERGE
 
 RC_TAG = r"pr-qa-v1-rc[1-9][0-9]*"
-EXEC_TAG = r"fieldzilla-exec-v[1-9][0-9]*"
+# The accepted lane never runs from v1 (unsigned, creator unprovable): only owner-signed v2 and later.
+EXEC_TAG = r"fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)"
 EXEC_WORKFLOWS = {"fieldzilla-production-images-accepted.yml"}
 
 REQUIRED_CHECKS = {
@@ -265,6 +266,7 @@ def _verify_context(
             central,
             lookup=lambda path: api("repos/Synergie-ITCI/.github/" + path),
             list_endpoint=lambda path: api("repos/Synergie-ITCI/.github/" + path),
+            require_signed=True,
         )
     latest: dict[str, dict[str, Any]] = {}
     for page in range(1, 101):

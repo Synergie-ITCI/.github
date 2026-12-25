@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "comment": "SSH public keys allowed to sign fieldzilla-exec-v2+ executor tags. Empty means no v2+ executor can verify. An entry is added only by a reviewed PR the release owner approves; the tag verifier reads this file from main, never from the tagged commit.",
+  "principal": "SaurabhVermaIN",
+  "ssh_public_keys": []
+}
