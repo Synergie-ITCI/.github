@@ -86,14 +86,14 @@ class ReleasePinTests(unittest.TestCase):
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
         verify.assert_called_once()
 
-    def test_csr_uses_approved_rc227_without_changing_default(self):
-        selected = self.manifest["consumer_release_selection"]["repositories"]["Synergie-ITCI/csr-intelligence-engine"]
-        self.assertEqual(selected, {"release": "pr-qa-v1-rc227", "commit": "854c27f46e9c827b6d75d2dfa5282dffbbd5af92"})
+    def test_csr_inherits_the_default_after_the_owner_adopted_rc598(self):
+        selection = self.manifest["consumer_release_selection"]
+        self.assertNotIn("Synergie-ITCI/csr-intelligence-engine", selection["repositories"])
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(self.manifest, "Synergie-ITCI/csr-intelligence-engine")
-        self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
+        self.assertEqual((release, entry["commit"]), (selection["default"]["release"], selection["default"]["commit"]))
+        self.assertEqual(release, "pr-qa-v1-rc598")
         verify.assert_called_once()
-        self.assertEqual(self.manifest["consumer_release_selection"]["default"]["release"], "pr-qa-v1-rc598")
 
     def test_fieldzilla_uses_the_central_selection_like_every_repository(self):
         fieldzilla = "Synergie-ITCI/programme-management-platform"
