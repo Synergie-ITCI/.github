@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from api_only_rollout import (
+    begin_recovery,
     API, ADMIN, WORKER, CLUSTER, HEAD, MERGE, API_TARGET_GROUP, ADMIN_TARGET_GROUP,
     OWNER_V3_HEAD, OWNER_V3_MERGE, FILTER_HEAD, FILTER_MERGE,
     PERFORMANCE_HEAD, PERFORMANCE_MERGE, DASHBOARD_HEAD, DASHBOARD_MERGE, protected_host,
@@ -343,7 +344,17 @@ def check_api_overlap(aws, manifest):
         raise UnsafeRollout("Original API target lost health before replacement was healthy")
 
 
-def execute(manifest, receipt, aws, *, sleep=time.sleep):
+class PhaseDeadline:
+    """Wall-clock bound for a polling phase; the poll count alone does not bound elapsed time."""
+
+    def __init__(self, seconds, clock=time.monotonic):
+        self.clock, self.limit = clock, None if seconds is None else clock() + seconds
+
+    def expired(self):
+        return self.limit is not None and self.clock() > self.limit
+
+
+def execute(manifest, receipt, aws, *, sleep=time.sleep, deadline_seconds=None, clock=time.monotonic):
     snapshot = snap(aws, manifest)
     preflight(snapshot, manifest)
     result = aws("ecs", "describe-task-definition", {
@@ -355,7 +366,10 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep):
         authorize=receipt.consume,
         read_snapshot=lambda: snap(aws, manifest), aws=aws,
     )
+    phase = PhaseDeadline(deadline_seconds, clock)
     for _ in range(120):
+        if phase.expired():
+            break
         check_writers(aws, manifest)
         check_api_overlap(aws, manifest)
         try:
@@ -405,6 +419,42 @@ def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
     raise UnsafeRollout("Prior API target did not become healthy; inspect ECS state")
 
 
+def execute_recovery(manifest, receipt, aws, *, sleep=time.sleep, deadline_seconds=None, clock=time.monotonic):
+    """Automatic recovery of an authorised rollout: state-specific, restores only the approved prior API target.
+
+    Unlike execute_rollback it does not require the candidate to be healthy first, so a breach or partial rollout
+    that never converged can still be restored. Writers, hosts, settings and the family are still checked."""
+    snapshot = snap(aws, manifest)
+    check_writers(aws, manifest)
+    begin_recovery(snapshot, manifest, authorize=receipt.consume,
+                   read_snapshot=lambda: snap(aws, manifest), aws=aws)
+    phase = PhaseDeadline(deadline_seconds, clock)
+    for _ in range(120):
+        if phase.expired():
+            break
+        check_writers(aws, manifest)
+        check_api_overlap(aws, manifest)
+        try:
+            final = snap(aws, manifest)
+            verify_rolled_back(final, manifest)
+        except UnsafeRollout:
+            sleep(5)
+        else:
+            return {
+                "status": "PRIOR_API_RUNTIME_RESTORED",
+                "source_sha": manifest["source_sha"],
+                "api_task_definition": manifest["prior_api_task_definition"],
+                "api_task_arn": final["tasks"][API]["taskArn"],
+                "admin_task_arn": manifest["admin_task_arn"],
+                "worker_task_arn": manifest["worker_task_arn"],
+            }
+    raise UnsafeRollout("Prior API target did not become healthy within the recovery deadline; escalate with the report")
+
+
+ROLLOUT_DEADLINE = 900    # of the 1200 s allowance: leaves one overshooting poll iteration inside the budget
+RECOVERY_DEADLINE = 600   # of the 900 s allowance
+
+
 def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep,
                             preflight=None, budget=None):
     """Deploy, measure, and on breach restore only the manifest's prior API target, once."""
@@ -421,7 +471,7 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     if budget is not None:
         budget()  # receipt, workflow and STS time cover rollout + window + worst-case recovery
     try:
-        report = execute(manifest, rollout_receipt, aws, sleep=sleep)
+        report = execute(manifest, rollout_receipt, aws, sleep=sleep, deadline_seconds=ROLLOUT_DEADLINE)
     except Exception as failure:
         # A partial rollout may already have changed ECS: restore the approved prior target if the rollout
         # was authorised (its record exists); if it never started, verify() refuses and nothing changed.
@@ -429,7 +479,7 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
             recovery_receipt.verify()
         except Exception:  # noqa: BLE001
             raise failure
-        execute_rollback(manifest, recovery_receipt, aws, sleep=sleep)
+        execute_recovery(manifest, recovery_receipt, aws, sleep=sleep, deadline_seconds=RECOVERY_DEADLINE)
         raise UnsafeRollout("Rollout failed; the approved prior API target was restored") from failure
     outcome = run_acceptance(acceptance, probe, sleep=sleep)
     report["acceptance"] = outcome
@@ -437,7 +487,7 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
         report["status"] = "API_RUNTIME_ACCEPTED_WITHIN_APPROVED_THRESHOLDS"
         return report
     recovery_receipt.verify()  # same-run consumed rollout record, unused marker; consume follows inside the rollback
-    recovery = execute_rollback(manifest, recovery_receipt, aws, sleep=sleep)
+    recovery = execute_recovery(manifest, recovery_receipt, aws, sleep=sleep, deadline_seconds=RECOVERY_DEADLINE)
     recovery["acceptance"] = outcome
     recovery["status"] = "ACCEPTANCE_BREACH_PRIOR_API_RESTORED"
     return recovery
@@ -503,7 +553,7 @@ def main():
         report = execute_with_acceptance(
             manifest, rollout, recovery, aws,
             CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()),
-            preflight=lambda: release_binder.assert_role_state(aws, manifest, tag),
+            preflight=lambda: release_binder.assert_role_state(aws, manifest, tag, expires_at=args.expires_at),
             budget=lambda: time_budget(acceptance=manifest["acceptance"], expires_at=args.expires_at))
         with args.report.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)

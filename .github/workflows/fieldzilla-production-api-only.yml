@@ -259,6 +259,9 @@ jobs:
               'sub': 'repo:Synergie-ITCI@209829096/programme-management-platform@1315697868:environment:synergie-app-production',
               'ref': 'refs/heads/main', 'sha': e['CALLER_SHA'],
               'job_workflow_ref': e['CENTRAL_WORKFLOW_REF'],
+              # Evidence: for a reusable workflow called through an ANNOTATED tag GitHub sets this claim to the tag
+              # object SHA (production run 51647978593 passed this exact comparison for the legacy lane). The peeled
+              # commit is verified separately above (tag target == CENTRAL_SHA).
               'job_workflow_sha': tagged['sha'],
           }
           if [key for key, value in required.items() if str(claims.get(key)) != value]:

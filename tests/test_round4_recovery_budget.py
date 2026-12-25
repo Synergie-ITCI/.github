@@ -19,13 +19,13 @@ class Harness(unittest.TestCase):
         self.calls = []
         self.manifest = {"acceptance": A, "source_sha": "s", "prior_api_task_definition": "api:90",
                          "admin_task_arn": "a", "worker_task_arn": "w"}
-        self.orig = (runner.execute, runner.execute_rollback)
-        runner.execute = lambda m, r, aws, sleep=None: (self.calls.append("execute") or {"status": "DEPLOYED"})
-        runner.execute_rollback = lambda m, r, aws, sleep=None: (
+        self.orig = (runner.execute, runner.execute_recovery)
+        runner.execute = lambda m, r, aws, sleep=None, **kw: (self.calls.append("execute") or {"status": "DEPLOYED"})
+        runner.execute_recovery = lambda m, r, aws, sleep=None, **kw: (
             self.calls.append("rollback") or {"status": "PRIOR_API_RUNTIME_RESTORED"})
 
     def tearDown(self):
-        runner.execute, runner.execute_rollback = self.orig
+        runner.execute, runner.execute_recovery = self.orig
 
     def go(self, probe, receipt=None, budget=None):
         return runner.execute_with_acceptance(self.manifest, object(), receipt or StubReceipt(), object(), probe,
@@ -73,7 +73,7 @@ class PostCutoverFailureTests(Harness):
                 self.assertEqual(self.calls, ["execute", "rollback"])
 
     def test_a_partial_rollout_failure_restores_the_prior_target_when_the_rollout_was_authorised(self):
-        def failing(m, r, aws, sleep=None):
+        def failing(m, r, aws, sleep=None, **kw):
             self.calls.append("execute")
             raise UnsafeRollout("API did not reach verified healthy new-host state")
         runner.execute = failing
@@ -86,7 +86,7 @@ class PostCutoverFailureTests(Harness):
             def verify(self):
                 raise ValueError("No consumed rollout record for this run")
 
-        def failing(m, r, aws, sleep=None):
+        def failing(m, r, aws, sleep=None, **kw):
             self.calls.append("execute")
             raise UnsafeRollout("preflight refused")
         runner.execute = failing

@@ -136,7 +136,7 @@ def expected_deploy_trust(executor_tag):
             f"{host}:ref": "refs/heads/main", f"{host}:aud": "sts.amazonaws.com"}}}]}
 
 
-def assert_role_state(aws, manifest, executor_tag, *, now=None):
+def assert_role_state(aws, manifest, executor_tag, *, expires_at=None, now=None):
     """Immediately before privileged use: the whole deploy role is exactly what was approved.
 
     Boundary, inline policy set, managed attachments and trust policy are enumerated and compared, then
@@ -146,7 +146,7 @@ def assert_role_state(aws, manifest, executor_tag, *, now=None):
     role = aws("iam", "get-role", {"RoleName": ROLE_NAME}).get("Role", {})
     if _canon(role.get("AssumeRolePolicyDocument")) != _canon(expected_deploy_trust(executor_tag)):
         raise BinderRefusal("Deploy role trust differs from the approved executor trust")
-    return assert_binding_current(aws, manifest, now=now)
+    return assert_binding_current(aws, manifest, expires_at=expires_at, now=now)
 
 
 def bind(aws, manifest, expires_at, *, now=None):
@@ -172,7 +172,16 @@ def bind(aws, manifest, expires_at, *, now=None):
     }
 
 
-def assert_binding_current(aws, manifest, *, now=None):
+def _same_instant(a, b):
+    try:
+        left = datetime.fromisoformat(a.replace("Z", "+00:00"))
+        right = datetime.fromisoformat(b.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return False
+    return left.utcoffset() is not None and right.utcoffset() is not None and left == right
+
+
+def assert_binding_current(aws, manifest, *, expires_at=None, now=None):
     """Deploy-side preflight: the live binding is exactly this manifest's and still in its window."""
     live = aws("iam", "get-role-policy", {"RoleName": ROLE_NAME, "PolicyName": POLICY_NAME})
     release = check_existing(live.get("PolicyDocument"))
@@ -180,6 +189,8 @@ def assert_binding_current(aws, manifest, *, now=None):
         raise BinderRefusal("No release binding is present")
     cond = release["Condition"]
     expires = cond["DateLessThan"]["aws:CurrentTime"]
+    if expires_at is not None and not _same_instant(expires, expires_at):
+        raise BinderRefusal("Live binding expiry differs from the verified owner receipt's expiry")
     expected = render_binding(manifest, expires, now=(now or datetime.now(UTC)))
     if _canon(release) != _canon(expected):
         raise BinderRefusal("Live release binding is not this manifest's")

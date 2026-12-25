@@ -558,6 +558,50 @@ def begin_rollback(snapshot: dict[str, Any], manifest: dict[str, Any], *,
     aws("ecs", "update-service", rollback_request(manifest))
 
 
+CANDIDATE_API = re.compile(rf"arn:aws:ecs:ap-south-1:918870682888:task-definition/{API}:([1-9][0-9]*)")
+
+
+def verify_recoverable(snapshot: dict[str, Any], manifest: dict[str, Any]) -> str:
+    """State-specific safety check for automatic recovery. Unlike verify_deployed it does NOT require a healthy
+    candidate (a breach or partial rollout may never reach one), but it keeps every other guard:
+    protected writers unchanged, exactly the two approved hosts, unchanged deployment settings, and a service
+    definition that is either the approved prior (already restored) or an API-family candidate revision.
+    Returns "already_restored" or "restore"; anything else raises and nothing is changed."""
+    rollback_request(manifest)
+    verify_unchanged(snapshot, manifest)
+    _require(snapshot.get("container_instances") == {manifest["old_host"], manifest["new_host"]},
+             "Exactly two approved active ECS hosts are required for recovery")
+    api = _service(snapshot, API)
+    configuration = api.get("deploymentConfiguration", {})
+    _require((configuration.get("minimumHealthyPercent"), configuration.get("maximumPercent"))
+             == ((0, 100) if manifest["promotion_pr"] == 1007 else (100, 200)),
+             "API deployment settings drifted; recovery is not automatic")
+    _require(snapshot.get("api_draining_hosts", set()) <= {manifest["old_host"], manifest["new_host"]},
+             "Unexpected API draining host")
+    current = api.get("taskDefinition", "")
+    if current == manifest["prior_api_task_definition"]:
+        return "already_restored"
+    match = CANDIDATE_API.fullmatch(current)
+    prior = CANDIDATE_API.fullmatch(manifest["prior_api_task_definition"])
+    _require(match is not None and prior is not None and int(match.group(1)) > int(prior.group(1)),
+             "API service is not on the prior or a newer API-family revision; recovery is not automatic")
+    return "restore"
+
+
+def begin_recovery(snapshot: dict[str, Any], manifest: dict[str, Any], *,
+                   authorize: Callable[[], None],
+                   read_snapshot: Callable[[], dict[str, Any]],
+                   aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> bool:
+    """Consume the linked recovery receipt, then restore only the approved prior API. False if already restored."""
+    if verify_recoverable(snapshot, manifest) == "already_restored":
+        return False
+    authorize()
+    if verify_recoverable(read_snapshot(), manifest) == "already_restored":
+        return False
+    aws("ecs", "update-service", rollback_request(manifest))
+    return True
+
+
 def verify_rolled_back(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     """Accept only the reviewed prior API task with Admin and Worker unchanged."""
     rollback_request(manifest)
