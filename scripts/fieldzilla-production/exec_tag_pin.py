@@ -64,11 +64,53 @@ def verify_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoint=
     verify_ruleset(tag, lookup(f"rulesets/{RULESET_ID}"))
 
 
+OWNER_LOGIN = "SaurabhVermaIN"
+
+
+def preflight_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoint=rp.github_list) -> None:
+    """Before the owner creates the tag: name is valid and unused, commit is governed, protection is intact."""
+    if not TAG_RE.fullmatch(tag):
+        raise ValueError("Executor tag name is not in the fieldzilla-exec-vN namespace")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Executor commit must be an exact 40-character SHA")
+    try:
+        lookup(f"git/ref/tags/{tag}")
+    except Exception:  # noqa: BLE001 - absence is the expected, required state
+        pass
+    else:
+        raise ValueError("Executor tag name is already in use; names are never reused")
+    rp.verify_release_eligibility(commit, lookup, list_endpoint)
+    verify_ruleset(tag, lookup(f"rulesets/{RULESET_ID}"))
+
+
+def verify_creator(tag: str, events: list, owner: str = OWNER_LOGIN) -> None:
+    """The ruleset restricts update and deletion, not creation: confirm the owner created this exact name once."""
+    created = [e for e in events if e.get("type") == "CreateEvent"
+               and e.get("payload", {}).get("ref_type") == "tag" and e.get("payload", {}).get("ref") == tag]
+    if len(created) != 1:
+        raise ValueError(f"Expected exactly one creation event for {tag}, found {len(created)}")
+    if created[0].get("actor", {}).get("login") != owner:
+        raise ValueError("Executor tag was not created by the release owner")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-bound", required=True, metavar="TAG")
-    parser.add_argument("--commit", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--verify-bound", metavar="TAG")
+    mode.add_argument("--preflight", metavar="TAG")
+    mode.add_argument("--verify-creator", metavar="TAG")
+    parser.add_argument("--commit")
     args = parser.parse_args()
+    if args.verify_creator:
+        verify_creator(args.verify_creator, rp.github_list("events"))
+        print(f"Verified owner created {args.verify_creator}")
+        return
+    if not args.commit:
+        parser.error("--commit is required")
+    if args.preflight:
+        preflight_exec_tag(args.preflight, args.commit)
+        print(f"Preflight passed for {args.preflight} at {args.commit}")
+        return
     verify_exec_tag(args.verify_bound, args.commit)
     print(f"Verified bound executor {args.verify_bound} at {args.commit}")
 

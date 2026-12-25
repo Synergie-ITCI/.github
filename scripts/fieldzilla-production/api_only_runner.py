@@ -50,6 +50,7 @@ class ApiAws:
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
+        "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy"},
         "logs": {"start-query", "get-query-results"},
         "cloudwatch": {"get-metric-statistics"},
     }
@@ -57,6 +58,10 @@ class ApiAws:
     def __call__(self, service, action, request):
         if action not in self.ALLOWED.get(service, set()):
             raise UnsafeRollout("AWS action is outside API-only authority")
+        if service == "iam":  # the deploy role may read only its own configuration
+            from release_binder import ROLE_NAME
+            if request.get("RoleName") != ROLE_NAME:
+                raise UnsafeRollout("IAM reads are limited to the deploy role itself")
         result = subprocess.run(
             ["aws", service, action, "--region", REGION, "--output", "json",
              "--no-cli-pager", "--cli-input-json", json.dumps(request)],
@@ -396,12 +401,15 @@ def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
     raise UnsafeRollout("Prior API target did not become healthy; inspect ECS state")
 
 
-def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep):
+def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep,
+                            preflight=None):
     """Deploy, measure, and on breach restore only the manifest's prior API target, once."""
     from api_only_acceptance import run_acceptance
     acceptance = manifest.get("acceptance")
     if acceptance is None:
         raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
+    if preflight is not None:
+        preflight()  # whole-role state and live binding, immediately before privileged use
     recovery_receipt.preflight()  # a recovery that could not be authorised must stop the rollout before it starts
     evaluate_baseline = probe()   # raises if measurement is unavailable: refuse to deploy blind
     if not isinstance(evaluate_baseline, dict):
@@ -458,9 +466,14 @@ def main():
         if args.report is None:
             raise UnsafeRollout("Private execution report path is required")
         aws = ApiAws()
+        import release_binder
+        tag = os.environ["WORKFLOW_TAG"]
+        if not re.fullmatch(r"fieldzilla-exec-v[1-9][0-9]*", tag):
+            raise UnsafeRollout("Accepted rollouts run only from an immutable executor tag")
         report = execute_with_acceptance(
             manifest, rollout, recovery, aws,
-            CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()))
+            CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()),
+            preflight=lambda: release_binder.assert_role_state(aws, manifest, tag))
         with args.report.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)
             output.write("\n")

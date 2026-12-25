@@ -43,8 +43,8 @@ jobs:
           commit = os.environ["COMMIT"]
           workflow_sha = os.environ["WORKFLOW_SHA"]
 
-          if not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*", release):
-              raise SystemExit("release must be an immutable PR-QA rc tag")
+          if not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*|fieldzilla-exec-v[1-9][0-9]*", release):
+              raise SystemExit("release must be an immutable PR-QA rc tag or FieldZilla executor tag")
           if not re.fullmatch(r"[0-9a-f]{40}", commit):
               raise SystemExit("commit must be an exact 40-character SHA")
           if commit != workflow_sha:
@@ -62,6 +62,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ inputs.commit }}
         run: python3 pr-qa/release_pin.py --check-eligibility "$COMMIT"
+
+      - name: Executor tag preflight (name unused, governed commit, protection intact)
+        if: startsWith(inputs.release, 'fieldzilla-exec-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ inputs.commit }}
+        run: python3 scripts/fieldzilla-production/exec_tag_pin.py --preflight "$RELEASE" --commit "$COMMIT"
 
       - name: Validate representative consumer compatibility
         run: |

@@ -24,14 +24,28 @@ def manifest(**kw):
 
 
 class FakeIam:
-    def __init__(self, statements=None, drop_on_write=False):
+    def __init__(self, statements=None, drop_on_write=False, boundary=None, inline=None, attached=None, trust="default"):
+        self.trust = rb.expected_deploy_trust("fieldzilla-exec-v1") if trust == "default" else trust
+        self.boundary = rb.BOUNDARY_ARN if boundary is None else boundary
+        self.inline = [rb.POLICY_NAME] if inline is None else inline
+        self.attached = [] if attached is None else attached
         base = copy.deepcopy(rb.static_statements())
         self.doc = {"Version": "2012-10-17", "Statement": base if statements is None else statements}
         self.writes, self.drop = [], drop_on_write
 
     def __call__(self, service, action, request):
         assert service == "iam"
-        assert request["RoleName"] == rb.ROLE_NAME and request["PolicyName"] == rb.POLICY_NAME
+        assert request["RoleName"] == rb.ROLE_NAME
+        if action == "get-role":
+            role = {"AssumeRolePolicyDocument": copy.deepcopy(self.trust)}
+            if self.boundary:
+                role["PermissionsBoundary"] = {"PermissionsBoundaryArn": self.boundary}
+            return {"Role": role}
+        if action == "list-role-policies":
+            return {"PolicyNames": list(self.inline)}
+        if action == "list-attached-role-policies":
+            return {"AttachedPolicies": list(self.attached)}
+        assert request["PolicyName"] == rb.POLICY_NAME
         if action == "get-role-policy":
             return {"PolicyDocument": copy.deepcopy(self.doc)}
         if action == "put-role-policy":
@@ -40,6 +54,69 @@ class FakeIam:
                 self.doc = json.loads(request["PolicyDocument"])
             return {}
         raise AssertionError(action)  # the binder uses no other IAM action
+
+
+class RoleShapeTests(unittest.TestCase):
+    def test_a_clean_role_binds(self):
+        rb.bind(FakeIam(), manifest(), EXP, now=NOW)
+
+    def test_unexpected_role_state_stops_the_bind_before_any_write(self):
+        cases = {
+            "extra inline policy": FakeIam(inline=[rb.POLICY_NAME, "Backdoor"]),
+            "missing designated policy": FakeIam(inline=[]),
+            "attached managed policy": FakeIam(attached=[{"PolicyName": "AdministratorAccess"}]),
+            "no boundary": FakeIam(boundary=""),
+            "wrong boundary": FakeIam(boundary="arn:aws:iam::918870682888:policy/Other"),
+        }
+        for name, iam in cases.items():
+            with self.subTest(case=name), self.assertRaises(rb.BinderRefusal):
+                rb.bind(iam, manifest(), EXP, now=NOW)
+            self.assertEqual(iam.writes, [])
+
+    def test_a_policy_added_during_the_write_is_detected_after_it(self):
+        class Racy(FakeIam):
+            def __call__(self, service, action, request):
+                result = super().__call__(service, action, request)
+                if action == "put-role-policy":
+                    self.inline.append("Smuggled")
+                return result
+        with self.assertRaisesRegex(rb.BinderRefusal, "unexpected inline"):
+            rb.bind(Racy(), manifest(), EXP, now=NOW)
+
+
+class RoleStateTests(unittest.TestCase):
+    def bound(self, **kw):
+        iam = FakeIam(**kw)
+        rb.bind(iam, manifest(), EXP, now=NOW)
+        return iam
+
+    def test_exact_state_passes(self):
+        iam = self.bound()
+        rb.assert_role_state(iam, manifest(), "fieldzilla-exec-v1", now=NOW)
+
+    def test_any_drift_in_the_whole_role_is_refused(self):
+        wrong_tag = rb.expected_deploy_trust("fieldzilla-exec-v2")
+        widened = rb.expected_deploy_trust("fieldzilla-exec-v1")
+        widened["Statement"][0]["Condition"]["StringEquals"].pop("token.actions.githubusercontent.com:ref")
+        extra = rb.expected_deploy_trust("fieldzilla-exec-v1")
+        extra["Statement"].append({"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"})
+        for name, kw in {"other executor tag": dict(trust=wrong_tag), "dropped condition": dict(trust=widened),
+                         "extra trust statement": dict(trust=extra)}.items():
+            with self.subTest(case=name), self.assertRaises(rb.BinderRefusal):
+                rb.assert_role_state(self.bound(**kw), manifest(), "fieldzilla-exec-v1", now=NOW)
+
+    def test_binding_for_another_manifest_or_expired_is_refused(self):
+        iam = self.bound()
+        with self.assertRaises(rb.BinderRefusal):
+            rb.assert_role_state(iam, manifest(promotion_pr=1367), "fieldzilla-exec-v1", now=NOW)
+        with self.assertRaises(rb.BinderRefusal):
+            rb.assert_role_state(iam, manifest(), "fieldzilla-exec-v1", now=NOW + timedelta(hours=3))
+
+    def test_smuggled_policy_or_attachment_is_refused(self):
+        iam = self.bound()
+        iam.inline.append("Smuggled")
+        with self.assertRaises(rb.BinderRefusal):
+            rb.assert_role_state(iam, manifest(), "fieldzilla-exec-v1", now=NOW)
 
 
 class BinderTests(unittest.TestCase):
