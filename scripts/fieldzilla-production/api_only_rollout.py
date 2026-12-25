@@ -486,7 +486,8 @@ def api_update_request(new_definition: str) -> dict[str, Any]:
 def begin(snapshot: dict[str, Any], manifest: dict[str, Any],
           prior_definition: dict[str, Any], *, authorize: Callable[[], None],
           read_snapshot: Callable[[], dict[str, Any]],
-          aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> str:
+          aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+          on_registered: Callable[[str], None] | None = None) -> str:
     """One-use approval callback must precede the only two allowed mutations."""
     preflight(snapshot, manifest)
     request = api_task_request(prior_definition, manifest)
@@ -498,6 +499,8 @@ def begin(snapshot: dict[str, Any], manifest: dict[str, Any],
     arn = result.get("taskDefinition", {}).get("taskDefinitionArn", "")
     _require(arn != manifest["prior_api_task_definition"],
              "New API task definition was not registered")
+    if on_registered is not None:
+        on_registered(arn)  # recovery is bound to exactly this definition
     update = api_update_request(arn)
     aws("ecs", "update-service", update)
     return arn
@@ -558,45 +561,143 @@ def begin_rollback(snapshot: dict[str, Any], manifest: dict[str, Any], *,
     aws("ecs", "update-service", rollback_request(manifest))
 
 
-CANDIDATE_API = re.compile(rf"arn:aws:ecs:ap-south-1:918870682888:task-definition/{API}:([1-9][0-9]*)")
+def collect_recovery_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+                              manifest: dict[str, Any], candidate: str | None) -> dict[str, Any]:
+    """Safety-specific read for automatic recovery.
+
+    Strict for everything recovery must not disturb (ASG, hosts, Admin, Worker, Admin target) and tolerant only
+    where a failed or in-flight API rollout legitimately looks odd: any number of API tasks, any target states,
+    up to two API deployments. Unknown hosts, tasks or definitions are still refused later by verify_recoverable."""
+    asgs = aws("autoscaling", "describe-auto-scaling-groups", {"AutoScalingGroupNames": [ASG]}).get("AutoScalingGroups", [])
+    _require(len(asgs) == 1 and asgs[0].get("AutoScalingGroupName") == ASG
+             and (asgs[0].get("MinSize"), asgs[0].get("DesiredCapacity"), asgs[0].get("MaxSize")) == (2, 2, 2)
+             and len(asgs[0].get("Instances", [])) == 2
+             and all(r.get("LifecycleState") == "InService" and r.get("HealthStatus") == "Healthy"
+                     for r in asgs[0]["Instances"]), "Approved two-host ASG state differs")
+    names = (API, ADMIN, WORKER)
+    reply = aws("ecs", "describe-services", {"cluster": CLUSTER, "services": list(names)})
+    rows = reply.get("services", [])
+    _require(not reply.get("failures") and len(rows) == 3 and {r.get("serviceName") for r in rows} == set(names),
+             "Exact production services are unavailable")
+    by_name = {r["serviceName"]: r for r in rows}
+
+    def running(name: str) -> list[dict[str, Any]]:
+        listing = aws("ecs", "list-tasks", {"cluster": CLUSTER, "serviceName": name, "desiredStatus": "RUNNING"})
+        arns = listing.get("taskArns", [])
+        _require(not listing.get("nextToken") and len(arns) <= 4, f"{name} has an unexpected task count")
+        if not arns:
+            return []
+        described = aws("ecs", "describe-tasks", {"cluster": CLUSTER, "tasks": arns})
+        found = described.get("tasks", [])
+        _require(not described.get("failures") and {t.get("taskArn") for t in found} == set(arns)
+                 and all(t.get("group") == "service:" + name for t in found), f"{name} task readback differs")
+        return found
+
+    tasks = {}
+    for name in (ADMIN, WORKER):
+        found = running(name)
+        _require(len(found) == 1, f"{name} does not have exactly one running task")
+        tasks[name] = found[0]
+    api_tasks = running(API)
+    listing = aws("ecs", "list-container-instances", {"cluster": CLUSTER})
+    arns = listing.get("containerInstanceArns", [])
+    _require(not listing.get("nextToken") and len(arns) == 2 and len(set(arns)) == 2,
+             "Exactly two registered ECS hosts required")
+    hosts = aws("ecs", "describe-container-instances", {"cluster": CLUSTER, "containerInstances": arns})
+    host_rows = hosts.get("containerInstances", [])
+    _require(not hosts.get("failures") and len(host_rows) == 2
+             and {r.get("containerInstanceArn") for r in host_rows} == set(arns)
+             and all(r.get("status") == "ACTIVE" for r in host_rows), "ECS host readback differs")
+    ec2 = {r["containerInstanceArn"]: r.get("ec2InstanceId") for r in host_rows}
+    _require(len(set(ec2.values())) == 2 and set(ec2.values()) == {r.get("InstanceId") for r in asgs[0]["Instances"]},
+             "ECS hosts differ from the two approved ASG hosts")
+
+    def targets(group: str, port: int) -> list[tuple[str, str]]:
+        rows = aws("elbv2", "describe-target-health", {"TargetGroupArn": group}).get("TargetHealthDescriptions", [])
+        found = []
+        for row in rows:
+            target = row.get("Target", {})
+            _require(target.get("Port") == port, "ALB target port differs")
+            host = next((arn for arn, ident in ec2.items() if ident == target.get("Id")), None)
+            _require(host is not None, "ALB target does not map to approved ECS host")
+            found.append((host, row.get("TargetHealth", {}).get("State", "")))
+        return found
+
+    admin_targets = targets(ADMIN_TARGET_GROUP, 80)
+    healthy_admin = [h for h, state in admin_targets if state == "healthy"]
+    _require(len(healthy_admin) == 1 and len(admin_targets) == 1, "Admin target is not uniquely healthy")
+    snapshot = {
+        "container_instances": set(arns), "services": by_name, "tasks": tasks, "api_tasks": api_tasks,
+        "api_targets": targets(API_TARGET_GROUP, 8000),
+        "admin_target_health": "healthy", "admin_target_host": healthy_admin[0], "candidate_definition": None,
+    }
+    if candidate:
+        described = aws("ecs", "describe-task-definition", {"taskDefinition": candidate, "include": ["TAGS"]})
+        snapshot["candidate_definition"] = {"definition": described.get("taskDefinition", {}),
+                                            "tags": {t.get("key"): t.get("value") for t in described.get("tags", [])}}
+    return snapshot
 
 
-def verify_recoverable(snapshot: dict[str, Any], manifest: dict[str, Any]) -> str:
-    """State-specific safety check for automatic recovery. Unlike verify_deployed it does NOT require a healthy
-    candidate (a breach or partial rollout may never reach one), but it keeps every other guard:
-    protected writers unchanged, exactly the two approved hosts, unchanged deployment settings, and a service
-    definition that is either the approved prior (already restored) or an API-family candidate revision.
-    Returns "already_restored" or "restore"; anything else raises and nothing is changed."""
+def _verify_candidate_definition(record: dict[str, Any] | None, manifest: dict[str, Any], candidate: str) -> None:
+    """The definition must be exactly what THIS authorised run registers: family, digest, one container, tags."""
+    _require(record is not None, "Candidate definition could not be read")
+    definition, tags = record["definition"], record["tags"]
+    containers = definition.get("containerDefinitions", [])
+    _require(definition.get("taskDefinitionArn") == candidate and definition.get("family") == API
+             and len(containers) == 1
+             and str(containers[0].get("image", "")).endswith("@" + manifest["api_digest"]),
+             "Candidate definition is not this release's reviewed API definition")
+    _require(tags.get("promotion-pr") == str(manifest["promotion_pr"]) and tags.get("source-sha") == manifest["source_sha"]
+             and tags.get("environment") == "production", "Candidate definition tags are not this release's")
+
+
+def verify_recoverable(snapshot: dict[str, Any], manifest: dict[str, Any], candidate: str | None) -> str:
+    """Exact-state authorisation for automatic recovery; raises (nothing changed) unless every fact holds.
+
+    `candidate` is the definition THIS run registered (None if it never registered one). Returns
+    "already_restored" when the service already targets the approved prior, else "restore"."""
     rollback_request(manifest)
     verify_unchanged(snapshot, manifest)
     _require(snapshot.get("container_instances") == {manifest["old_host"], manifest["new_host"]},
              "Exactly two approved active ECS hosts are required for recovery")
-    api = _service(snapshot, API)
+    api = snapshot.get("services", {}).get(API, {})
+    prior = manifest["prior_api_task_definition"]
+    allowed = {prior} | ({candidate} if candidate else set())
+    _require(api.get("serviceName") == API and api.get("status") == "ACTIVE" and api.get("desiredCount") == 1,
+             "API service is not active at one desired task")
     configuration = api.get("deploymentConfiguration", {})
-    _require((configuration.get("minimumHealthyPercent"), configuration.get("maximumPercent"))
-             == ((0, 100) if manifest["promotion_pr"] == 1007 else (100, 200)),
-             "API deployment settings drifted; recovery is not automatic")
-    _require(snapshot.get("api_draining_hosts", set()) <= {manifest["old_host"], manifest["new_host"]},
-             "Unexpected API draining host")
+    _require((configuration.get("minimumHealthyPercent"), configuration.get("maximumPercent"),
+              configuration.get("deploymentCircuitBreaker", {}).get("enable"),
+              configuration.get("deploymentCircuitBreaker", {}).get("rollback"))
+             == ((0, 100, False, False) if manifest["promotion_pr"] == 1007 else (100, 200, True, True)),
+             "API deployment settings or circuit breaker drifted; recovery is not automatic")
+    deployments = api.get("deployments", [])
+    _require(1 <= len(deployments) <= 2 and sum(d.get("status") == "PRIMARY" for d in deployments) == 1
+             and all(d.get("status") in {"PRIMARY", "ACTIVE"} and d.get("taskDefinition") in allowed for d in deployments),
+             "API deployments include an unexpected or unauthorised definition")
     current = api.get("taskDefinition", "")
-    if current == manifest["prior_api_task_definition"]:
-        return "already_restored"
-    match = CANDIDATE_API.fullmatch(current)
-    prior = CANDIDATE_API.fullmatch(manifest["prior_api_task_definition"])
-    _require(match is not None and prior is not None and int(match.group(1)) > int(prior.group(1)),
-             "API service is not on the prior or a newer API-family revision; recovery is not automatic")
-    return "restore"
+    _require(current in allowed, "API service targets a definition this run did not register")
+    for task in snapshot.get("api_tasks", []):
+        digest = (task.get("containers") or [{}])[0].get("imageDigest")
+        expected = {prior: manifest["prior_api_digest"], candidate: manifest["api_digest"]}
+        _require(task.get("taskDefinitionArn") in allowed and len(task.get("containers", [])) == 1
+                 and digest == expected.get(task.get("taskDefinitionArn"))
+                 and task.get("containerInstanceArn") in {manifest["old_host"], manifest["new_host"]},
+                 "An API task is not an approved prior or candidate task")
+    if candidate and (current == candidate or any(d.get("taskDefinition") == candidate for d in deployments)):
+        _verify_candidate_definition(snapshot.get("candidate_definition"), manifest, candidate)
+    return "already_restored" if current == prior else "restore"
 
 
-def begin_recovery(snapshot: dict[str, Any], manifest: dict[str, Any], *,
+def begin_recovery(snapshot: dict[str, Any], manifest: dict[str, Any], candidate: str | None, *,
                    authorize: Callable[[], None],
                    read_snapshot: Callable[[], dict[str, Any]],
                    aws: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> bool:
-    """Consume the linked recovery receipt, then restore only the approved prior API. False if already restored."""
-    if verify_recoverable(snapshot, manifest) == "already_restored":
+    """Consume the linked recovery receipt, re-read state, then restore only the approved prior API."""
+    if verify_recoverable(snapshot, manifest, candidate) == "already_restored":
         return False
     authorize()
-    if verify_recoverable(read_snapshot(), manifest) == "already_restored":
+    if verify_recoverable(read_snapshot(), manifest, candidate) == "already_restored":
         return False
     aws("ecs", "update-service", rollback_request(manifest))
     return True

@@ -108,8 +108,8 @@ class OrchestrationTests(unittest.TestCase):
         self.manifest = {"acceptance": A, "source_sha": "s", "prior_api_task_definition": "api:90",
                          "admin_task_arn": "a", "worker_task_arn": "w"}
         self.orig = (runner.execute, runner.execute_recovery)
-        runner.execute = lambda m, r, aws, sleep=None, **kw: (self.calls.append("execute") or {"status": "DEPLOYED"})
-        runner.execute_recovery = lambda m, r, aws, sleep=None, **kw: (
+        runner.execute = lambda m, r, aws, *a, sleep=None, **kw: (self.calls.append("execute") or {"status": "DEPLOYED"})
+        runner.execute_recovery = lambda m, r, aws, *a, sleep=None, **kw: (
             self.calls.append(("rollback", m["prior_api_task_definition"])) or {"status": "PRIOR_API_RUNTIME_RESTORED"})
 
     def tearDown(self):
@@ -122,7 +122,7 @@ class OrchestrationTests(unittest.TestCase):
     def test_accepted_release_never_rolls_back(self):
         # real clock would wait; patch the monotonic clock via a fast probe sequence instead
         orig = acc.run_acceptance
-        acc.run_acceptance = lambda a, p, sleep=None: {"accepted": True, "breaches": [], "samples": []}
+        acc.run_acceptance = lambda a, p, sleep=None, **kw: {"accepted": True, "breaches": [], "samples": []}
         try:
             out = self.run_it(lambda: GOOD)
         finally:
