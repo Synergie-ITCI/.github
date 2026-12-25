@@ -1,1 +1,27 @@
-[]
+[
+  {
+    "authorization_id": "10ee5b61-c6c9-433f-b909-092eccf16f87",
+    "repository": "Synergie-ITCI/programme-management-platform",
+    "repository_id": 1315697868,
+    "pr_number": 1213,
+    "head_ref": "fix/language-removal-function",
+    "base_ref": "main",
+    "expected_head_sha": "acd0d3814e4bcce90442f30ab570cfe5d9b8e519",
+    "expected_base_sha": "7e2efdfedda626780708c954c2b9e8d040b614eb",
+    "migration_path": "apps/api/alembic/versions/sql/20261219_0102_language_removal_function.sql",
+    "migration_sha256": "ae1aba14b6007f62c0b344bb2f13feb2b0578204fdbaf2539619716787a573eb",
+    "delete_fingerprints": [
+      {
+        "line": 58,
+        "sha256": "ca679c6e6de61f3898327504d585c1e577f6aa7c153187c6b74ffb81b7a5d994"
+      }
+    ],
+    "approved_reviewer": {
+      "login": "SaurabhVermaIN",
+      "id": 52234089
+    },
+    "issued_at": "2026-12-19T16:19:26Z",
+    "expires_at": "2026-12-20T16:19:26Z",
+    "purpose": "Delete one unpublished programme language row inside the function the API already calls."
+  }
+]
