@@ -95,6 +95,46 @@
    "Effect": "Allow",
    "Resource": "*",
    "Sid": "ReadTargetHealth"
+  },
+  {
+   "Action": [
+    "iam:GetRole",
+    "iam:ListRolePolicies",
+    "iam:ListAttachedRolePolicies",
+    "iam:GetRolePolicy"
+   ],
+   "Effect": "Allow",
+   "Resource": "arn:aws:iam::918870682888:role/SynergieFieldzillaProductionApiOnlyDeploy",
+   "Sid": "ReadOwnRoleStateForPreflight"
+  },
+  {
+   "Action": [
+    "iam:GetPolicy",
+    "iam:GetPolicyVersion"
+   ],
+   "Effect": "Allow",
+   "Resource": "arn:aws:iam::918870682888:policy/SynergieFieldzillaProductionApiOnlyDeployBoundary",
+   "Sid": "ReadOwnBoundaryContent"
+  },
+  {
+   "Action": [
+    "logs:StartQuery",
+    "logs:GetQueryResults"
+   ],
+   "Effect": "Allow",
+   "Resource": "arn:aws:logs:ap-south-1:918870682888:log-group:/synergie/fieldzilla/production/api:*",
+   "Sid": "ReadProductionApiLogsForAcceptance"
+  },
+  {
+   "Action": "cloudwatch:GetMetricStatistics",
+   "Condition": {
+    "StringEquals": {
+     "aws:RequestedRegion": "ap-south-1"
+    }
+   },
+   "Effect": "Allow",
+   "Resource": "*",
+   "Sid": "ReadDatabaseCpuForAcceptance"
   }
  ],
  "Version": "2012-10-17"

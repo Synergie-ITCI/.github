@@ -21,8 +21,13 @@ class BinderAws:
     ALLOWED = {("iam", "get-role-policy"), ("iam", "put-role-policy")}
     READ_ROLE = {("iam", "get-role"), ("iam", "list-role-policies"), ("iam", "list-attached-role-policies")}
 
+    READ_BOUNDARY = {("iam", "get-policy"), ("iam", "get-policy-version")}
+
     def __call__(self, service, action, request):
-        if (service, action) in self.READ_ROLE:
+        if (service, action) in self.READ_BOUNDARY:
+            if request.get("PolicyArn") != rb.BOUNDARY_ARN or set(request) - {"PolicyArn", "VersionId"}:
+                raise UnsafeRollout("Binder may only read the approved boundary policy")
+        elif (service, action) in self.READ_ROLE:
             if set(request) != {"RoleName"} or request["RoleName"] != rb.ROLE_NAME:
                 raise UnsafeRollout("Binder may only inspect the one deploy role")
         elif (service, action) not in self.ALLOWED:

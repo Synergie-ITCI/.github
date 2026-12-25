@@ -50,7 +50,8 @@ class ApiAws:
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
-        "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy"},
+        "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy",
+                "get-policy", "get-policy-version"},
         "logs": {"start-query", "get-query-results"},
         "cloudwatch": {"get-metric-statistics"},
     }
@@ -59,8 +60,11 @@ class ApiAws:
         if action not in self.ALLOWED.get(service, set()):
             raise UnsafeRollout("AWS action is outside API-only authority")
         if service == "iam":  # the deploy role may read only its own configuration
-            from release_binder import ROLE_NAME
-            if request.get("RoleName") != ROLE_NAME:
+            from release_binder import BOUNDARY_ARN, ROLE_NAME
+            if action in {"get-policy", "get-policy-version"}:
+                if request.get("PolicyArn") != BOUNDARY_ARN:
+                    raise UnsafeRollout("IAM reads are limited to the deploy role's own boundary")
+            elif request.get("RoleName") != ROLE_NAME:
                 raise UnsafeRollout("IAM reads are limited to the deploy role itself")
         result = subprocess.run(
             ["aws", service, action, "--region", REGION, "--output", "json",

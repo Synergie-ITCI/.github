@@ -85,6 +85,20 @@ def check_existing(policy_document):
 BOUNDARY_ARN = f"arn:aws:iam::{ACCOUNT}:policy/SynergieFieldzillaProductionApiOnlyDeployBoundary"
 
 
+BOUNDARY_DOCUMENT = Path(__file__).with_name("deploy_role_boundary.json")
+
+
+def check_boundary_content(aws):
+    """The attached boundary policy's live default version must equal the reviewed document, not just its ARN."""
+    meta = aws("iam", "get-policy", {"PolicyArn": BOUNDARY_ARN}).get("Policy", {})
+    version = meta.get("DefaultVersionId")
+    if not isinstance(version, str):
+        raise BinderRefusal("Permission boundary has no default version")
+    live = aws("iam", "get-policy-version", {"PolicyArn": BOUNDARY_ARN, "VersionId": version}).get("PolicyVersion", {})
+    if _canon(live.get("Document")) != _canon(json.loads(BOUNDARY_DOCUMENT.read_text())):
+        raise BinderRefusal("Permission boundary content differs from the reviewed document")
+
+
 def check_role_shape(aws):
     """The deploy role must carry exactly its permission boundary and its one inline policy.
 
@@ -94,6 +108,7 @@ def check_role_shape(aws):
     role = aws("iam", "get-role", {"RoleName": ROLE_NAME}).get("Role", {})
     if role.get("PermissionsBoundary", {}).get("PermissionsBoundaryArn") != BOUNDARY_ARN:
         raise BinderRefusal("Deploy role does not carry the approved permission boundary")
+    check_boundary_content(aws)
     inline = aws("iam", "list-role-policies", {"RoleName": ROLE_NAME}).get("PolicyNames")
     if inline != [POLICY_NAME]:
         raise BinderRefusal("Deploy role has unexpected inline policies")
