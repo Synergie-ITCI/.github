@@ -76,11 +76,11 @@ def load_pinned_signers(lookup) -> tuple[str, list[str]]:
     return principal, keys
 
 
-def verify_signed_creator(tag: str, tag_sha: str, annotated: dict, lookup) -> None:
+def verify_signed_creator(tag: str, tag_sha: str, annotated: dict, lookup, *, commit: str) -> None:
     """Authenticate the executor tag against a pinned owner SSH signing key, with no reliance on GitHub account state.
 
     The signed payload must be exactly this tag object (its git object id is recomputed from payload + signature),
-    name this tag and a commit, and carry an SSH signature in namespace `git` made by one of the keys pinned on main.
+    name this tag and exactly the requested commit, and carry an SSH signature in namespace `git` made by one of the keys pinned on main.
     An unsigned tag, another key, a tampered payload or a different tag name all fail closed.
     """
     import hashlib
@@ -95,8 +95,13 @@ def verify_signed_creator(tag: str, tag_sha: str, annotated: dict, lookup) -> No
     if hashlib.sha1(b"tag %d\0" % len(body) + body).hexdigest() != tag_sha:  # noqa: S324 (git object id, not a security hash)
         raise ValueError("Executor tag signature and payload do not belong to this tag object")
     fields = dict(line.split(" ", 1) for line in payload.split("\n\n", 1)[0].splitlines() if " " in line)
-    if fields.get("tag") != tag or fields.get("type") != "commit" or not re.fullmatch(r"[0-9a-f]{40}", fields.get("object", "")):
-        raise ValueError("Executor tag signed payload differs from the tag")
+    if (
+        fields.get("tag") != tag
+        or fields.get("type") != "commit"
+        or not re.fullmatch(r"[0-9a-f]{40}", commit)
+        or fields.get("object") != commit
+    ):
+        raise ValueError("Executor tag signed payload differs from the tag or the requested commit")
     principal, keys = load_pinned_signers(lookup)
     with tempfile.TemporaryDirectory() as folder:
         folder_path = Path(folder)
@@ -129,7 +134,7 @@ def verify_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoint=
     if annotated.get("tag") != tag or target.get("type") != "commit" or target.get("sha") != commit:
         raise ValueError("Executor tag does not resolve to the named commit")
     if require_signed or requires_signature(tag):
-        verify_signed_creator(tag, ref["object"]["sha"], annotated, lookup)
+        verify_signed_creator(tag, ref["object"]["sha"], annotated, lookup, commit=commit)
     rp.verify_release_eligibility(commit, lookup, list_endpoint)
     verify_ruleset(tag, lookup(f"rulesets/{RULESET_ID}"))
 

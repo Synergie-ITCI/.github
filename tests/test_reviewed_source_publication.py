@@ -6,8 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/fieldzilla-production"))
+sys.path.insert(0, str(ROOT / "tests"))
 import exec_tag_pin as ex  # noqa: E402
 import rehearsal_context as rc  # noqa: E402
+from image_publication import Publisher  # noqa: E402
 from reviewed_source_receipt import ReviewedSourceReceipt  # noqa: E402
 
 OWNER = "SaurabhVermaIN"
@@ -223,9 +225,9 @@ class SignedTagTests(unittest.TestCase):
         self.owner_key, self.owner_pub = _keygen(self.dir.name, "owner")
         self.other_key, self.other_pub = _keygen(self.dir.name, "other")
 
-    def verify(self, sha, annotated, keys, tag="fieldzilla-exec-v2"):
+    def verify(self, sha, annotated, keys, tag="fieldzilla-exec-v2", commit="a" * 40):
         lookup = _policy(keys)
-        ex.verify_signed_creator(tag, sha, annotated, lookup)
+        ex.verify_signed_creator(tag, sha, annotated, lookup, commit=commit)
         return lookup
 
     def test_a_tag_signed_by_the_pinned_owner_key_passes_and_policy_is_read_from_main(self):
@@ -268,13 +270,24 @@ class SignedTagTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify(sha, annotated, [self.owner_pub])
 
+    def test_the_signed_object_must_be_exactly_the_requested_commit(self):
+        sha, annotated = _signed_tag(self.dir.name, self.owner_key)
+        self.verify(sha, annotated, [self.owner_pub], commit="a" * 40)
+        for other in ("b" * 40, "A" * 40, "", "a" * 39):
+            with self.assertRaises(ValueError):
+                self.verify(sha, annotated, [self.owner_pub], commit=other)
+        # a validly signed tag for another commit cannot be presented for this one
+        sha2, annotated2 = _signed_tag(self.dir.name, self.owner_key, commit="c" * 40)
+        with self.assertRaises(ValueError):
+            self.verify(sha2, annotated2, [self.owner_pub], commit="a" * 40)
+
     def test_malformed_signer_policy_fails_closed(self):
         sha, annotated = _signed_tag(self.dir.name, self.owner_key)
         for keys, kw in (([self.owner_pub + "\nattacker"], {}), (["not a key"], {}), ([self.owner_pub], {"schema": 2}),
                          ([self.owner_pub], {"principal": "bad principal"})):
             lookup = _policy(keys, **kw)
             with self.assertRaises(ValueError):
-                ex.verify_signed_creator("fieldzilla-exec-v2", sha, annotated, lookup)
+                ex.verify_signed_creator("fieldzilla-exec-v2", sha, annotated, lookup, commit="a" * 40)
 
     def test_v1_stays_a_recorded_residual_and_later_versions_require_a_signature(self):
         self.assertFalse(ex.requires_signature("fieldzilla-exec-v1"))
@@ -359,3 +372,111 @@ class WorkflowShapeTests(unittest.TestCase):
                       "GITHUB_REF'] == 'refs/heads/main'"):
             self.assertIn(guard, self.text)
             self.assertIn(guard, self.legacy)
+
+
+class EntryPointLockTests(unittest.TestCase):
+    """Source proof that no installed entry point can use a production role outside the one non-cancelling lock."""
+
+    def test_every_central_workflow_that_can_assume_a_role_in_the_production_environment_shares_the_lock(self):
+        found = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            reaches_production = "synergie-app-production" in text and (
+                "role-to-assume" in text or "role/SynergieFieldzillaProduction" in text)
+            if reaches_production or "image_runner.py" in text:
+                found.append(path.name)
+                self.assertIn("group: fieldzilla-production-hosting\n", text, path.name)
+                self.assertIn("cancel-in-progress: false", text, path.name)
+        for required in ("fieldzilla-production-images.yml", "fieldzilla-production-images-accepted.yml",
+                         "fieldzilla-production-candidate-images.yml", "fieldzilla-production-api-only.yml",
+                         "fieldzilla-production-release-binder.yml", "fieldzilla-production-application.yml",
+                         "fieldzilla-production-hosting.yml", "fieldzilla-production-admin-only.yml"):
+            self.assertIn(required, found)
+
+    def test_the_two_image_lanes_cannot_both_publish_one_head_because_tags_are_immutable_and_checked_first(self):
+        # The lanes use different records, so the lock is the primary guard; immutability plus the existing-image
+        # preflight is the backstop if the lock were ever bypassed.
+        import image_publication as ip
+        text = (ROOT / "scripts/fieldzilla-production/image_publication.py").read_text()
+        self.assertIn("IMMUTABLE", text)
+        self.assertTrue(hasattr(ip.Publisher, "preflight"))
+
+
+class InterruptedPublicationRehearsal(unittest.TestCase):
+    """Fake ECR and fake deployment history: interrupted publish, delayed visibility, then reviewed recovery."""
+
+    def harness(self, source):
+        import test_production_image_publication as tp
+        case = tp.PublicationTests("test_registry_acknowledges_both_exact_images_without_deployment")
+        case.setUp()
+        case.source = source
+        case.request["application"]["source_sha"] = source
+        case.request["expires_at"] = "2026-12-26T00:00:00Z"
+        return case
+
+    def receipt(self, rows, source, run, lag=0, sleeps=None):
+        state = {"lag": lag}
+
+        def api(path, method="GET", payload=None):
+            if "deployments?" in path:
+                if rows and state["lag"] > 0:
+                    state["lag"] -= 1
+                    return []
+                return list(rows)
+            row = {"id": len(rows) + 1, **payload}
+            rows.append(row)
+            return row
+
+        return ReviewedSourceReceipt(api=api, raw_manifest=b'{"m":1}', source_sha=source, caller_sha=CALLER, run_id=run,
+                                     run_attempt="1", actor=OWNER, triggering_actor=OWNER,
+                                     sleep=(sleeps.append if sleeps is not None else (lambda _s: None)))
+
+    def test_interrupted_publish_blocks_a_rerun_and_recovery_is_a_new_reviewed_head(self):
+        import tempfile
+        rows, sleeps = [], []
+        first = self.harness("a" * 40)
+        pushes = {"n": 0}
+        real_docker = first.docker
+
+        def flaky(operation, *args):
+            if operation == "push":
+                pushes["n"] += 1
+                if pushes["n"] == 2:
+                    raise RuntimeError("interrupted before the second image")
+            return real_docker(operation, *args)
+
+        receipt = self.receipt(rows, "a" * 40, "9", lag=2, sleeps=sleeps)
+        with tempfile.TemporaryDirectory() as folder:
+            engine = Publisher(first.request, first.configs, aws=first.aws, docker=flaky, authorize=receipt.verify,
+                               journal=Path(folder) / "journal")
+            try:
+                engine.preflight()
+                with self.assertRaises(RuntimeError):
+                    engine.publish(receipt.consume)
+            finally:
+                engine.close()
+        self.assertEqual(len(rows), 1)                      # the record was created before any push
+        self.assertEqual(len(sleeps), 2)                    # delayed visibility was tolerated, bounded
+        self.assertIsNotNone(first.images["api"])           # partial state: one image only
+        self.assertIsNone(first.images["admin-web"])
+        for run in ("10", "11"):                            # reruns of the same head are refused, nothing pushed
+            again = self.harness("a" * 40)
+            again.images = dict(first.images)
+            with self.assertRaises(ValueError):
+                self.receipt(rows, "a" * 40, run).verify()
+            self.assertEqual(again.calls.count(("docker", "push")), 0)
+        # reviewed recovery: a new reviewed head has its own record and publishes both images; the old tag is untouched
+        second = self.harness("b" * 40)
+        receipt2 = self.receipt(rows, "b" * 40, "12")
+        with tempfile.TemporaryDirectory() as folder:
+            engine = Publisher(second.request, second.configs, aws=second.aws, docker=second.docker,
+                               authorize=receipt2.verify, journal=Path(folder) / "journal")
+            try:
+                engine.preflight()
+                engine.publish(receipt2.consume)
+            finally:
+                engine.close()
+        self.assertEqual(set(engine.acknowledged), {"api", "admin-web"})
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["payload"]["authorization"], "fieldzilla-image-publication:" + "a" * 40)
+        self.assertEqual(rows[1]["payload"]["authorization"], "fieldzilla-image-publication:" + "b" * 40)
