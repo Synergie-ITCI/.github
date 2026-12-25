@@ -59,6 +59,19 @@ class SingleGateCallerClassifierTests(unittest.TestCase):
                     mixed = one.replace("fieldzilla-exec-v" + version, "fieldzilla-exec-v99", 1)
                     self.assertFalse(engine.fieldzilla_single_gate_caller_details(ctx(), path, mixed), (path, version))
 
+    def test_the_publish_caller_never_admits_v1_but_the_legacy_gate_d_callers_keep_it(self):
+        publish = ".github/workflows/fieldzilla-production-publish-accepted.yml"
+        body = text(publish)
+        self.assertTrue(engine.fieldzilla_single_gate_caller_details(ctx(), publish, body))
+        consistent_v1 = body.replace("fieldzilla-exec-v2", "fieldzilla-exec-v1")
+        self.assertNotEqual(consistent_v1, body)
+        self.assertFalse(engine.fieldzilla_single_gate_caller_details(ctx(), publish, consistent_v1))
+        self.assertTrue(engine.fieldzilla_single_gate_caller_details(
+            ctx(), publish, body.replace("fieldzilla-exec-v2", "fieldzilla-exec-v7")))
+        for legacy in PATHS:
+            if legacy != publish:
+                self.assertTrue(engine.fieldzilla_single_gate_caller_details(ctx(), legacy, text(legacy)))  # v1, exact
+
     def test_other_repository_or_path_is_refused(self):
         path = PATHS[0]
         self.assertFalse(engine.fieldzilla_single_gate_caller_details(ctx("Synergie-ITCI/other"), path, text(path)))

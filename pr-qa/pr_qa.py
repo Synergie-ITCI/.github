@@ -5156,6 +5156,9 @@ FIELDZILLA_SINGLE_GATE_CALLERS = {
     ".github/workflows/fieldzilla-production-publish-accepted.yml": "examples/fieldzilla-production-publish-accepted-caller.yml",
 }
 FIELDZILLA_EXEC_TAG_PATTERN = re.compile(r"fieldzilla-exec-v[1-9][0-9]*")
+# The image publication lane never runs from the unsigned v1 executor (the runtime refuses it); shape recognition
+# must not admit what the runtime rejects. The two Gate D callers keep v1 (legacy single-Gate-D lane, unchanged).
+FIELDZILLA_SIGNED_ONLY_CALLERS = {".github/workflows/fieldzilla-production-publish-accepted.yml"}
 
 
 def fieldzilla_single_gate_caller_details(ctx: PRContext, path: str, text: str) -> bool:
@@ -5171,6 +5174,10 @@ def fieldzilla_single_gate_caller_details(ctx: PRContext, path: str, text: str) 
     try:
         expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")
     except OSError:
+        return False
+    if path in FIELDZILLA_SIGNED_ONLY_CALLERS and any(
+        int(v.rsplit("-v", 1)[1]) < 2 for v in FIELDZILLA_EXEC_TAG_PATTERN.findall(text)
+    ):
         return False
     if text == expected:
         return True
