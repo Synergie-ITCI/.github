@@ -28,7 +28,7 @@ concurrency:
 jobs:
   recover:
     if: github.ref == 'refs/heads/main'
-    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@refs/tags/fieldzilla-exec-v1
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@fieldzilla-exec-v1
     with:
       mode: recover-accepted
       workflow-tag: fieldzilla-exec-v1

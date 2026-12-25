@@ -29,7 +29,7 @@ concurrency:
 jobs:
   bind:
     if: github.ref == 'refs/heads/main'
-    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-release-binder.yml@refs/tags/fieldzilla-exec-v1
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-release-binder.yml@fieldzilla-exec-v1
     with:
       workflow-tag: fieldzilla-exec-v1
       central-sha: ${{ inputs.central-sha }}
@@ -42,7 +42,7 @@ jobs:
   deploy:
     needs: bind
     if: github.ref == 'refs/heads/main'
-    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@refs/tags/fieldzilla-exec-v1
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@fieldzilla-exec-v1
     with:
       mode: deploy-accepted
       workflow-tag: fieldzilla-exec-v1
