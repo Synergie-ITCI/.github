@@ -24,9 +24,10 @@ def manifest(**kw):
 
 
 class FakeIam:
-    def __init__(self, statements=None, drop_on_write=False, boundary=None, inline=None, attached=None, trust="default"):
+    def __init__(self, statements=None, drop_on_write=False, boundary=None, inline=None, attached=None, trust="default", boundary_doc=None):
         self.trust = rb.expected_deploy_trust("fieldzilla-exec-v1") if trust == "default" else trust
         self.boundary = rb.BOUNDARY_ARN if boundary is None else boundary
+        self.boundary_doc = json.loads(rb.BOUNDARY_DOCUMENT.read_text()) if boundary_doc is None else boundary_doc
         self.inline = [rb.POLICY_NAME] if inline is None else inline
         self.attached = [] if attached is None else attached
         base = copy.deepcopy(rb.static_statements())
@@ -35,6 +36,11 @@ class FakeIam:
 
     def __call__(self, service, action, request):
         assert service == "iam"
+        if action == "get-policy":
+            return {"Policy": {"DefaultVersionId": "v1"}}
+        if action == "get-policy-version":
+            assert request["PolicyArn"] == rb.BOUNDARY_ARN and request["VersionId"] == "v1"
+            return {"PolicyVersion": {"Document": copy.deepcopy(self.boundary_doc)}}
         assert request["RoleName"] == rb.ROLE_NAME
         if action == "get-role":
             role = {"AssumeRolePolicyDocument": copy.deepcopy(self.trust)}
@@ -67,6 +73,8 @@ class RoleShapeTests(unittest.TestCase):
             "attached managed policy": FakeIam(attached=[{"PolicyName": "AdministratorAccess"}]),
             "no boundary": FakeIam(boundary=""),
             "wrong boundary": FakeIam(boundary="arn:aws:iam::918870682888:policy/Other"),
+            "boundary content widened": FakeIam(boundary_doc={"Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": "*", "Resource": "*"}]}),
         }
         for name, iam in cases.items():
             with self.subTest(case=name), self.assertRaises(rb.BinderRefusal):
@@ -191,7 +199,7 @@ class BinderTests(unittest.TestCase):
 
     def test_the_committed_static_base_matches_the_live_deploy_policy_minus_the_release_statement(self):
         # guards against editing the static base without the owner reviewing it as privileged executor code
-        self.assertEqual(len(rb.static_statements()), 9)
+        self.assertEqual(len(rb.static_statements()), 13)
         self.assertTrue(all(s["Sid"] != rb.RELEASE_SID for s in rb.static_statements()))
 
 

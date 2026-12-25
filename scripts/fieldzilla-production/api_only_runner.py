@@ -50,7 +50,8 @@ class ApiAws:
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
-        "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy"},
+        "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy",
+                "get-policy", "get-policy-version"},
         "logs": {"start-query", "get-query-results"},
         "cloudwatch": {"get-metric-statistics"},
     }
@@ -59,8 +60,11 @@ class ApiAws:
         if action not in self.ALLOWED.get(service, set()):
             raise UnsafeRollout("AWS action is outside API-only authority")
         if service == "iam":  # the deploy role may read only its own configuration
-            from release_binder import ROLE_NAME
-            if request.get("RoleName") != ROLE_NAME:
+            from release_binder import BOUNDARY_ARN, ROLE_NAME
+            if action in {"get-policy", "get-policy-version"}:
+                if request.get("PolicyArn") != BOUNDARY_ARN:
+                    raise UnsafeRollout("IAM reads are limited to the deploy role's own boundary")
+            elif request.get("RoleName") != ROLE_NAME:
                 raise UnsafeRollout("IAM reads are limited to the deploy role itself")
         result = subprocess.run(
             ["aws", service, action, "--region", REGION, "--output", "json",
@@ -402,7 +406,7 @@ def execute_rollback(manifest, receipt, aws, *, sleep=time.sleep):
 
 
 def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, probe, *, sleep=time.sleep,
-                            preflight=None):
+                            preflight=None, budget=None):
     """Deploy, measure, and on breach restore only the manifest's prior API target, once."""
     from api_only_acceptance import run_acceptance
     acceptance = manifest.get("acceptance")
@@ -411,10 +415,22 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     if preflight is not None:
         preflight()  # whole-role state and live binding, immediately before privileged use
     recovery_receipt.preflight()  # a recovery that could not be authorised must stop the rollout before it starts
-    evaluate_baseline = probe()   # raises if measurement is unavailable: refuse to deploy blind
-    if not isinstance(evaluate_baseline, dict):
-        raise UnsafeRollout("Acceptance probe returned no measurements")
-    report = execute(manifest, rollout_receipt, aws, sleep=sleep)
+    from api_only_acceptance import assert_complete_baseline
+    baseline = probe.baseline() if hasattr(probe, "baseline") else probe()  # raises when unavailable
+    assert_complete_baseline(baseline, acceptance["thresholds"])
+    if budget is not None:
+        budget()  # receipt, workflow and STS time cover rollout + window + worst-case recovery
+    try:
+        report = execute(manifest, rollout_receipt, aws, sleep=sleep)
+    except Exception as failure:
+        # A partial rollout may already have changed ECS: restore the approved prior target if the rollout
+        # was authorised (its record exists); if it never started, verify() refuses and nothing changed.
+        try:
+            recovery_receipt.verify()
+        except Exception:  # noqa: BLE001
+            raise failure
+        execute_rollback(manifest, recovery_receipt, aws, sleep=sleep)
+        raise UnsafeRollout("Rollout failed; the approved prior API target was restored") from failure
     outcome = run_acceptance(acceptance, probe, sleep=sleep)
     report["acceptance"] = outcome
     if outcome["accepted"]:
@@ -425,6 +441,20 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     recovery["acceptance"] = outcome
     recovery["status"] = "ACCEPTANCE_BREACH_PRIOR_API_RESTORED"
     return recovery
+
+
+def time_budget(*, acceptance, expires_at, env=os.environ, now=time.time):
+    """Read the budget limits the workflow hands us and refuse unless all cover the worst case."""
+    from datetime import datetime
+    from api_only_acceptance import assert_time_budget
+    try:
+        deadline = float(env["WORKFLOW_DEADLINE_EPOCH"])
+        credentials = float(env["STS_EXPIRES_AT_EPOCH"])
+        receipt = datetime.fromisoformat(expires_at.replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError) as error:
+        raise UnsafeRollout("Time-budget inputs are missing or malformed; nothing was changed") from error
+    assert_time_budget(acceptance, now=now(), receipt_expires_at=receipt, workflow_deadline=deadline,
+                       credentials_expire_at=credentials)
 
 
 def load_linked(args):
@@ -473,7 +503,8 @@ def main():
         report = execute_with_acceptance(
             manifest, rollout, recovery, aws,
             CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()),
-            preflight=lambda: release_binder.assert_role_state(aws, manifest, tag))
+            preflight=lambda: release_binder.assert_role_state(aws, manifest, tag),
+            budget=lambda: time_budget(acceptance=manifest["acceptance"], expires_at=args.expires_at))
         with args.report.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)
             output.write("\n")

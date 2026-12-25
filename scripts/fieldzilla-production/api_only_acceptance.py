@@ -62,10 +62,45 @@ def evaluate(sample: dict[str, Any], thresholds: dict[str, Any]) -> list[str]:
     return breaches
 
 
+ROLLOUT_ALLOWANCE = 1200   # two bounded 10-minute convergence polls cannot exceed this with API calls
+RECOVERY_ALLOWANCE = 900   # one bounded 10-minute convergence poll plus API calls
+MEASUREMENT_SLACK = 300    # probe latency across the window
+
+
+def required_seconds(acceptance) -> int:
+    return ROLLOUT_ALLOWANCE + acceptance["window_seconds"] + MEASUREMENT_SLACK + RECOVERY_ALLOWANCE
+
+
+def assert_time_budget(acceptance, *, now: float, receipt_expires_at: float, workflow_deadline: float,
+                       credentials_expire_at: float) -> None:
+    """Before any mutation: receipt, workflow and STS session must outlast rollout + window + worst-case recovery."""
+    need = now + required_seconds(acceptance)
+    for name, limit in (("owner receipt validity", receipt_expires_at), ("workflow time limit", workflow_deadline),
+                        ("STS session", credentials_expire_at)):
+        if not isinstance(limit, (int, float)) or isinstance(limit, bool) or limit != limit or limit < need:
+            raise UnsafeRollout(f"Insufficient {name} for rollout, measurement and authorised recovery; nothing was changed")
+
+
+def assert_complete_baseline(sample, thresholds) -> None:
+    """A real, complete, fresh pre-cutover measurement within thresholds is required to deploy at all."""
+    if not isinstance(sample, dict):
+        raise UnsafeRollout("Pre-cutover baseline returned no measurements")
+    problems = evaluate(sample, thresholds)
+    if problems:
+        raise UnsafeRollout("Pre-cutover baseline is incomplete or already outside thresholds: " + "; ".join(problems))
+
+
 def run_acceptance(acceptance, probe: Probe, *, sleep=time.sleep, clock=time.monotonic) -> dict[str, Any]:
     start, samples = clock(), []
     while True:
-        sample = probe()
+        try:
+            sample = probe()
+            if not isinstance(sample, dict):
+                raise UnsafeRollout("Probe returned malformed measurements")
+        except Exception as error:  # noqa: BLE001 - after cutover every probe failure must trigger recovery
+            breaches = [f"measurement failed: {type(error).__name__}: {str(error)[:120]}"]
+            samples.append({"elapsed": round(clock() - start), "breaches": breaches})
+            return {"accepted": False, "breaches": breaches, "samples": samples}
         breaches = evaluate(sample, acceptance["thresholds"])
         samples.append({"elapsed": round(clock() - start), "breaches": breaches})
         if breaches:
@@ -110,9 +145,16 @@ class CloudWatchProbe:
         except (KeyError, TypeError, ValueError):
             return None
 
+    def baseline(self):
+        """Fresh pre-cutover sample over the preceding window, independent of when this probe was created."""
+        end = int(self.now())
+        return self._sample(end - SAMPLE_SECONDS, end)
+
     def __call__(self):
         end = int(self.now())
-        start = max(self.started_at, end - SAMPLE_SECONDS)
+        return self._sample(max(self.started_at, end - SAMPLE_SECONDS), end)
+
+    def _sample(self, start, end):
         http = self._insights(
             'filter event="http.request" | stats sum(status >= 500) as e5, pct(duration_ms, 95) as p95',
             start, end)
