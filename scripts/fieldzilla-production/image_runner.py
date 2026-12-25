@@ -34,7 +34,8 @@ from image_publication import (
 )
 from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
-from rehearsal_context import verify_image_context
+from rehearsal_context import verify_accepted_image_context, verify_image_context
+from reviewed_source_receipt import ReviewedSourceReceipt
 
 AWS_CREDENTIAL_INPUTS = (
     "AWS_ACCESS_KEY_ID",
@@ -73,6 +74,34 @@ def authority(raw, manifest, args, environment):
     validate_request(manifest)
     if manifest["expires_at"] != args.expires_at:
         raise ValueError("Approval and manifest expiry differ")
+    if args.authority == "reviewed-source":
+        # Owner-dispatched, non-deploying publication; Gate D alone authorizes production use of the digests.
+        if args.approval_comment_id is not None:
+            raise ValueError("Reviewed-source publication takes no approval comment")
+        receipt = ReviewedSourceReceipt(
+            api=github_api,
+            raw_manifest=raw,
+            source_sha=manifest["application"]["source_sha"],
+            caller_sha=manifest["caller_sha"],
+            run_id=environment["GITHUB_RUN_ID"],
+            run_attempt=environment["GITHUB_RUN_ATTEMPT"],
+            actor=environment.get("GITHUB_ACTOR", ""),
+            triggering_actor=environment.get("GITHUB_TRIGGERING_ACTOR", ""),
+        )
+
+        def current_reviewed():
+            checks = verify_accepted_image_context(
+                manifest=manifest,
+                environment=environment,
+                api=github_api,
+                central_checkout_sha=args.central_sha,
+            )
+            policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
+            verify_issued_windows(manifest, api=github_api, activated_policies=policies)
+
+        result = ContextBoundReceipt(receipt, current_reviewed)
+        result.verify()
+        return result
     receipt = ApprovalReceipt(
         api=github_api,
         raw_manifest=raw,
@@ -372,6 +401,9 @@ def main():
     )
     for name in ("artifact-id", "artifact-run-id", "approval-comment-id"):
         parser.add_argument("--" + name, type=int)
+    parser.add_argument(
+        "--authority", choices=("owner-receipt", "reviewed-source"), default="owner-receipt"
+    )
     for name in ("manifest-sha256", "expires-at", "central-sha"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--candidate", type=Path)
@@ -392,10 +424,10 @@ def main():
             environment.get("EXECUTION_MANIFEST", "").encode(), args, environment
         )
         return
-    if any(
-        type(getattr(args, key)) is not int or getattr(args, key) < 1
-        for key in ("artifact_id", "artifact_run_id", "approval_comment_id")
-    ):
+    required = ("artifact_id", "artifact_run_id") + (
+        () if args.authority == "reviewed-source" else ("approval_comment_id",)
+    )
+    if any(type(getattr(args, key)) is not int or getattr(args, key) < 1 for key in required):
         raise ValueError("Exact manifest artifact, run and owner approval are required")
     metadata = github_api(f"repos/{REPOSITORY}/actions/artifacts/{args.artifact_id}")
     if metadata.get("size_in_bytes", 1024 * 1024 + 1) > 1024 * 1024:

@@ -48,6 +48,35 @@ def verify_ruleset(tag: str, ruleset: dict) -> None:
         raise ValueError(f"Executor tag protection verification failed: {failed}")
 
 
+def verify_signed_creator(tag: str, annotated: dict, list_endpoint=rp.github_list, owner: str = "SaurabhVermaIN") -> None:
+    """Authenticate who created the tag from its own signature instead of the events feed.
+
+    GitHub verifies the tag signature against keys registered to an account that owns the tagger email. The tagger
+    email must also be one the release owner has used on a GitHub-verified commit in this repository, so a tag
+    signed by some other account's key (or unsigned) is refused. The events feed never records tag creations here,
+    so it cannot be the evidence for executor v2 onward.
+    """
+    verification = annotated.get("verification", {})
+    if verification.get("verified") is not True or verification.get("reason") != "valid":
+        raise ValueError("Executor tag signature is not a valid GitHub-verified signature")
+    email = str(annotated.get("tagger", {}).get("email", "")).lower()
+    if not email:
+        raise ValueError("Executor tag carries no tagger email")
+    commits = list_endpoint(f"commits?author={owner}&per_page=50")
+    owner_emails = {
+        str(c.get("commit", {}).get("author", {}).get("email", "")).lower()
+        for c in commits
+        if c.get("author", {}).get("login") == owner and c.get("commit", {}).get("verification", {}).get("verified") is True
+    }
+    if email not in owner_emails:
+        raise ValueError("Executor tag signer is not the release owner")
+
+
+def requires_signature(tag: str) -> bool:
+    """v1 predates signed tags (recorded residual); every later version must be owner-signed."""
+    return int(tag.rsplit("-v", 1)[1]) >= 2
+
+
 def verify_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoint=rp.github_list) -> None:
     if not TAG_RE.fullmatch(tag):
         raise ValueError("Executor tag name is not in the fieldzilla-exec-vN namespace")
@@ -60,6 +89,8 @@ def verify_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoint=
     target = annotated.get("object", {})
     if annotated.get("tag") != tag or target.get("type") != "commit" or target.get("sha") != commit:
         raise ValueError("Executor tag does not resolve to the named commit")
+    if requires_signature(tag):
+        verify_signed_creator(tag, annotated, list_endpoint)
     rp.verify_release_eligibility(commit, lookup, list_endpoint)
     verify_ruleset(tag, lookup(f"rulesets/{RULESET_ID}"))
 
