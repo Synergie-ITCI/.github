@@ -31,6 +31,12 @@ def block_state(text):
     return "current" if found == CANONICAL.read_text().strip() else "stale"
 
 
+def imports_agents(text):
+    """True when CLAUDE.md really imports AGENTS.md; a mention inside a code span or block does not."""
+    prose = re.sub(r"```.*?```|`[^`\n]*`", "", text, flags=re.S)
+    return re.search(r"(?<!\S)@(?:\./)?AGENTS\.md(?![\w/-])", prose) is not None
+
+
 def check(repo):
     root = Path(repo)
     problems = []
@@ -49,7 +55,7 @@ def check(repo):
     state = block_state(text)
     if state != "current":
         problems.append(f"managed standard block is {state}")
-    if not claude.exists() or "@AGENTS.md" not in claude.read_text():
+    if not claude.exists() or not imports_agents(claude.read_text()):
         problems.append("CLAUDE.md missing or does not import @AGENTS.md")
     for m in sorted(set(PATH_RE.findall(text))):
         if m in IGNORE or m.startswith(("npm ", "php ", "python", "composer", "git ")) or "*" in m:
@@ -80,24 +86,40 @@ def file_text(org, name, path, ref):
 
 
 def branch_state(org, name, ref):
+    """Static file state on one branch, per agent. It does not show that any session loaded the files."""
     agents = file_text(org, name, "AGENTS.md", ref)
-    if agents is None:
-        return "missing"
-    state = block_state(agents)
     claude = file_text(org, name, "CLAUDE.md", ref)
-    if claude is not None and "@AGENTS.md" not in claude:
-        state += ",claude-md-overrides"
-    if file_text(org, name, "AGENTS.override.md", ref) is not None:
-        state += ",agents-override"
-    if len(agents.encode()) > CODEX_LIMIT:
-        state += ",over-codex-limit"
-    return state
+    override = file_text(org, name, "AGENTS.override.md", ref)
+
+    codex = []
+    if override is not None and override.strip():  # Codex reads this instead of AGENTS.md
+        codex.append("override")
+    if agents is None:
+        codex.append("agents-missing")
+    else:
+        if block_state(agents) != "current":
+            codex.append(f"block-{block_state(agents)}")
+        if len(agents.encode()) > CODEX_LIMIT:
+            codex.append("over-limit")
+
+    claude_state = []
+    if claude is None:
+        claude_state.append("claude-md-missing")
+    elif not imports_agents(claude):  # CLAUDE.md is present, so it stands in place of AGENTS.md
+        claude_state.append("no-import")
+    if agents is None:
+        claude_state.append("agents-missing")
+    elif block_state(agents) != "current":
+        claude_state.append(f"block-{block_state(agents)}")
+
+    return {"codex": "+".join(codex) or "current", "claude": "+".join(claude_state) or "current"}
 
 
 def coverage(org):
-    """Print one line per repository: state on the default and integration branches."""
+    """Print one line per repository: Codex and Claude file state on the default and integration branches."""
     repos = gh_api(f"orgs/{org}/repos?per_page=100&type=all", paginate=True)
-    uncovered = 0
+    uncovered = {"codex": 0, "claude": 0}
+    either = 0
     for repo in sorted(repos, key=lambda r: r["name"].lower()):
         if repo["archived"]:
             continue
@@ -105,11 +127,14 @@ def coverage(org):
         branches = {b["name"] for b in gh_api(f"repos/{org}/{name}/branches?per_page=100", paginate=True)}
         refs = [b for b in dict.fromkeys([default, "development", "staging"]) if b in branches]
         states = {ref: branch_state(org, name, ref) for ref in refs}
-        uncovered += states.get(default) != "current"
-        print(name, " ".join(f"{ref}={state}" for ref, state in states.items()) or "empty")
-    print(f"default branch not current: {uncovered}")
-    print("not visible to this report: hosted-environment settings and already-running sessions")
-    return 1 if uncovered else 0
+        gaps = [agent for agent in uncovered if states.get(default, {}).get(agent) != "current"]
+        for agent in gaps:
+            uncovered[agent] += 1
+        either += bool(gaps)
+        print(name, " ".join(f"{ref}=codex:{s['codex']},claude:{s['claude']}" for ref, s in states.items()) or "empty")
+    print(f"default branch not current: {either} (codex {uncovered['codex']}, claude {uncovered['claude']})")
+    print("static files only: hosted fetch, loaded revision, precedence and running sessions are not checked")
+    return 1 if either else 0
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
+import contextlib
+import io
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import sys
@@ -42,6 +45,38 @@ class AgentsLint(unittest.TestCase):
         block = agents_lint.CANONICAL.read_text()
         self.assertEqual(agents_lint.block_state(block), "current")
         self.assertEqual(agents_lint.block_state(block.replace("fetch and read", "skip")), "stale")
+
+    def branch(self, **files):
+        with mock.patch.object(agents_lint, "file_text", lambda org, name, path, ref: files.get(path)):
+            return agents_lint.branch_state("org", "repo", "main")
+
+    def test_branch_agents_without_claude_md_is_not_claude_coverage(self):
+        state = self.branch(**{"AGENTS.md": GOOD})
+        self.assertEqual(state, {"codex": "current", "claude": "claude-md-missing"})
+
+    def test_branch_separates_codex_and_claude_states(self):
+        ok = {"AGENTS.md": GOOD, "CLAUDE.md": "@AGENTS.md\n"}
+        self.assertEqual(self.branch(**ok), {"codex": "current", "claude": "current"})
+        self.assertEqual(self.branch(), {"codex": "agents-missing", "claude": "claude-md-missing+agents-missing"})
+        self.assertEqual(self.branch(**{**ok, "CLAUDE.md": "Import `@AGENTS.md` here.\n"})["claude"], "no-import")
+        self.assertEqual(self.branch(**{**ok, "AGENTS.override.md": "local\n"}),
+                         {"codex": "override", "claude": "current"})
+        self.assertEqual(self.branch(**{**ok, "AGENTS.md": "# x\n"}),
+                         {"codex": "block-missing", "claude": "block-missing"})
+        self.assertEqual(self.branch(**{**ok, "AGENTS.md": GOOD + "a" * agents_lint.CODEX_LIMIT}),
+                         {"codex": "over-limit", "claude": "current"})
+
+    def test_coverage_counts_agents_only_branch_as_uncovered(self):
+        def api(path, paginate=False):
+            if path.startswith("orgs/"):
+                return [{"name": "repo", "default_branch": "main", "archived": False}]
+            return [{"name": "main"}]
+
+        out = io.StringIO()
+        with mock.patch.object(agents_lint, "gh_api", api), contextlib.redirect_stdout(out), \
+                mock.patch.object(agents_lint, "file_text", lambda o, n, path, r: {"AGENTS.md": GOOD}.get(path)):
+            self.assertEqual(agents_lint.coverage("org"), 1)
+        self.assertIn("default branch not current: 1 (codex 0, claude 1)", out.getvalue())
 
 
 if __name__ == "__main__":
