@@ -29,12 +29,15 @@ The deterministic fresh-bootstrap scope is limited to:
 ```text
 .github/workflows/pr-qa.yml
 .github/pull_request_template.md
+AGENTS.md
+CLAUDE.md
 ```
 
 Use:
 
 - `examples/caller-workflow.yml` as `.github/workflows/pr-qa.yml`
 - `examples/pull_request_template.md` as `.github/pull_request_template.md`
+- `examples/agents-standard-block.md` as the managed block in `AGENTS.md`; existing `AGENTS.md`/`CLAUDE.md` text is kept
 
 Do not introduce `.github/pr-qa.yml` for fresh onboarding. Central immutable defaults are authoritative unless a trusted base already contains a legacy repo-local configuration.
 
