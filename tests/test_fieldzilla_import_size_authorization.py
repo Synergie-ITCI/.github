@@ -445,6 +445,21 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             else:
                 self.assertEqual(fis_promotion["file_sha256"][path], digest)
         current["governance"]["critical_infrastructure_paths"].remove(fis_promotion)
+        # FieldZilla's reconciled staging pipeline (PR #1215) is registered later,
+        # for one exact base, head and file set.
+        staging_pipeline = next(
+            row for row in current["governance"]["critical_infrastructure_paths"]
+            if row.get("repository") == "Synergie-ITCI/programme-management-platform"
+            and row.get("pr_number") == 1215
+        )
+        self.assertEqual(
+            (staging_pipeline["expected_base_sha"], staging_pipeline["expected_head_sha"]),
+            ("a19e7bfbe4a6d173931a65ae1dbb5ae602554a91",
+             "ff80a2ef7f4092d8e20bab89a2ae721d22fd96a9"),
+        )
+        self.assertEqual(len(staging_pipeline["file_sha256"]), 79)
+        self.assertLessEqual(set(staging_pipeline["paths"]), set(staging_pipeline["file_sha256"]))
+        current["governance"]["critical_infrastructure_paths"].remove(staging_pipeline)
         current["governance"]["critical_infrastructure_paths"].remove(fis_review)
         fis_size = next(
             row for row in current["one_time_baseline_alignments"]
