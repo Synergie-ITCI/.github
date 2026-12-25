@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import check_agent_context as agents_lint
 
-GOOD = "# x\nShared standard `docs/engineering-operating-standard.md`. This file grants no\napproval.\nSee `docs/guide.md`.\n"
+GOOD = "# x\nShared standard `docs/engineering-operating-standard.md`. This file grants no\napproval.\nSee `docs/guide.md`.\n" + agents_lint.CANONICAL.read_text()
 
 
 def make(agents, claude="@AGENTS.md\n", files=()):
@@ -36,6 +36,12 @@ class AgentsLint(unittest.TestCase):
 
     def test_too_long(self):
         self.assertTrue(any("lines" in p for p in agents_lint.check(make(GOOD + "a\n" * 70, files=["docs/guide.md"]))))
+
+    def test_block_missing_or_stale(self):
+        self.assertEqual(agents_lint.block_state("# x\n"), "missing")
+        block = agents_lint.CANONICAL.read_text()
+        self.assertEqual(agents_lint.block_state(block), "current")
+        self.assertEqual(agents_lint.block_state(block.replace("fetch and read", "skip")), "stale")
 
 
 if __name__ == "__main__":

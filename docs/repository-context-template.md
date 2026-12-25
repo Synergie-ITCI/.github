@@ -7,6 +7,11 @@ Central rules always win; this file is a template and grants no approval.
 - `AGENTS.md`: at most 60 lines. Codex reads it automatically; Claude loads it through `CLAUDE.md`.
 - `CLAUDE.md`: exactly `@AGENTS.md`.
 
+## Managed standard block
+Every `AGENTS.md` carries `examples/agents-standard-block.md` unchanged. It makes hosted sessions fetch the current standard from this public repository, or stop consequential work if they cannot. Change the block here, then run the coverage report to find stale copies.
+
+Coverage and drift (read-only, by hand): `python3 scripts/check_agent_context.py --org Synergie-ITCI`.
+
 ## AGENTS.md skeleton (fill from verified facts only)
 1. One paragraph: scope, link to `docs/engineering-operating-standard.md` in `Synergie-ITCI/.github`, and the sentence "This file grants no approval."
 2. Stack and the commands that actually run here, with a measured baseline (tests passing, known failures, what is skipped and why).

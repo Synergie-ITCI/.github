@@ -745,6 +745,8 @@ class ModernizedRecoveryTests(unittest.TestCase):
             "development": {
                 ".github/workflows/pr-qa.yml": self.canonical_caller(),
                 ".github/pull_request_template.md": mod.PR_TEMPLATE.read_text(encoding="utf-8"),
+                "AGENTS.md": "# Agent instructions\n\n" + mod.STANDARD_BLOCK.read_text(encoding="utf-8"),
+                "CLAUDE.md": "@AGENTS.md\n",
             },
             "chore/governance-onboarding": {"README.md": "stale\n"},
         })
@@ -786,7 +788,11 @@ class ModernizedRecoveryTests(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertEqual(report["onboarding"], "PASS")
         self.assertTrue(report["legacy_remediation_required"])
-        self.assertEqual(sorted(changed), [".github/pull_request_template.md", ".github/workflows/pr-qa.yml"])
+        self.assertEqual(sorted(changed), [".github/pull_request_template.md", ".github/workflows/pr-qa.yml", "AGENTS.md", "CLAUDE.md"])
+        self.assertIn(mod.STANDARD_BLOCK.read_text(encoding="utf-8"), (repo / "AGENTS.md").read_text(encoding="utf-8"))
+        (repo / "AGENTS.md").write_text("# Own rules\n", encoding="utf-8")
+        kept = mod.agent_instruction_targets(repo)["AGENTS.md"]
+        self.assertTrue(kept.startswith("# Own rules\n\n<!-- BEGIN synergie-standard"))
         self.assertEqual((repo / ".github" / "workflows" / "pr-qa.yml").read_text(encoding="utf-8"), self.canonical_caller())
         self.assertEqual((repo / ".github" / "pull_request_template.md").read_text(encoding="utf-8"), mod.PR_TEMPLATE.read_text(encoding="utf-8"))
         self.assertFalse((repo / ".github" / "pr-qa.yml").exists())
