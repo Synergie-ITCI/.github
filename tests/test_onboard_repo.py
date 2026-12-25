@@ -810,6 +810,23 @@ class ModernizedRecoveryTests(unittest.TestCase):
              patch.object(mod, "check_runs_for_sha", return_value=[self.check_run()]):
             self.assertEqual(mod.pr_status("Synergie-ITCI/example", 1, "SaurabhVermaIN"), "PASS")
 
+    def test_bootstrap_adds_real_import_when_claude_md_only_quotes_it(self):
+        quoted = ("Use `@AGENTS.md` here.\n", "Example:\n```\n@AGENTS.md\n```\n")
+        for original in quoted:
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "CLAUDE.md").write_text(original)
+                self.assertIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+                self.assertEqual((repo / "CLAUDE.md").read_text(), "@AGENTS.md\n\n" + original)
+                self.assertNotIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+
+    def test_bootstrap_leaves_claude_md_with_real_import_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "CLAUDE.md").write_text("# Notes\n@AGENTS.md\n")
+            self.assertNotIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+            self.assertEqual((repo / "CLAUDE.md").read_text(), "# Notes\n@AGENTS.md\n")
+
     def test_bootstrap_apply_blocks_moved_base_before_mutation(self):
         tmp, repo = self.repo_with_origin_branch({"development": {"README.md": "fresh\n"}})
         self.addCleanup(tmp.cleanup)

@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PR_QA_TEMPLATE = ROOT / "examples" / "caller-workflow.yml"
 PR_TEMPLATE = ROOT / "examples" / "pull_request_template.md"
 STANDARD_BLOCK = ROOT / "examples" / "agents-standard-block.md"
+# one import rule for onboarding and the coverage report
+_context_spec = importlib.util.spec_from_file_location("check_agent_context", ROOT / "scripts" / "check_agent_context.py")
+agent_context = importlib.util.module_from_spec(_context_spec)
+_context_spec.loader.exec_module(agent_context)
 CENTRAL_REPO = "Synergie-ITCI/.github"
 CENTRAL_POLICY_PATH = "policy/pr-qa-policy.json"
 GENERIC_CALLER_CONTEXT = "pr-qa / Pull Request Quality Assurance"
@@ -694,7 +698,7 @@ def agent_instruction_targets(repo_dir: Path) -> dict[str, str]:
         new_agents = old_agents.rstrip() + "\n\n" + block
     if old_claude is None:
         new_claude = "@AGENTS.md\n"
-    elif "@AGENTS.md" in old_claude:
+    elif agent_context.imports_agents(old_claude):
         new_claude = old_claude
     else:
         new_claude = "@AGENTS.md\n\n" + old_claude
