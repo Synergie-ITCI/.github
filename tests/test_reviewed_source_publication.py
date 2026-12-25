@@ -480,3 +480,33 @@ class InterruptedPublicationRehearsal(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["payload"]["authorization"], "fieldzilla-image-publication:" + "a" * 40)
         self.assertEqual(rows[1]["payload"]["authorization"], "fieldzilla-image-publication:" + "b" * 40)
+
+
+class PinnedExecutiveKeyTests(unittest.TestCase):
+    """The pinned signer is exactly the existing hardware-bound executive key, nothing else."""
+
+    FINGERPRINT = "SHA256:Nrt54B1m0oaGOlLxj0gc1/6+l6sNX84ecxnVNhTjAQ8"
+
+    def test_the_pin_is_one_key_with_the_approved_fingerprint_and_the_same_material_as_the_override_signers(self):
+        import json
+        import subprocess
+        import tempfile
+        policy = json.loads((ROOT / "policy/executor-signers.json").read_text())
+        self.assertEqual(policy["schema"], 1)
+        self.assertEqual(policy["principal"], "SaurabhVermaIN")
+        self.assertEqual(len(policy["ssh_public_keys"]), 1)
+        key = policy["ssh_public_keys"][0]
+        self.assertTrue(key.startswith("sk-ecdsa-sha2-nistp256@openssh.com "))
+        with tempfile.NamedTemporaryFile("w", suffix=".pub") as handle:
+            handle.write(key + "\n")
+            handle.flush()
+            shown = subprocess.run(["ssh-keygen", "-l", "-f", handle.name], capture_output=True, text=True, check=True).stdout
+        self.assertIn(self.FINGERPRINT, shown)
+        existing = [l.split() for l in (ROOT / "policy/executive-override-signers").read_text().splitlines()
+                    if l.strip() and not l.startswith("#")]
+        self.assertEqual([f"{row[2]} {row[3]}" for row in existing], [key])
+
+    def test_the_release_approval_namespace_and_the_tag_namespace_stay_separate(self):
+        overrides = (ROOT / "policy/executive-override-signers").read_text()
+        self.assertIn('namespaces="synergie-release-override"', overrides)
+        self.assertNotIn('"git"', overrides)
