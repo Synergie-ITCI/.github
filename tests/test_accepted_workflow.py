@@ -59,7 +59,7 @@ class AcceptedJobTests(unittest.TestCase):
 
     def test_the_runner_wires_role_state_budget_and_acceptance_together(self):
         runner = (ROOT / "scripts/fieldzilla-production/api_only_runner.py").read_text()
-        self.assertIn("assert_role_state(aws, manifest, tag)", runner)
+        self.assertIn("assert_role_state(aws, manifest, tag, expires_at=args.expires_at)", runner)
         self.assertIn("time_budget(acceptance=", runner)
         self.assertIn("CloudWatchProbe(", runner)
 

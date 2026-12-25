@@ -107,13 +107,13 @@ class OrchestrationTests(unittest.TestCase):
         self.calls = []
         self.manifest = {"acceptance": A, "source_sha": "s", "prior_api_task_definition": "api:90",
                          "admin_task_arn": "a", "worker_task_arn": "w"}
-        self.orig = (runner.execute, runner.execute_rollback)
-        runner.execute = lambda m, r, aws, sleep=None: (self.calls.append("execute") or {"status": "DEPLOYED"})
-        runner.execute_rollback = lambda m, r, aws, sleep=None: (
+        self.orig = (runner.execute, runner.execute_recovery)
+        runner.execute = lambda m, r, aws, sleep=None, **kw: (self.calls.append("execute") or {"status": "DEPLOYED"})
+        runner.execute_recovery = lambda m, r, aws, sleep=None, **kw: (
             self.calls.append(("rollback", m["prior_api_task_definition"])) or {"status": "PRIOR_API_RUNTIME_RESTORED"})
 
     def tearDown(self):
-        runner.execute, runner.execute_rollback = self.orig
+        runner.execute, runner.execute_recovery = self.orig
 
     def run_it(self, probe):
         clock = Clock()

@@ -124,22 +124,22 @@ class EndToEndWithRealReceipts(unittest.TestCase):
             "max_5xx": 0, "max_error_log_lines": 0, "min_healthy_targets": 1, "max_p95_seconds": 5.0,
             "max_db_cpu_percent": 60.0}}, "prior_api_task_definition": "api:90", "source_sha": "s",
             "admin_task_arn": "a", "worker_task_arn": "w"}
-        self.orig = (runner.execute, runner.execute_rollback)
+        self.orig = (runner.execute, runner.execute_recovery)
 
-        def fake_execute(m, receipt, aws, sleep=None):
+        def fake_execute(m, receipt, aws, sleep=None, **kw):
             receipt.consume()
             self.log.append("deploy")
             return {"status": "DEPLOYED"}
 
-        def fake_rollback(m, receipt, aws, sleep=None):
+        def fake_rollback(m, receipt, aws, sleep=None, **kw):
             receipt.consume()
             self.log.append(("restore", m["prior_api_task_definition"]))
             return {"status": "PRIOR_API_RUNTIME_RESTORED"}
 
-        runner.execute, runner.execute_rollback = fake_execute, fake_rollback
+        runner.execute, runner.execute_recovery = fake_execute, fake_rollback
 
     def tearDown(self):
-        self.runner.execute, self.runner.execute_rollback = self.orig
+        self.runner.execute, self.runner.execute_recovery = self.orig
 
     class Seq:
         def __init__(self, after, baseline):

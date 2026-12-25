@@ -102,6 +102,8 @@ def run_acceptance(acceptance, probe: Probe, *, sleep=time.sleep, clock=time.mon
             samples.append({"elapsed": round(clock() - start), "breaches": breaches})
             return {"accepted": False, "breaches": breaches, "samples": samples}
         breaches = evaluate(sample, acceptance["thresholds"])
+        if clock() - start > acceptance["window_seconds"] + MEASUREMENT_SLACK:
+            breaches.append("measurement overran its time budget")
         samples.append({"elapsed": round(clock() - start), "breaches": breaches})
         if breaches:
             return {"accepted": False, "breaches": breaches, "samples": samples}
