@@ -1194,11 +1194,13 @@ def refresh_authorization_snapshot(ctx: PRContext) -> None:
     """Start the final gate with a fresh protected-main policy snapshot."""
     context_cache(ctx).pop("central_policy_main_sha", None)
     context_cache(ctx).pop("live_baseline_alignments", None)
+    context_cache(ctx).pop("live_infrastructure", None)
 
 
 def run_governance(ctx: PRContext, existing_results: list[CheckResult], args: argparse.Namespace) -> list[CheckResult]:
     results: list[CheckResult] = []
     refresh_authorization_snapshot(ctx)
+    results.extend(recheck_live_infrastructure(ctx))
     if baseline_active(ctx) and context_cache(ctx).get("baseline_mode") == "baseline":
         # A PR may close or change while repository-controlled validation runs.
         # Recheck live identity before reporting PASS or reusing relaxed limits.
@@ -3676,8 +3678,60 @@ def is_approved_deployment_sensitive_asset(ctx: PRContext, rel: str) -> bool:
     return match_any(rel, patterns)
 
 
+def live_infrastructure_authorization(ctx: PRContext, repository: str, rel: str) -> dict[str, Any] | None:
+    """Exact-bound, expiring registration from protected central main, or nothing."""
+    if (os.environ.get("PR_QA_LIVE_AUTHORIZATIONS") != "true"
+            or os.environ.get("GITHUB_REPOSITORY") != repository):
+        return None
+    from infrastructure_registration import CONSUMERS, change_matches, current, read_live_registrations
+
+    if repository not in CONSUMERS:
+        return None
+    cache = context_cache(ctx)
+    if "live_infrastructure" not in cache:
+        try:
+            main, records = read_live_registrations(
+                os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "",
+                cache.get("central_policy_main_sha"))
+            cache["central_policy_main_sha"] = main
+        except ValueError:
+            records = []
+        cache["live_infrastructure"] = records
+    pull_request = ctx.event.get("pull_request", {}) or {}
+    head = str((pull_request.get("head", {}) or {}).get("sha", ""))
+    base = str((pull_request.get("base", {}) or {}).get("sha", ""))
+    for item in cache["live_infrastructure"]:
+        if (item["repository"] == repository
+                and item["pr_number"] == extract_pr_number(ctx.event)
+                and ctx.base_ref == item["base_ref"]
+                and base == item["expected_base_sha"]
+                and head == item["expected_head_sha"]
+                and run_git(ctx.repo, ["rev-parse", "HEAD"]).strip() == head
+                and rel in item["paths"]
+                and set(ctx.changed_files) == set(item["file_sha256"])
+                and current(item)
+                and change_matches(ctx.repo, item)):
+            cache.setdefault("live_infrastructure_used", {})[rel] = item
+            return item
+    return None
+
+
+def recheck_live_infrastructure(ctx: PRContext) -> list[CheckResult]:
+    """A registration removed, changed or expired during the run withdraws its grant."""
+    used = context_cache(ctx).pop("live_infrastructure_used", {})
+    repository = resolve_repository_name(ctx)
+    lost = sorted(rel for rel, item in used.items()
+                  if live_infrastructure_authorization(ctx, repository, rel) != item)
+    if not lost:
+        return []
+    return [failed("Protected Resources", None, "Live infrastructure registration no longer holds; fail closed.", lost[:30], score=20)]
+
+
 def governed_critical_infrastructure_authorization(ctx: PRContext, rel: str) -> dict[str, Any] | None:
     repository = resolve_repository_name(ctx)
+    live = live_infrastructure_authorization(ctx, repository, rel)
+    if live:
+        return live
     governance = ctx.policy.get("governance", {}) or {}
     for item in governance.get("critical_infrastructure_paths", []) or []:
         if not isinstance(item, dict):
@@ -7381,6 +7435,8 @@ def framework_technical_digest(policy_path: Path) -> str:
     for rel in [
         "pr-qa/pr_qa.py",
         "pr-qa/migration_authorization.py",
+        "pr-qa/infrastructure_registration.py",
+        "pr-qa/baseline_authorization.py",
         "policy/audited-migration-authorizations.json",
         "schemas/audited-migration-authorizations.schema.json",
         ".github/workflows/pr-qa.yml",
