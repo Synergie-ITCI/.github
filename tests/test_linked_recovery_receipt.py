@@ -126,12 +126,12 @@ class EndToEndWithRealReceipts(unittest.TestCase):
             "admin_task_arn": "a", "worker_task_arn": "w"}
         self.orig = (runner.execute, runner.execute_recovery)
 
-        def fake_execute(m, receipt, aws, sleep=None, **kw):
+        def fake_execute(m, receipt, aws, *a, sleep=None, **kw):
             receipt.consume()
             self.log.append("deploy")
             return {"status": "DEPLOYED"}
 
-        def fake_rollback(m, receipt, aws, sleep=None, **kw):
+        def fake_rollback(m, receipt, aws, *a, sleep=None, **kw):
             receipt.consume()
             self.log.append(("restore", m["prior_api_task_definition"]))
             return {"status": "PRIOR_API_RUNTIME_RESTORED"}
@@ -170,7 +170,7 @@ class EndToEndWithRealReceipts(unittest.TestCase):
     def test_unused_recovery_leaves_no_recovery_record_when_accepted(self):
         import api_only_acceptance as acc
         orig = acc.run_acceptance
-        acc.run_acceptance = lambda a, p, sleep=None: {"accepted": True, "breaches": [], "samples": []}
+        acc.run_acceptance = lambda a, p, sleep=None, **kw: {"accepted": True, "breaches": [], "samples": []}
         try:
             self.go(lambda: self.GOOD)
         finally:
