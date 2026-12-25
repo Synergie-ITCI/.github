@@ -5074,6 +5074,10 @@ def classify_safe_deployment_workflows(ctx: PRContext, changed: list[str]) -> tu
             details.append(f"{path}: SYNERGIE_RELEASE_CALLER exact central release template pinned to this QA release.")
             safe_paths.add(path)
             continue
+        if fieldzilla_single_gate_caller_details(ctx, path, text):
+            details.append(f"{path}: FIELDZILLA_SINGLE_GATE_CALLER exact reviewed non-deploying caller pinned to the executor tag; required checks, review and the owner's Gate D remain mandatory.")
+            safe_paths.add(path)
+            continue
         if fieldzilla_ios_release_details(ctx, path, text):
             details.append(
                 f"{path}: FIELDZILLA_IOS_RELEASE exact reviewed TestFlight workflow and signing script, main SHA, protected environment, and upload evidence verified."
@@ -5144,6 +5148,29 @@ def synergie_release_caller_details(ctx: PRContext, path: str, text: str) -> boo
     except (OSError, ValueError, KeyError, AttributeError):
         return False
     return bool(re.fullmatch(r"[0-9a-f]{40}", commit)) and text == expected.replace("<commit>", commit)
+
+
+FIELDZILLA_SINGLE_GATE_CALLERS = {
+    ".github/workflows/fieldzilla-production-accepted.yml": "examples/fieldzilla-production-accepted-caller.yml",
+    ".github/workflows/fieldzilla-production-recover-accepted.yml": "examples/fieldzilla-production-recover-accepted-caller.yml",
+}
+
+
+def fieldzilla_single_gate_caller_details(ctx: PRContext, path: str, text: str) -> bool:
+    """Recognise only the two reviewed FieldZilla single-Gate-D callers, byte for byte.
+
+    The privileged logic lives in the executor tag the caller names; the caller carries no step, no secret and
+    no AWS authority of its own. Any difference, a different repository or another path gets no exemption.
+    Recognition classifies the shape only: required checks, review and the owner's Gate D remain mandatory.
+    """
+    template = FIELDZILLA_SINGLE_GATE_CALLERS.get(path)
+    if template is None or resolve_repository_name(ctx) != "Synergie-ITCI/programme-management-platform":
+        return False
+    try:
+        expected = (FRAMEWORK_ROOT / template).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return text == expected
 
 
 FIELDZILLA_IOS_RELEASE_WORKFLOW_PATH = ".github/workflows/fieldzilla-ios-testflight.yml"

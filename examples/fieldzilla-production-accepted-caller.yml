@@ -1,0 +1,55 @@
+name: FieldZilla production release (single Gate D)
+
+# Dormant until the executor tag exists and IAM adoption batches 1-5 are applied. Separate file: the hosting
+# workflow is untouched. The executor tag is a literal (GitHub cannot expand expressions in `uses`); it changes
+# only when the privileged executor itself is versioned, via a normal PR plus a matching IAM trust move. Binder then deploy, serialised by the same lock the hosting workflow uses.
+on:
+  workflow_dispatch:
+    inputs:
+      central-sha: {description: "Exact central commit the tag resolves to", required: true, type: string}
+      artifact-id: {required: true, type: string}
+      artifact-run-id: {required: true, type: string}
+      manifest-sha256: {required: true, type: string}
+      approval-comment-id: {description: "Owner's single Gate D comment (operation=rollout)", required: true, type: string}
+      expires-at: {required: true, type: string}
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  deployments: write
+  id-token: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fieldzilla-production-hosting-caller   # same top-level lock as the hosting workflow: one run owns bind, deploy, monitoring and recovery
+  cancel-in-progress: false
+
+jobs:
+  bind:
+    if: github.ref == 'refs/heads/main'
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-release-binder.yml@refs/tags/fieldzilla-exec-v1
+    with:
+      workflow-tag: fieldzilla-exec-v1
+      central-sha: ${{ inputs.central-sha }}
+      caller-sha: ${{ github.sha }}
+      artifact-id: ${{ inputs.artifact-id }}
+      artifact-run-id: ${{ inputs.artifact-run-id }}
+      manifest-sha256: ${{ inputs.manifest-sha256 }}
+      approval-comment-id: ${{ inputs.approval-comment-id }}
+      expires-at: ${{ inputs.expires-at }}
+  deploy:
+    needs: bind
+    if: github.ref == 'refs/heads/main'
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@refs/tags/fieldzilla-exec-v1
+    with:
+      mode: deploy-accepted
+      workflow-tag: fieldzilla-exec-v1
+      central-sha: ${{ inputs.central-sha }}
+      caller-sha: ${{ github.sha }}
+      artifact-id: ${{ inputs.artifact-id }}
+      artifact-run-id: ${{ inputs.artifact-run-id }}
+      manifest-sha256: ${{ inputs.manifest-sha256 }}
+      approval-comment-id: ${{ inputs.approval-comment-id }}
+      expires-at: ${{ inputs.expires-at }}
