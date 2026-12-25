@@ -81,6 +81,19 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(calls[-1], 120)
 
 
+class SeqProbe:
+    """Fresh clean baseline before cutover, then the given measurement (or failure) afterwards."""
+
+    def __init__(self, after, baseline=GOOD):
+        self.after, self._baseline = after, baseline
+
+    def baseline(self):
+        return self._baseline() if callable(self._baseline) else self._baseline
+
+    def __call__(self):
+        return self.after() if callable(self.after) else self.after
+
+
 class StubReceipt:
     def preflight(self):
         pass
@@ -118,7 +131,7 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(self.calls, ["execute"])
 
     def test_breach_restores_only_the_approved_prior_target(self):
-        out = self.run_it(lambda: {**GOOD, "http_5xx": 3})
+        out = self.run_it(SeqProbe({**GOOD, "http_5xx": 3}))
         self.assertEqual(out["status"], "ACCEPTANCE_BREACH_PRIOR_API_RESTORED")
         self.assertEqual(self.calls, ["execute", ("rollback", "api:90")])
         self.assertFalse(out["acceptance"]["accepted"])

@@ -141,14 +141,26 @@ class EndToEndWithRealReceipts(unittest.TestCase):
     def tearDown(self):
         self.runner.execute, self.runner.execute_rollback = self.orig
 
+    class Seq:
+        def __init__(self, after, baseline):
+            self.after, self.base = after, baseline
+
+        def baseline(self):
+            return self.base
+
+        def __call__(self):
+            return self.after
+
     def go(self, probe):
+        if isinstance(probe, dict):
+            probe = self.Seq(probe, self.GOOD)
         return self.runner.execute_with_acceptance(
             self.manifest, self.rollout, self.recovery, object(), probe, sleep=lambda n: None)
 
     GOOD = {"http_5xx": 0, "error_log_lines": 0, "healthy_targets": 1, "p95_seconds": 0.3, "db_cpu_percent": 8.0}
 
     def test_breach_consumes_rollout_then_recovery_once_and_restores_only_the_prior_target(self):
-        out = self.go(lambda: {**self.GOOD, "http_5xx": 2})
+        out = self.go({**self.GOOD, "http_5xx": 2})
         self.assertEqual(out["status"], "ACCEPTANCE_BREACH_PRIOR_API_RESTORED")
         self.assertEqual(self.log, ["deploy", ("restore", "api:90")])
         self.assertEqual([d["payload"]["operation"] for d in self.hub.deployments], ["rollout", "recover"])
@@ -182,7 +194,7 @@ class EndToEndWithRealReceipts(unittest.TestCase):
         self.assertEqual(self.hub.deployments, [])
 
     def test_a_replayed_run_cannot_recover(self):
-        self.go(lambda: {**self.GOOD, "http_5xx": 2})
+        self.go({**self.GOOD, "http_5xx": 2})
         replay = self.hub.receipt("recover", run="778", cls=ar.LinkedRecoveryReceipt)
         with self.assertRaises(ValueError):
             replay.verify()

@@ -228,6 +228,10 @@ def approved_wildcard_policy(release: str, entry: dict, manifest: dict | None) -
     return _valid_policy_entry(matches[0])
 
 
+class NotFound(ValueError):
+    """GitHub answered HTTP 404 for this path: an authoritative absence, unlike a timeout or service error."""
+
+
 def github_json(path: str, *, repository: str = REPOSITORY) -> dict:
     # These are read-only release/provenance checks. Retry only a recognized
     # transient HTTP/transport failure, never an identity/content mismatch.
@@ -255,6 +259,8 @@ def github_json(path: str, *, repository: str = REPOSITORY) -> dict:
             time.sleep(attempt + 1)
         else:
             break
+    if result is not None and result.returncode and re.search(r"\bHTTP 404\b", result.stderr):
+        raise NotFound("Not found: " + path)
     if result is None or result.returncode:
         raise ValueError("Live release verification unavailable (" + category + ")")
     return json.loads(result.stdout)

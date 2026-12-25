@@ -110,7 +110,7 @@ class PreflightAndCreatorTests(unittest.TestCase):
 
         def absent(path):
             if path.startswith("git/ref/tags/"):
-                raise LookupError("404")
+                raise ex.rp.NotFound("404")
             return lookup(path)
         return absent, listing
 
@@ -131,6 +131,16 @@ class PreflightAndCreatorTests(unittest.TestCase):
         lookup, _ = self.unused()
         with self.assertRaises(ValueError):
             ex.preflight_exec_tag(TAG, COMMIT, lookup, lambda path: [])
+
+    def test_a_service_error_is_not_proof_that_the_name_is_unused(self):
+        lookup, listing = world()
+
+        def failing(path):
+            if path.startswith("git/ref/tags/"):
+                raise ValueError("Live release verification unavailable (HTTP 503)")
+            return lookup(path)
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            ex.preflight_exec_tag(TAG, COMMIT, failing, listing)
 
     def test_creator_must_be_the_owner_and_the_only_creation(self):
         def event(actor, ref=TAG):

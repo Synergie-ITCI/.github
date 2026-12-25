@@ -75,7 +75,7 @@ def preflight_exec_tag(tag: str, commit: str, lookup=rp.github_json, list_endpoi
         raise ValueError("Executor commit must be an exact 40-character SHA")
     try:
         lookup(f"git/ref/tags/{tag}")
-    except Exception:  # noqa: BLE001 - absence is the expected, required state
+    except rp.NotFound:  # only an authoritative 404 proves the name is unused; any other failure stops here
         pass
     else:
         raise ValueError("Executor tag name is already in use; names are never reused")
