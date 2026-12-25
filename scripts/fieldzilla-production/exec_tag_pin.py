@@ -102,7 +102,8 @@ def main() -> None:
     parser.add_argument("--commit")
     args = parser.parse_args()
     if args.verify_creator:
-        verify_creator(args.verify_creator, rp.github_list("events"))
+        events = [event for page in (1, 2, 3) for event in rp.github_list(f"events?per_page=100&page={page}")]
+        verify_creator(args.verify_creator, events)
         print(f"Verified owner created {args.verify_creator}")
         return
     if not args.commit:
