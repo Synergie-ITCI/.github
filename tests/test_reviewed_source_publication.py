@@ -321,7 +321,7 @@ class ContextTests(unittest.TestCase):
             rc.verify_accepted_image_context(manifest=manifest, environment={}, api=lambda p: {}, central_checkout_sha="c" * 40)
         text = (ROOT / ".github/workflows/fieldzilla-production-images-accepted.yml").read_text()
         self.assertNotIn("fieldzilla-exec-v[1-9][0-9]*", text)
-        self.assertEqual(text.count("fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)"), 2)
+        self.assertEqual(text.count("fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)"), 3)
 
     def test_the_accepted_lane_refuses_an_rc_tag(self):
         manifest = {"scope": "production-images", "operation": "prepare", "caller_sha": "a" * 40, "base_sha": "b" * 40,

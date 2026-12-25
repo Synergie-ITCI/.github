@@ -161,7 +161,7 @@ def publisher_trust_with_accepted(legacy_tag, executor_tag):
     Both values stay exact (no wildcard, no pattern); every other condition is identical. The legacy value is removed
     only by a later, separately reviewed change once the accepted lane has run in production.
     """
-    if not re.fullmatch(r"fieldzilla-exec-v[1-9][0-9]*", str(executor_tag)):
+    if not re.fullmatch(r"fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)", str(executor_tag)):
         raise ValueError("Accepted publisher trust requires an immutable executor tag")
     trust = publisher_trust(legacy_tag)
     key = "token.actions.githubusercontent.com:job_workflow_ref"
