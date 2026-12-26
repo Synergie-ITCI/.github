@@ -745,6 +745,8 @@ class ModernizedRecoveryTests(unittest.TestCase):
             "development": {
                 ".github/workflows/pr-qa.yml": self.canonical_caller(),
                 ".github/pull_request_template.md": mod.PR_TEMPLATE.read_text(encoding="utf-8"),
+                "AGENTS.md": "# Agent instructions\n\n" + mod.STANDARD_BLOCK.read_text(encoding="utf-8"),
+                "CLAUDE.md": "@AGENTS.md\n",
             },
             "chore/governance-onboarding": {"README.md": "stale\n"},
         })
@@ -786,7 +788,11 @@ class ModernizedRecoveryTests(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertEqual(report["onboarding"], "PASS")
         self.assertTrue(report["legacy_remediation_required"])
-        self.assertEqual(sorted(changed), [".github/pull_request_template.md", ".github/workflows/pr-qa.yml"])
+        self.assertEqual(sorted(changed), [".github/pull_request_template.md", ".github/workflows/pr-qa.yml", "AGENTS.md", "CLAUDE.md"])
+        self.assertIn(mod.STANDARD_BLOCK.read_text(encoding="utf-8"), (repo / "AGENTS.md").read_text(encoding="utf-8"))
+        (repo / "AGENTS.md").write_text("# Own rules\n", encoding="utf-8")
+        kept = mod.agent_instruction_targets(repo)["AGENTS.md"]
+        self.assertTrue(kept.startswith("# Own rules\n\n<!-- BEGIN synergie-standard"))
         self.assertEqual((repo / ".github" / "workflows" / "pr-qa.yml").read_text(encoding="utf-8"), self.canonical_caller())
         self.assertEqual((repo / ".github" / "pull_request_template.md").read_text(encoding="utf-8"), mod.PR_TEMPLATE.read_text(encoding="utf-8"))
         self.assertFalse((repo / ".github" / "pr-qa.yml").exists())
@@ -803,6 +809,23 @@ class ModernizedRecoveryTests(unittest.TestCase):
              patch.object(mod, "pr_files", return_value=[{"path": ".github/workflows/pr-qa.yml"}, {"path": ".github/pull_request_template.md"}]), \
              patch.object(mod, "check_runs_for_sha", return_value=[self.check_run()]):
             self.assertEqual(mod.pr_status("Synergie-ITCI/example", 1, "SaurabhVermaIN"), "PASS")
+
+    def test_bootstrap_adds_real_import_when_claude_md_only_quotes_it(self):
+        quoted = ("Use `@AGENTS.md` here.\n", "Example:\n```\n@AGENTS.md\n```\n")
+        for original in quoted:
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "CLAUDE.md").write_text(original)
+                self.assertIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+                self.assertEqual((repo / "CLAUDE.md").read_text(), "@AGENTS.md\n\n" + original)
+                self.assertNotIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+
+    def test_bootstrap_leaves_claude_md_with_real_import_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "CLAUDE.md").write_text("# Notes\n@AGENTS.md\n")
+            self.assertNotIn("CLAUDE.md", mod.install_bootstrap_files(repo, "development"))
+            self.assertEqual((repo / "CLAUDE.md").read_text(), "# Notes\n@AGENTS.md\n")
 
     def test_bootstrap_apply_blocks_moved_base_before_mutation(self):
         tmp, repo = self.repo_with_origin_branch({"development": {"README.md": "fresh\n"}})

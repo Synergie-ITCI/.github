@@ -20,6 +20,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 PR_QA_TEMPLATE = ROOT / "examples" / "caller-workflow.yml"
 PR_TEMPLATE = ROOT / "examples" / "pull_request_template.md"
+STANDARD_BLOCK = ROOT / "examples" / "agents-standard-block.md"
+# one import rule for onboarding and the coverage report
+_context_spec = importlib.util.spec_from_file_location("check_agent_context", ROOT / "scripts" / "check_agent_context.py")
+agent_context = importlib.util.module_from_spec(_context_spec)
+_context_spec.loader.exec_module(agent_context)
 CENTRAL_REPO = "Synergie-ITCI/.github"
 CENTRAL_POLICY_PATH = "policy/pr-qa-policy.json"
 GENERIC_CALLER_CONTEXT = "pr-qa / Pull Request Quality Assurance"
@@ -679,10 +684,32 @@ def ruleset_audit(repo: str, repo_dir: Path, default_branch: str, branches: set[
     return findings
 
 
+def agent_instruction_targets(repo_dir: Path) -> dict[str, str]:
+    """AGENTS.md/CLAUDE.md content that adds standard discovery without replacing existing text."""
+    block = STANDARD_BLOCK.read_text(encoding="utf-8")
+    agents, claude = repo_dir / "AGENTS.md", repo_dir / "CLAUDE.md"
+    old_agents = agents.read_text(encoding="utf-8") if agents.exists() else None
+    old_claude = claude.read_text(encoding="utf-8") if claude.exists() else None
+    if old_agents is None:
+        new_agents = "# Agent instructions\n\n" + block
+    elif "BEGIN synergie-standard" in old_agents:
+        new_agents = old_agents
+    else:
+        new_agents = old_agents.rstrip() + "\n\n" + block
+    if old_claude is None:
+        new_claude = "@AGENTS.md\n"
+    elif agent_context.imports_agents(old_claude):
+        new_claude = old_claude
+    else:
+        new_claude = "@AGENTS.md\n\n" + old_claude
+    return {"AGENTS.md": new_agents, "CLAUDE.md": new_claude}
+
+
 def install_bootstrap_files(repo_dir: Path, trusted_base: str) -> list[str]:
     targets = {
         ".github/workflows/pr-qa.yml": PR_QA_TEMPLATE.read_text(encoding="utf-8"),
         ".github/pull_request_template.md": PR_TEMPLATE.read_text(encoding="utf-8"),
+        **agent_instruction_targets(repo_dir),
     }
     changed: list[str] = []
     for rel, content in targets.items():
@@ -730,7 +757,7 @@ def bootstrap_apply(repo: str, repo_dir: Path, wait: bool, base_branch: str, aud
     run(["git", "checkout", "-B", branch, audited_base_sha], cwd=repo_dir)
     changed = install_bootstrap_files(repo_dir, base_branch)
     if not changed:
-        findings.append(Finding("BOOTSTRAP", "PASS", f"PR-QA caller and PR template already present on {base_branch}."))
+        findings.append(Finding("BOOTSTRAP", "PASS", f"PR-QA caller, PR template and agent instructions already present on {base_branch}."))
         return findings
     if changed:
         run(["git", "add", *changed], cwd=repo_dir)
@@ -800,7 +827,7 @@ def gate_c_status(repo: str, owner_login: str, create: bool, branches: set[str])
 
 
 def onboarding_paths() -> set[str]:
-    return {".github/workflows/pr-qa.yml", ".github/pull_request_template.md"}
+    return {".github/workflows/pr-qa.yml", ".github/pull_request_template.md", "AGENTS.md", "CLAUDE.md"}
 
 
 def pr_changed_files(repo: str, pr: int) -> list[str]:
