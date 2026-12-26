@@ -1,0 +1,38 @@
+name: FieldZilla production images (single Gate D, publish only)
+
+# Publishes the exact reviewed images for one merged candidate. Nothing here deploys: the owner's single Gate D comment
+# still binds the published digests. Only the release owner can dispatch it (the executor refuses any other actor).
+# The executor tag is a literal (GitHub cannot expand expressions in `uses`); it changes only when the privileged
+# executor is versioned. Same top-level lock as the hosting and Gate D callers.
+on:
+  workflow_dispatch:
+    inputs:
+      central-sha: {description: "Exact central commit the tag resolves to", required: true, type: string}
+      manifest: {description: "Exact bounded image request (JSON metadata only, never credentials)", required: true, type: string}
+      manifest-sha256: {required: true, type: string}
+      expires-at: {required: true, type: string}
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  deployments: write
+  id-token: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fieldzilla-production-hosting-caller
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-images-accepted.yml@fieldzilla-exec-v2
+    with:
+      workflow-tag: fieldzilla-exec-v2
+      central-sha: ${{ inputs.central-sha }}
+      caller-sha: ${{ github.sha }}
+      manifest: ${{ inputs.manifest }}
+      manifest-sha256: ${{ inputs.manifest-sha256 }}
+      expires-at: ${{ inputs.expires-at }}
