@@ -1,6 +1,8 @@
 {
   "schema": 1,
-  "comment": "SSH public keys allowed to sign fieldzilla-exec-v2+ executor tags. Empty means no v2+ executor can verify. An entry is added only by a reviewed PR the release owner approves; the tag verifier reads this file from main, never from the tagged commit.",
+  "comment": "SSH public keys allowed to sign fieldzilla-exec-v2+ executor tags (namespace git). The single pinned key is the existing hardware-bound executive release key, fingerprint SHA256:Nrt54B1m0oaGOlLxj0gc1/6+l6sNX84ecxnVNhTjAQ8, also listed in policy/executive-override-signers for the different namespace synergie-release-override. Read by the tag verifier from main, never from the tagged commit. Changes need the owner's personal review and merge.",
   "principal": "SaurabhVermaIN",
-  "ssh_public_keys": []
+  "ssh_public_keys": [
+    "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBOxZUGpwZRRpGabBpsZKtZZ35SLTj1dxWe1h2kC+V5Qj/EGrMzsD5K67qLOR7q+zsL1VSMXSgYmV2p1sawwKYy8AAAAEc3NoOg=="
+  ]
 }
