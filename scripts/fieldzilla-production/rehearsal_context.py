@@ -15,6 +15,11 @@ from execution_gate import REPOSITORY
 from merge_metadata_recovery import verify_merge_metadata_recovery
 from issued_windows import PR893_MERGE, PR915_MERGE, PR923_MERGE, PR929_MERGE, PR938_MERGE
 
+RC_TAG = r"pr-qa-v1-rc[1-9][0-9]*"
+# The accepted lane never runs from v1 (unsigned, creator unprovable): only owner-signed v2 and later.
+EXEC_TAG = r"fieldzilla-exec-v(?:[2-9]|[1-9][0-9]+)"
+EXEC_WORKFLOWS = {"fieldzilla-production-images-accepted.yml"}
+
 REQUIRED_CHECKS = {
     "Architecture Governance",
     "pr-qa / Pull Request Quality Assurance",
@@ -48,6 +53,21 @@ def verify_image_context(*, manifest, environment, api, central_checkout_sha):
         central_checkout_sha=central_checkout_sha,
         scope="production-images",
         workflow="fieldzilla-production-images.yml",
+        allow_merged=True,
+    )
+
+
+def verify_accepted_image_context(*, manifest, environment, api, central_checkout_sha):
+    """Same exact-head checks as the receipt lane, for the owner-dispatched accepted image workflow."""
+    if manifest.get("operation") != "prepare":
+        raise ValueError("Image publication requires its exact preparation manifest")
+    return _verify_context(
+        manifest=manifest,
+        environment=environment,
+        api=api,
+        central_checkout_sha=central_checkout_sha,
+        scope="production-images",
+        workflow="fieldzilla-production-images-accepted.yml",
         allow_merged=True,
     )
 
@@ -171,7 +191,7 @@ def _verify_context(
             not re.fullmatch(r"[0-9a-f]{40}", value)
             for value in (caller, source, base, central)
         )
-        or not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*", tag)
+        or not re.fullmatch(EXEC_TAG if workflow in EXEC_WORKFLOWS else RC_TAG, tag)
         or type(promotion) is not int
         or promotion < 1
     ):
@@ -237,6 +257,17 @@ def _verify_context(
         or release["object"].get("sha") != central
     ):
         raise ValueError("Central release source mismatch")
+    if workflow in EXEC_WORKFLOWS:
+        # Executor tags carry their own protection and (from v2) owner-signature proof.
+        import exec_tag_pin
+
+        exec_tag_pin.verify_exec_tag(
+            tag,
+            central,
+            lookup=lambda path: api("repos/Synergie-ITCI/.github/" + path),
+            list_endpoint=lambda path: api("repos/Synergie-ITCI/.github/" + path),
+            require_signed=True,
+        )
     latest: dict[str, dict[str, Any]] = {}
     for page in range(1, 101):
         reply = api(

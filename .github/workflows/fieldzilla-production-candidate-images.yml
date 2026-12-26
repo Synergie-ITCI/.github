@@ -44,6 +44,10 @@ permissions:
   id-token: write
   pull-requests: read
 
+concurrency:
+  group: fieldzilla-production-hosting
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build and verify unpublished exact OCI candidates
