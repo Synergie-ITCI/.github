@@ -60,6 +60,7 @@ GATE_D_PR132_COMPILER_MANIFEST = Path(__file__).resolve().parents[1] / "policy/s
 GATE_D_PR142_DOCUMENTS_ROUTE_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr142-documents-route.json"
 GATE_D_PR147_SECURITY_PROCESS_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr147-security-process.json"
 GATE_D_PR151_STAFF_ASSETS_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr151-staff-assets.json"
+GATE_D_PR163_DISBURSEMENT_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr163-disbursement.json"
 GATE_D_PR148_BACKUP_VOLUME_MANIFEST = Path(__file__).resolve().parents[1] / "policy/scholarships-pr148-backup-volume.json"
 GATE_D_ISOLATED_UPLOAD_PROMOTION_MANIFESTS = {
     126: Path(__file__).resolve().parents[1] / "policy/scholarships-pr126-isolated-upload-promotion.json",
@@ -783,6 +784,57 @@ def verify_gate_d_pr151_staff_assets(repo: Path, changed: list[str], head: str,
             or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt
             or "OPERATION = 'gate-d-staff-assets-main'" not in receipt):
         errors.append('PR #151 staff-assets rollback source, artifact or operation changed')
+    return errors
+
+
+def verify_gate_d_pr163_disbursement(repo: Path, changed: list[str], head: str,
+                                         comments: list[dict[str, Any]],
+                                         controlled_workflow: bool,
+                                         base_ref: str, head_ref: str) -> list[str]:
+    """Certify only the disbursement release's rollback/operation binding."""
+    manifest_path = GATE_D_PR163_DISBURSEMENT_MANIFEST
+    manifest = _read_json(manifest_path)
+    expected = {
+        '.github/workflows/scholarships-gate-d-release.yml',
+        'deploy/GATE_D_DISBURSEMENT_BACKUP_DECISION.md',
+        'deploy/gate-d-owner-receipt.py',
+    }
+    errors: list[str] = []
+    if (manifest.get('repository') != 'Synergie-ITCI/scholarships'
+            or manifest.get('pr_number') != 163 or manifest.get('head_sha') != head
+            or manifest.get('base_ref') != base_ref
+            or manifest.get('head_ref') != head_ref
+            or manifest.get('technical_certification_owner') != 'SaurabhVermaIN'
+            or manifest.get('removed_paths') != []):
+        errors.append('PR #163 disbursement certification identity changed')
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != expected or set(changed) != expected:
+        errors.append('PR #163 disbursement changed-file scope changed')
+        return errors
+    for rel, digest in files.items():
+        path = repo / rel
+        if (not re.fullmatch(r'[0-9a-f]{64}', str(digest))
+                or not path.is_file() or path.is_symlink() or path.stat().st_size > 1_000_000
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            errors.append(f'PR #163 certified file changed: {rel}')
+    if errors:
+        return errors
+    if not _owner_certified(comments, 'SaurabhVermaIN', head,
+                            hashlib.sha256(manifest_path.read_bytes()).hexdigest()):
+        errors.append('owner-led PR #163 technical certification is absent')
+    workflow = (repo / '.github/workflows/scholarships-gate-d-release.yml').read_text()
+    receipt = (repo / 'deploy/gate-d-owner-receipt.py').read_text()
+    source = '1b6362c1ed75cfc146aa7181c3b7fe7f1f9d26b8'
+    artifact = '73a8b6e06b203f2ce570d5da38952f4f6149198582c38c067c928b7b5febdbc4'
+    if (not controlled_workflow
+            or f'test "$EXPECTED_CURRENT" = {source}' not in workflow
+            or workflow.find('gate-d-owner-receipt.py consume') > workflow.find('aws-actions/configure-aws-credentials')
+            or 'AWS-RunShellScript' in workflow):
+        errors.append('PR #163 protected Gate D execution boundary changed')
+    if (f"ROLLBACK_SOURCE = '{source}'" not in receipt
+            or f"ROLLBACK_ARTIFACT = '{artifact}'" not in receipt
+            or "OPERATION = 'gate-d-disbursement-main'" not in receipt):
+        errors.append('PR #163 disbursement rollback source, artifact or operation changed')
     return errors
 
 
