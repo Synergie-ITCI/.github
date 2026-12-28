@@ -1,0 +1,14 @@
+{
+  "repository": "Synergie-ITCI/scholarships",
+  "pr_number": 163,
+  "head_sha": "3e26a86c3e160b9be09ae5deaa8887caae4e62c5",
+  "head_ref": "chore/gate-d-disbursement-binding-20261228",
+  "base_ref": "main",
+  "technical_certification_owner": "SaurabhVermaIN",
+  "removed_paths": [],
+  "files": {
+    ".github/workflows/scholarships-gate-d-release.yml": "4090bb34227e09850525a5972dd26f145453c7b80510c95595b5868c28690576",
+    "deploy/GATE_D_DISBURSEMENT_BACKUP_DECISION.md": "b9f16136e52724044146dae02a0e5eb0580c2973233f0ad4dd32d6f107b8ba89",
+    "deploy/gate-d-owner-receipt.py": "0bf99dd42d35119192bbcb8460679a0e1ffcc1adbcb0a2b39adfbe9efc50dbe3"
+  }
+}

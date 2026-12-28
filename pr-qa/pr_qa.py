@@ -37,6 +37,7 @@ from scholarships_gate_d_contract import verify_gate_d_pr132_compiler as verify_
 from scholarships_gate_d_contract import verify_gate_d_pr142_documents_route as verify_scholarships_gate_d_pr142_documents_route
 from scholarships_gate_d_contract import verify_gate_d_pr147_security_process as verify_scholarships_gate_d_pr147_security_process
 from scholarships_gate_d_contract import verify_gate_d_pr151_staff_assets as verify_scholarships_gate_d_pr151_staff_assets
+from scholarships_gate_d_contract import verify_gate_d_pr163_disbursement as verify_scholarships_gate_d_pr163_disbursement
 from scholarships_gate_d_contract import verify_gate_d_pr148_backup_volume as verify_scholarships_gate_d_pr148_backup_volume
 from scholarships_gate_d_contract import verify_gate_d_mbdri_upload as verify_scholarships_gate_d_mbdri_upload
 from scholarships_gate_d_contract import verify_gate_d_ssm_wait as verify_scholarships_gate_d_ssm_wait
@@ -4733,6 +4734,27 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                                failures[:30], score=20)]
             return [warning('Deployment Risk', None,
                             'Exact PR #151 staff-assets Gate D binding has owner-led technical certification; activation remains separately gated.',
+                            [f'head={head}', 'technical-certification=owner-led', 'live-controls=NOT_VERIFIED'])]
+        if pr_number == 163:
+            head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
+            evidence = fetch_github_review_policy_evidence(ctx, include_comments=True)
+            comments = evidence.get('comments', []) if evidence and evidence.get('source') == 'github_api' else []
+            workflow_path = '.github/workflows/scholarships-gate-d-release.yml'
+            workflow = read_text(ctx.repo / workflow_path)
+            try:
+                failures = verify_scholarships_gate_d_pr163_disbursement(
+                    ctx.repo, ctx.changed_files, head, comments,
+                    bool(controlled_gate_d_workflow_details(workflow_path, workflow, ctx=ctx)),
+                    ctx.base_ref, ctx.head_ref,
+                )
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                failures = ['PR #163 certification evidence is unreadable or malformed']
+            if failures:
+                return [failed('Deployment Risk', None,
+                               'Scholarships PR #163 disbursement Gate D binding is uncertified or changed.',
+                               failures[:30], score=20)]
+            return [warning('Deployment Risk', None,
+                            'Exact PR #163 disbursement Gate D binding has owner-led technical certification; activation remains separately gated.',
                             [f'head={head}', 'technical-certification=owner-led', 'live-controls=NOT_VERIFIED'])]
         if pr_number == 132:
             head = str(((ctx.event.get('pull_request', {}) or {}).get('head', {}) or {}).get('sha', ''))
