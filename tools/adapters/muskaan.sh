@@ -9,7 +9,11 @@ cmd="$1"; shift
 cd "$APP_DIR"
 
 app_php() {  # PHP as the application sees it
-  if [ -n "${APP_RUNNER:-}" ]; then sudo -n "$APP_RUNNER" "$@"; else php "$@"; fi
+  if [ -n "${APP_RUNNER:-}" ]; then
+    sudo -n TARGET_REF="${TARGET_REF:-}" "$APP_RUNNER" "$@"
+  else
+    DEPLOY_ENV="$DEPLOY_ENV" TARGET_REF="${TARGET_REF:-}" php "$@"
+  fi
 }
 db_php() {  # run PHP with the application's own database settings, read as index.php reads them
   # The marker proves PHP got through.
@@ -68,6 +72,23 @@ move() {  # <sha>: update only the paths that differ; local changes in them make
   (umask 002; git read-tree -m -u "$from" "$1")  # new files stay readable by the web server
   git reset -q --soft "$1"
 }
+applied_versions() {  # names of the migration files the database has applied, from CodeIgniter's own record
+  local last
+  last="$(db_php '$r = $db->query("SELECT version FROM migrations LIMIT 1"); if (!$r) exit(1);
+    $row = $r->fetch_row(); echo (int) ($row ? $row[0] : 0), "\n";')" || return 1
+  [[ "$last" =~ ^[0-9]{1,6}$ ]] || { echo "the migration record could not be read" >&2; return 1; }
+  local f n
+  for f in application/migrations/[0-9][0-9][0-9]_*.php; do
+    [ -f "$f" ] || continue
+    n="${f##*/}"
+    [ "$((10#${n%%_*}))" -le "$((10#$last))" ] && printf '%s\n' "${n%.php}"
+  done
+  return 0
+}
+columns() {
+  db_php '$r = $db->query("SELECT CONCAT(table_name, \".\", column_name) FROM information_schema.columns WHERE table_schema = DATABASE()");
+    if (!$r) exit(1); while ($row = $r->fetch_row()) echo "column ", $row[0], "\n";' | LC_ALL=C sort
+}
 fetch_url() { curl -fsS --retry 3 --retry-delay 3 --retry-connrefused "$@"; }
 log_state() { for f in "$LOG_DIR"/*error*.log; do [ -f "$f" ] && printf '%s %s\n' "$f" "$(wc -c < "$f" | tr -d ' ')"; done; return 0; }
 
@@ -94,7 +115,7 @@ $logs"
     git fetch -q --no-tags "$bundle" refs/release/candidate
     rm -f "$bundle"
     git cat-file -e "$1^{commit}" ;;
-  applied) : ;;  # no migration ledger: database changes are not released by this pipeline
+  applied) applied_versions ;;
   backup)  # <upload url>: dump, check, copy off the host, keep nothing here
     mkdir -p "$WORK_DIR"
     out="$(mktemp "$WORK_DIR/db.XXXXXX")"
@@ -124,8 +145,10 @@ $logs"
     fetch_url --max-time 900 -o /dev/null -T "$out" "$1"
     echo "$(sha256sum "$out" | cut -d' ' -f1) $(wc -c < "$out" | tr -d ' ')" ;;
   install)  # <sha> <attempt> <allowed|-> [migrations]: safe to send twice
-    sha="$1"; attempt="$2"; shift 3
-    [ "$#" -eq 0 ] || { echo "database changes are not released by this pipeline" >&2; exit 1; }
+    sha="$1"; attempt="$2"; loss="$3"; shift 3
+    for version in "$@"; do
+      [[ "$version" =~ ^[0-9]{3}_[A-Za-z0-9_]+$ ]] || { echo "not a migration name: $version" >&2; exit 1; }
+    done
     mkdir -p "$WORK_DIR/attempted"
     exec 9> "$WORK_DIR/$DEPLOY_ENV.lock"
     flock -w 900 9 || { echo "another install is still running" >&2; exit 1; }
@@ -133,7 +156,26 @@ $logs"
       log_state > "$WORK_DIR/$DEPLOY_ENV.logstate"
       : > "$WORK_DIR/attempted/$DEPLOY_ENV.$attempt"
     fi
-    move "$sha" ;;
+    move "$sha"
+    [ "$#" -gt 0 ] || exit 0
+    [ -f scripts/run_migrations.php ] || { echo "this release has no scripts/run_migrations.php to run its migrations" >&2; exit 1; }
+    done_already="$(applied_versions)"
+    before="$(columns)"
+    for version in "$@"; do
+      [[ "$version" =~ ^[0-9]{3}_[A-Za-z0-9_]+$ ]] || { echo "not a migration name: $version" >&2; exit 1; }
+      if grep -qxF "$version" <<< "$done_already"; then continue; fi
+      # A migration that started and did not finish is never run again by this release.
+      marker="$WORK_DIR/attempted/$DEPLOY_ENV.$attempt.$version"
+      [ ! -e "$marker" ] || { echo "migration $version already ran partway in this release" >&2; exit 1; }
+      : > "$marker"
+      TARGET_REF="$sha" app_php scripts/run_migrations.php "$version" >&2
+      grep -qxF "$version" <<< "$(applied_versions)" || { echo "migration $version did not record itself as applied" >&2; exit 1; }
+    done
+    lost="$(LC_ALL=C comm -23 <(printf '%s\n' "$before") <(columns))"
+    if [ -n "$lost" ]; then
+      printf 'removed by migration:\n%s\n' "$(head -n 40 <<< "$lost")"
+      [ "$loss" = allowed ] || { echo "a migration not disclosed as destructive removed schema" >&2; exit 1; }
+    fi ;;
   healthy)
     body="$(fetch_url --max-time 20 "$HEALTH_URL")"
     [ -n "$body" ] || { echo "empty home page" >&2; exit 1; }
