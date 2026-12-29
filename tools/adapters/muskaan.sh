@@ -74,11 +74,12 @@ move() {  # <sha>: update only the paths that differ; local changes in them make
 }
 applied_versions() {  # names of the migrations the database has recorded in release_migrations
   # A database that was never baselined has no such table: nothing is recorded as applied, so a release
-  # without migrations still goes ahead, and one with migrations is refused at install.
+  # without migrations still goes ahead, and one with migrations is refused at install. A migration the
+  # owner recorded as skipped is not applied, so it is not listed; the runner refuses to run it.
   db_php '$r = $db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = \"release_migrations\"");
     if (!$r) exit(1);
     if ((int) $r->fetch_row()[0] > 0) {
-      $r = $db->query("SELECT name FROM release_migrations ORDER BY name"); if (!$r) exit(1);
+      $r = $db->query("SELECT name FROM release_migrations WHERE how <> \"skipped\" ORDER BY name"); if (!$r) exit(1);
       while ($row = $r->fetch_row()) echo $row[0], "\n";
     }'
 }

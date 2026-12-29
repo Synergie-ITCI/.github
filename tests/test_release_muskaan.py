@@ -174,6 +174,7 @@ class MuskaanHostScriptTests(Repository):
         self.assertIn("release_migrations", text)
         self.assertIn("must be baselined by the owner first", text)
         self.assertNotIn("FROM migrations", text)
+        self.assertIn('how <> \\"skipped\\"', text)
         self.assertLess(text.index("have_record ||"), text.index('app_php scripts/run_migrations.php'))
 
     def test_a_migration_needs_the_applications_runner(self):
