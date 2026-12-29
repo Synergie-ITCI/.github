@@ -54,12 +54,48 @@ class TelemedicineStagingAssetContractTests(unittest.TestCase):
 
     def test_exact_development_to_staging_promotion_only(self):
         promotion = self.source()
-        promotion.update(pr_number=91, base_ref=contract.PROMOTION_BASE_REF,
+        promotion.update(pr_number=contract.PROMOTION_PR, base_ref=contract.PROMOTION_BASE_REF,
                          base_sha=contract.PROMOTION_BASE_SHA,
-                         head_ref=contract.PROMOTION_HEAD_REF, head_sha="1" * 40)
+                         head_ref=contract.PROMOTION_HEAD_REF, head_sha="1" * 40,
+                         changed_files=list(contract.PROMOTION_FILES),
+                         file_digests=dict(contract.PROMOTION_FILES))
         self.assertEqual(contract.verify(**promotion), [])
         promotion["base_sha"] = "2" * 40
         self.assertTrue(contract.verify(**promotion))
+
+    def test_exact_one_file_staging_correction_only(self):
+        correction = self.source()
+        correction.update(pr_number=contract.CORRECTION_PR,
+                          base_sha=contract.CORRECTION_BASE_SHA,
+                          head_ref=contract.CORRECTION_HEAD_REF,
+                          head_sha=contract.CORRECTION_HEAD_SHA,
+                          changed_files=list(contract.CORRECTION_FILES),
+                          file_digests=dict(contract.CORRECTION_FILES))
+        self.assertEqual(contract.verify(**correction), [])
+        for key, value in (("head_sha", "0" * 40), ("base_sha", "0" * 40),
+                           ("repository", "Synergie-ITCI/other-application"),
+                           ("staging_workflow_safe", False)):
+            with self.subTest(key=key):
+                self.assertTrue(contract.verify(**dict(correction, **{key: value})))
+        altered = dict(correction, file_digests={contract.WORKFLOW: "0" * 64})
+        self.assertTrue(contract.verify(**altered))
+        altered = dict(correction, changed_files=[contract.WORKFLOW, ".github/workflows/production-deploy.yml"])
+        self.assertTrue(contract.verify(**altered))
+
+    def test_promotion_rejects_altered_assets_and_production_workflow(self):
+        promotion = self.source()
+        promotion.update(pr_number=contract.PROMOTION_PR, base_ref=contract.PROMOTION_BASE_REF,
+                         base_sha=contract.PROMOTION_BASE_SHA,
+                         head_ref=contract.PROMOTION_HEAD_REF, head_sha="1" * 40,
+                         changed_files=list(contract.PROMOTION_FILES),
+                         file_digests=dict(contract.PROMOTION_FILES))
+        altered = dict(promotion, file_digests=dict(promotion["file_digests"]))
+        altered["file_digests"][contract.WORKFLOW] = "0" * 64
+        self.assertTrue(contract.verify(**altered))
+        altered = dict(promotion, changed_files=promotion["changed_files"] +
+                       [".github/workflows/production-deploy.yml"])
+        self.assertTrue(contract.verify(**altered))
+        self.assertTrue(contract.verify(**dict(promotion, pr_number=92)))
 
     def test_deployment_gate_keeps_other_repositories_on_existing_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -98,6 +134,26 @@ class TelemedicineStagingAssetContractTests(unittest.TestCase):
                   mock.patch.object(engine, "baseline_active", return_value=False)):
                 result = engine.gate_deployment_safety(ctx, {})[0]
                 self.assertEqual(result.status, "FAIL")
+
+    def test_deployment_gate_accepts_only_reviewed_correction_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / contract.WORKFLOW
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("on:\n  push:\n    branches:\n      - staging\n"
+                                "jobs:\n  stage:\n    environment: staging\n")
+            ctx = SimpleNamespace(
+                repo=root, policy={}, config={}, base_ref=contract.SOURCE_BASE_REF,
+                head_ref=contract.CORRECTION_HEAD_REF,
+                changed_files=[contract.WORKFLOW],
+                event={"pull_request": {"number": contract.CORRECTION_PR,
+                                        "base": {"sha": contract.CORRECTION_BASE_SHA},
+                                        "head": {"sha": contract.CORRECTION_HEAD_SHA}}},
+            )
+            with (mock.patch.object(engine, "resolve_repository_name", return_value=contract.REPOSITORY),
+                  mock.patch.object(engine, "baseline_active", return_value=False),
+                  mock.patch.object(engine, "tree_file_sha256", return_value=contract.CORRECTION_FILES[contract.WORKFLOW])):
+                self.assertEqual(engine.gate_deployment_safety(ctx, {})[0].status, "WARNING")
 
 
 if __name__ == "__main__":
