@@ -1,13 +1,15 @@
 """Muskaan adapter, repository side: what a change means for this application.
 
-The server side is muskaan.sh. Muskaan uses CodeIgniter migrations: one PHP class per
-file in application/migrations/, numbered NNN_name.php, applied in order, with the last
-applied number kept in the database table `migrations`. The release runs a new
-migration only through the application's own `scripts/run_migrations.php <NNN_name>`,
-once, after a verified backup, and only if the file matches this contract:
+The server side is muskaan.sh. Muskaan uses CodeIgniter-style PHP migrations, one class per
+file in application/migrations/, named NNN_name.php. The databases did not receive them in one
+numbered sequence, so the release does not use CodeIgniter's version number: each applied
+migration is recorded by name and file digest in the table `release_migrations` (created and
+baselined once per database by the owner). The release runs a new migration only through the
+application's `scripts/run_migrations.php <NNN_name>`, once, after a verified backup, and only
+if the file matches this contract:
 
 * added, never edited (an edit to an existing migration is always refused);
-* named NNN_name.php with the next unused number, no gaps;
+* named NNN_name.php;
 * any database call that is not a plain read, table/column/index creation or insert,
   and any code that reaches outside the database, is disclosed as a risk the approval
   must accept (rolling code back never undoes it).
