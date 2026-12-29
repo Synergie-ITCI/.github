@@ -72,18 +72,18 @@ move() {  # <sha>: update only the paths that differ; local changes in them make
   (umask 002; git read-tree -m -u "$from" "$1")  # new files stay readable by the web server
   git reset -q --soft "$1"
 }
-applied_versions() {  # names of the migration files the database has applied, from CodeIgniter's own record
-  local last
-  last="$(db_php '$r = $db->query("SELECT version FROM migrations LIMIT 1"); if (!$r) exit(1);
-    $row = $r->fetch_row(); echo (int) ($row ? $row[0] : 0), "\n";')" || return 1
-  [[ "$last" =~ ^[0-9]{1,6}$ ]] || { echo "the migration record could not be read" >&2; return 1; }
-  local f n
-  for f in application/migrations/[0-9][0-9][0-9]_*.php; do
-    [ -f "$f" ] || continue
-    n="${f##*/}"
-    [ "$((10#${n%%_*}))" -le "$((10#$last))" ] && printf '%s\n' "${n%.php}"
-  done
-  return 0
+applied_versions() {  # names of the migrations the database has recorded in release_migrations
+  # A database that was never baselined has no such table: nothing is recorded as applied, so a release
+  # without migrations still goes ahead, and one with migrations is refused at install.
+  db_php '$r = $db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = \"release_migrations\"");
+    if (!$r) exit(1);
+    if ((int) $r->fetch_row()[0] > 0) {
+      $r = $db->query("SELECT name FROM release_migrations ORDER BY name"); if (!$r) exit(1);
+      while ($row = $r->fetch_row()) echo $row[0], "\n";
+    }'
+}
+have_record() {
+  [ "$(db_php '$r = $db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = \"release_migrations\""); if (!$r) exit(1); echo (int) $r->fetch_row()[0], "\n";')" = 1 ]
 }
 columns() {
   db_php '$r = $db->query("SELECT CONCAT(table_name, \".\", column_name) FROM information_schema.columns WHERE table_schema = DATABASE()");
@@ -159,6 +159,7 @@ $logs"
     move "$sha"
     [ "$#" -gt 0 ] || exit 0
     [ -f scripts/run_migrations.php ] || { echo "this release has no scripts/run_migrations.php to run its migrations" >&2; exit 1; }
+    have_record || { echo "this database has no migration record (release_migrations): it must be baselined by the owner first" >&2; exit 1; }
     done_already="$(applied_versions)"
     before="$(columns)"
     for version in "$@"; do

@@ -169,6 +169,13 @@ class MuskaanHostScriptTests(Repository):
         self.git("config", "--unset-all", "release.applicationWritten")
         self.assertNotEqual(self.host("preflight").returncode, 0)
 
+    def test_a_database_without_a_migration_record_is_refused_before_anything_runs(self):
+        text = SCRIPT.read_text()
+        self.assertIn("release_migrations", text)
+        self.assertIn("must be baselined by the owner first", text)
+        self.assertNotIn("FROM migrations", text)
+        self.assertLess(text.index("have_record ||"), text.index('app_php scripts/run_migrations.php'))
+
     def test_a_migration_needs_the_applications_runner(self):
         done = self.host("install", self.second, "a1", "-", "014_x")
         self.assertNotEqual(done.returncode, 0)
