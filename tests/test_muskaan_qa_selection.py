@@ -16,8 +16,8 @@ class MuskaanQaSelectionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "policy/framework-releases.json").read_text())
         with patch("release_pin.verify_bound_release") as verify:
             release, entry = resolve_consumer_release(manifest, "Synergie-ITCI/muskaan")
-        self.assertEqual(release, "pr-qa-v1-rc549")
-        self.assertEqual(entry, {"commit": "f122b448fd3173fc4b3354b568013e22bddd06d6"})
+        self.assertEqual(release, "pr-qa-v1-rc603")
+        self.assertEqual(entry, {"commit": "e3a0db5efb58e168ebc64bf94c8d23e8fb7f2983"})
         verify.assert_called_once()
         self.assertEqual(verify.call_args.args[:2], (release, entry["commit"]))
 
