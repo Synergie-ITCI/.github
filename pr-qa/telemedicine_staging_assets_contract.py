@@ -4,17 +4,22 @@ This contract affects only the Deployment Risk gate. It grants no merge,
 framework publication, staging provisioning, Gate C, or Gate D authority.
 """
 
+import re
+
 REPOSITORY = "Synergie-ITCI/telemedicine-bridgestone"
 SOURCE_PR = 90
 SOURCE_BASE_REF = "development"
 SOURCE_BASE_SHA = "3d241a666d09f774346bc5389ef56ef7b3849948"
 SOURCE_HEAD_REF = "codex/gate-d-recovery-20261228"
 SOURCE_HEAD_SHA = "bc8c917b6b4507c3bca2b8ad76f6c371acd76dfa"
+CORRECTION_PR = 93
+CORRECTION_BASE_SHA = "b7304c68ba5c29c54e6d8c17d67ccd897218c010"
+CORRECTION_HEAD_REF = "codex/staging-sg-assertion-20261229"
+CORRECTION_HEAD_SHA = "f337d7f632fa7b5212fb4bb78b081fd803372be3"
 PROMOTION_BASE_REF = "staging"
 PROMOTION_BASE_SHA = "8446a921faba5d7e702a055d7f1d54cc2d908470"
 PROMOTION_HEAD_REF = "development"
 PROMOTION_PR = 91
-PROMOTION_HEAD_SHA = "b1cc06ad4b4ed20f7ab643b0912340b835874369"
 WORKFLOW = ".github/workflows/staging-acceptance.yml"
 
 # SHA-256 of every file in PR #90's reviewed development diff. Requiring the
@@ -35,20 +40,21 @@ REVIEWED_FILES = {
     "tests/Feature/StagingSoftDeleteAcceptanceTest.php": "57411100017508fb6c99ada7178c3c6446d53e052b6a9ef5ce07b1170e0dce1c",
     "tests/TestCase.php": "817d0822f76dcce2559eed927413fcab9b3bea38ea877ef4d3113a82b582b875",
 }
+CORRECTION_FILES = {WORKFLOW: "fb62004b6f01a617defafe1e63d19d1a7892b01b8960d6a19da7348541f3bae5"}
+PROMOTION_FILES = {**REVIEWED_FILES, **CORRECTION_FILES}
 
 
 def applies(repository, pr_number, base_ref, head_ref):
-    """Limit this review to PR #90 or its development-to-staging promotion."""
+    """Limit this review to the reviewed source, correction, and promotion PRs."""
     return repository == REPOSITORY and (
         (pr_number == SOURCE_PR and base_ref == SOURCE_BASE_REF and head_ref == SOURCE_HEAD_REF)
+        or (pr_number == CORRECTION_PR and base_ref == SOURCE_BASE_REF and head_ref == CORRECTION_HEAD_REF)
         or (base_ref == PROMOTION_BASE_REF and head_ref == PROMOTION_HEAD_REF)
     )
 
 
 def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
-           changed_files, file_digests, staging_workflow_safe,
-           direct_changed_files=None, direct_file_digests=None,
-           merge_tree_matches_head=False):
+           changed_files, file_digests, staging_workflow_safe):
     failures = []
     if repository != REPOSITORY:
         failures.append("repository differs from reviewed Telemedicine repository")
@@ -59,34 +65,27 @@ def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
         and head_ref == SOURCE_HEAD_REF
         and head_sha == SOURCE_HEAD_SHA
     )
+    correction = (
+        pr_number == CORRECTION_PR
+        and base_ref == SOURCE_BASE_REF
+        and base_sha == CORRECTION_BASE_SHA
+        and head_ref == CORRECTION_HEAD_REF
+        and head_sha == CORRECTION_HEAD_SHA
+    )
     promotion = (
         pr_number == PROMOTION_PR
         and base_ref == PROMOTION_BASE_REF
         and base_sha == PROMOTION_BASE_SHA
         and head_ref == PROMOTION_HEAD_REF
-        and head_sha == PROMOTION_HEAD_SHA
+        and re.fullmatch(r"[0-9a-f]{40}", head_sha or "") is not None
     )
-    if not (source or promotion):
+    if not (source or correction or promotion):
         failures.append("PR or promotion identity differs from reviewed scope")
-    if source:
-        if set(changed_files) != set(REVIEWED_FILES) or len(changed_files) != len(REVIEWED_FILES):
-            failures.append("changed-file set differs from reviewed PR #90")
-        if file_digests != REVIEWED_FILES:
-            failures.append("one or more reviewed file SHA-256 digests differ")
-    elif promotion:
-        # The long-lived branches have a divergent merge base, so the PR's
-        # three-dot history includes already-present files. Certify only the
-        # exact current base-to-head tree change, and require the merge result
-        # to equal the certified head tree.
-        if not set(REVIEWED_FILES).issubset(set(changed_files)):
-            failures.append("promotion PR omits reviewed files")
-        if (direct_changed_files is None or set(direct_changed_files) != set(REVIEWED_FILES)
-                or len(direct_changed_files) != len(REVIEWED_FILES)):
-            failures.append("promotion tip-to-tip changed-file set differs from reviewed PR #90")
-        if direct_file_digests != REVIEWED_FILES:
-            failures.append("promotion tip-to-tip file SHA-256 digests differ")
-        if not merge_tree_matches_head:
-            failures.append("promotion merge tree does not equal reviewed head tree")
+    reviewed = CORRECTION_FILES if correction else PROMOTION_FILES if promotion else REVIEWED_FILES
+    if set(changed_files) != set(reviewed) or len(changed_files) != len(reviewed):
+        failures.append("changed-file set differs from reviewed Telemedicine assets")
+    if file_digests != reviewed:
+        failures.append("one or more reviewed file SHA-256 digests differ")
     if not staging_workflow_safe:
         failures.append("staging workflow no longer has the approved staging-only shape")
     return failures

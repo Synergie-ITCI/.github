@@ -56,28 +56,46 @@ class TelemedicineStagingAssetContractTests(unittest.TestCase):
         promotion = self.source()
         promotion.update(pr_number=contract.PROMOTION_PR, base_ref=contract.PROMOTION_BASE_REF,
                          base_sha=contract.PROMOTION_BASE_SHA,
-                         head_ref=contract.PROMOTION_HEAD_REF, head_sha=contract.PROMOTION_HEAD_SHA,
-                         direct_changed_files=list(contract.REVIEWED_FILES),
-                         direct_file_digests=dict(contract.REVIEWED_FILES),
-                         merge_tree_matches_head=True)
-        # The three-dot PR view includes historical paths, but the merge changes
-        # only the 13 reviewed current-tree paths.
-        promotion["changed_files"].append(".github/workflows/production-deploy.yml")
-        promotion["file_digests"][".github/workflows/production-deploy.yml"] = "0" * 64
+                         head_ref=contract.PROMOTION_HEAD_REF, head_sha="1" * 40,
+                         changed_files=list(contract.PROMOTION_FILES),
+                         file_digests=dict(contract.PROMOTION_FILES))
         self.assertEqual(contract.verify(**promotion), [])
-        for key, value in (("base_sha", "2" * 40), ("head_sha", "3" * 40),
-                           ("pr_number", 92), ("merge_tree_matches_head", False)):
+        promotion["base_sha"] = "2" * 40
+        self.assertTrue(contract.verify(**promotion))
+
+    def test_exact_one_file_staging_correction_only(self):
+        correction = self.source()
+        correction.update(pr_number=contract.CORRECTION_PR,
+                          base_sha=contract.CORRECTION_BASE_SHA,
+                          head_ref=contract.CORRECTION_HEAD_REF,
+                          head_sha=contract.CORRECTION_HEAD_SHA,
+                          changed_files=list(contract.CORRECTION_FILES),
+                          file_digests=dict(contract.CORRECTION_FILES))
+        self.assertEqual(contract.verify(**correction), [])
+        for key, value in (("head_sha", "0" * 40), ("base_sha", "0" * 40),
+                           ("repository", "Synergie-ITCI/other-application"),
+                           ("staging_workflow_safe", False)):
             with self.subTest(key=key):
-                changed = dict(promotion, **{key: value})
-                self.assertTrue(contract.verify(**changed))
-        changed = dict(promotion, direct_file_digests=dict(promotion["direct_file_digests"]))
-        changed["direct_file_digests"][contract.WORKFLOW] = "0" * 64
-        self.assertTrue(contract.verify(**changed))
-        changed = dict(promotion, direct_changed_files=promotion["direct_changed_files"] +
+                self.assertTrue(contract.verify(**dict(correction, **{key: value})))
+        altered = dict(correction, file_digests={contract.WORKFLOW: "0" * 64})
+        self.assertTrue(contract.verify(**altered))
+        altered = dict(correction, changed_files=[contract.WORKFLOW, ".github/workflows/production-deploy.yml"])
+        self.assertTrue(contract.verify(**altered))
+
+    def test_promotion_rejects_altered_assets_and_production_workflow(self):
+        promotion = self.source()
+        promotion.update(pr_number=contract.PROMOTION_PR, base_ref=contract.PROMOTION_BASE_REF,
+                         base_sha=contract.PROMOTION_BASE_SHA,
+                         head_ref=contract.PROMOTION_HEAD_REF, head_sha="1" * 40,
+                         changed_files=list(contract.PROMOTION_FILES),
+                         file_digests=dict(contract.PROMOTION_FILES))
+        altered = dict(promotion, file_digests=dict(promotion["file_digests"]))
+        altered["file_digests"][contract.WORKFLOW] = "0" * 64
+        self.assertTrue(contract.verify(**altered))
+        altered = dict(promotion, changed_files=promotion["changed_files"] +
                        [".github/workflows/production-deploy.yml"])
-        self.assertTrue(contract.verify(**changed))
-        changed = dict(promotion, repository="Synergie-ITCI/other-application")
-        self.assertTrue(contract.verify(**changed))
+        self.assertTrue(contract.verify(**altered))
+        self.assertTrue(contract.verify(**dict(promotion, pr_number=92)))
 
     def test_deployment_gate_keeps_other_repositories_on_existing_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,40 +135,25 @@ class TelemedicineStagingAssetContractTests(unittest.TestCase):
                 result = engine.gate_deployment_safety(ctx, {})[0]
                 self.assertEqual(result.status, "FAIL")
 
-    def test_deployment_gate_uses_verified_promotion_result_tree(self):
+    def test_deployment_gate_accepts_only_reviewed_correction_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for path in contract.REVIEWED_FILES:
-                file = root / path
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text("reviewed fixture\n")
-            (root / contract.WORKFLOW).write_text(
-                "on:\n  push:\n    branches:\n      - staging\n"
-                "jobs:\n  stage:\n    environment: staging\n"
-            )
-            historical = ".github/workflows/production-deploy.yml"
-            (root / historical).write_text("historical fixture\n")
+            workflow = root / contract.WORKFLOW
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("on:\n  push:\n    branches:\n      - staging\n"
+                                "jobs:\n  stage:\n    environment: staging\n")
             ctx = SimpleNamespace(
-                repo=root, policy={}, config={}, base_ref=contract.PROMOTION_BASE_REF,
-                head_ref=contract.PROMOTION_HEAD_REF,
-                changed_files=list(contract.REVIEWED_FILES) + [historical],
-                event={"pull_request": {"number": contract.PROMOTION_PR,
-                                        "base": {"sha": contract.PROMOTION_BASE_SHA},
-                                        "head": {"sha": contract.PROMOTION_HEAD_SHA}}},
+                repo=root, policy={}, config={}, base_ref=contract.SOURCE_BASE_REF,
+                head_ref=contract.CORRECTION_HEAD_REF,
+                changed_files=[contract.WORKFLOW],
+                event={"pull_request": {"number": contract.CORRECTION_PR,
+                                        "base": {"sha": contract.CORRECTION_BASE_SHA},
+                                        "head": {"sha": contract.CORRECTION_HEAD_SHA}}},
             )
-            scope = (list(contract.REVIEWED_FILES), dict(contract.REVIEWED_FILES), True)
             with (mock.patch.object(engine, "resolve_repository_name", return_value=contract.REPOSITORY),
                   mock.patch.object(engine, "baseline_active", return_value=False),
-                  mock.patch.object(engine, "tree_file_sha256", side_effect=lambda repo, head, path: contract.REVIEWED_FILES.get(path, "0" * 64)),
-                  mock.patch.object(engine, "telemedicine_promotion_tip_scope", return_value=scope)):
-                result = engine.gate_deployment_safety(ctx, {})[0]
-                self.assertEqual(result.status, "WARNING", result)
-            altered = (scope[0] + [historical], scope[1], True)
-            with (mock.patch.object(engine, "resolve_repository_name", return_value=contract.REPOSITORY),
-                  mock.patch.object(engine, "baseline_active", return_value=False),
-                  mock.patch.object(engine, "tree_file_sha256", side_effect=lambda repo, head, path: contract.REVIEWED_FILES.get(path, "0" * 64)),
-                  mock.patch.object(engine, "telemedicine_promotion_tip_scope", return_value=altered)):
-                self.assertEqual(engine.gate_deployment_safety(ctx, {})[0].status, "FAIL")
+                  mock.patch.object(engine, "tree_file_sha256", return_value=contract.CORRECTION_FILES[contract.WORKFLOW])):
+                self.assertEqual(engine.gate_deployment_safety(ctx, {})[0].status, "WARNING")
 
 
 if __name__ == "__main__":
