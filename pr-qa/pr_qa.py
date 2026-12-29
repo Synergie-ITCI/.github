@@ -4526,6 +4526,17 @@ def verify_datamatics_gate_d_pipeline(repo: Path, changed: list[str]) -> list[st
     return failures
 
 
+def telemedicine_promotion_tip_scope(repo: Path, base_sha: str, head_sha: str) -> tuple[list[str], dict[str, str], bool]:
+    """Certify the resulting content when long-lived promotion histories diverge."""
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha or "") for sha in (base_sha, head_sha)):
+        return [], {}, False
+    direct_files = git_lines(repo, ["diff", "--name-only", "--diff-filter=ACMRTUXB", f"{base_sha}..{head_sha}"])
+    direct_digests = {path: tree_file_sha256(repo, head_sha, path) for path in direct_files}
+    merged_tree = run_git(repo, ["merge-tree", "--write-tree", base_sha, head_sha]).strip()
+    head_tree = run_git(repo, ["rev-parse", f"{head_sha}^{{tree}}"]).strip()
+    return direct_files, direct_digests, bool(re.fullmatch(r"[0-9a-f]{40}", merged_tree) and merged_tree == head_tree)
+
+
 def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[CheckResult]:
     deployment_patterns = [
         ".github/workflows/**",
@@ -5033,11 +5044,19 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
             path: tree_file_sha256(ctx.repo, head_sha, path)
             for path in ctx.changed_files if (ctx.repo / path).is_file()
         }
+        direct_files = None
+        direct_digests = None
+        merge_tree_matches_head = False
+        if ctx.base_ref == "staging" and ctx.head_ref == "development":
+            direct_files, direct_digests, merge_tree_matches_head = telemedicine_promotion_tip_scope(
+                ctx.repo, base_sha, head_sha,
+            )
         workflow = read_text(ctx.repo / TELEMEDICINE_STAGING_WORKFLOW)
         failures = verify_telemedicine_staging_assets(
             repository, pr_number, ctx.base_ref, base_sha, ctx.head_ref, head_sha,
             ctx.changed_files, digests,
             bool(staging_only_workflow_details(TELEMEDICINE_STAGING_WORKFLOW, workflow)),
+            direct_files, direct_digests, merge_tree_matches_head,
         )
         if failures:
             return [failed("Deployment Risk", None,

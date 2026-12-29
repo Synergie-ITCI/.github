@@ -4,8 +4,6 @@ This contract affects only the Deployment Risk gate. It grants no merge,
 framework publication, staging provisioning, Gate C, or Gate D authority.
 """
 
-import re
-
 REPOSITORY = "Synergie-ITCI/telemedicine-bridgestone"
 SOURCE_PR = 90
 SOURCE_BASE_REF = "development"
@@ -15,6 +13,8 @@ SOURCE_HEAD_SHA = "bc8c917b6b4507c3bca2b8ad76f6c371acd76dfa"
 PROMOTION_BASE_REF = "staging"
 PROMOTION_BASE_SHA = "8446a921faba5d7e702a055d7f1d54cc2d908470"
 PROMOTION_HEAD_REF = "development"
+PROMOTION_PR = 91
+PROMOTION_HEAD_SHA = "b1cc06ad4b4ed20f7ab643b0912340b835874369"
 WORKFLOW = ".github/workflows/staging-acceptance.yml"
 
 # SHA-256 of every file in PR #90's reviewed development diff. Requiring the
@@ -46,7 +46,9 @@ def applies(repository, pr_number, base_ref, head_ref):
 
 
 def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
-           changed_files, file_digests, staging_workflow_safe):
+           changed_files, file_digests, staging_workflow_safe,
+           direct_changed_files=None, direct_file_digests=None,
+           merge_tree_matches_head=False):
     failures = []
     if repository != REPOSITORY:
         failures.append("repository differs from reviewed Telemedicine repository")
@@ -58,17 +60,33 @@ def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
         and head_sha == SOURCE_HEAD_SHA
     )
     promotion = (
-        base_ref == PROMOTION_BASE_REF
+        pr_number == PROMOTION_PR
+        and base_ref == PROMOTION_BASE_REF
         and base_sha == PROMOTION_BASE_SHA
         and head_ref == PROMOTION_HEAD_REF
-        and re.fullmatch(r"[0-9a-f]{40}", head_sha or "") is not None
+        and head_sha == PROMOTION_HEAD_SHA
     )
     if not (source or promotion):
         failures.append("PR or promotion identity differs from reviewed scope")
-    if set(changed_files) != set(REVIEWED_FILES) or len(changed_files) != len(REVIEWED_FILES):
-        failures.append("changed-file set differs from reviewed PR #90")
-    if file_digests != REVIEWED_FILES:
-        failures.append("one or more reviewed file SHA-256 digests differ")
+    if source:
+        if set(changed_files) != set(REVIEWED_FILES) or len(changed_files) != len(REVIEWED_FILES):
+            failures.append("changed-file set differs from reviewed PR #90")
+        if file_digests != REVIEWED_FILES:
+            failures.append("one or more reviewed file SHA-256 digests differ")
+    elif promotion:
+        # The long-lived branches have a divergent merge base, so the PR's
+        # three-dot history includes already-present files. Certify only the
+        # exact current base-to-head tree change, and require the merge result
+        # to equal the certified head tree.
+        if not set(REVIEWED_FILES).issubset(set(changed_files)):
+            failures.append("promotion PR omits reviewed files")
+        if (direct_changed_files is None or set(direct_changed_files) != set(REVIEWED_FILES)
+                or len(direct_changed_files) != len(REVIEWED_FILES)):
+            failures.append("promotion tip-to-tip changed-file set differs from reviewed PR #90")
+        if direct_file_digests != REVIEWED_FILES:
+            failures.append("promotion tip-to-tip file SHA-256 digests differ")
+        if not merge_tree_matches_head:
+            failures.append("promotion merge tree does not equal reviewed head tree")
     if not staging_workflow_safe:
         failures.append("staging workflow no longer has the approved staging-only shape")
     return failures
