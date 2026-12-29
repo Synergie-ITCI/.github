@@ -9,6 +9,7 @@
       "Synergie-ITCI/bridgestone.synergieinsights.in": {"release": "pr-qa-v1-rc602", "commit": "0dbd26153c06f63766d3c1e34e1367acc9a377c6"},
       "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc552", "commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"},
       "Synergie-ITCI/muskaan": {"release": "pr-qa-v1-rc603", "commit": "e3a0db5efb58e168ebc64bf94c8d23e8fb7f2983"},
+      "Synergie-ITCI/telemedicine-bridgestone": {"release": "pr-qa-v1-rc604", "commit": "d14d6c539753fafe9deeec02e3f94c2b62314a75"},
       "Synergie-ITCI/Vlsipl": {"release": "pr-qa-v1-rc551", "commit": "4914aa368eb3211ce9a809e03a213673a79253ca"},
       "Synergie-ITCI/LoginSSO": {"release": "pr-qa-v1-rc554", "commit": "c063975e61df6e8f6612948078921d65921056d1"},
       "Synergie-ITCI/myscholar": {"release": "pr-qa-v1-rc592", "commit": "22df4420ddbbcad08782a3ed4afb2fdfc6efd539"}
