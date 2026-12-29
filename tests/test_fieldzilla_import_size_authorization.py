@@ -645,6 +645,11 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             if (row.get("repository") == "Synergie-ITCI/scholarship-ops-intelligence"
                     and row.get("pr_number") in (12, 13)):
                 current["governance"]["critical_infrastructure_paths"].remove(row)
+        # Bridgestone's reviewed per-site PHP settings file, pinned to exact bytes.
+        self.assertEqual(
+            current["verified_webserver_protections"].pop("Synergie-ITCI/bridgestone.synergieinsights.in"),
+            {"public/.user.ini": "f79d629cfa869a29f7fdc18827fa25889fad15c9d1d5a44a8c7e19f52c1a81eb"},
+        )
         self.assertEqual(current, previous)
 
         previous_sql = json.loads(subprocess.check_output(
