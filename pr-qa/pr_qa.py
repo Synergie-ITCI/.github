@@ -24,6 +24,11 @@ from typing import Any, Callable
 
 from adapters import ADAPTERS
 from scholarships_asset_preflight_contract import verify as verify_scholarships_asset_preflight
+from telemedicine_staging_assets_contract import (
+    WORKFLOW as TELEMEDICINE_STAGING_WORKFLOW,
+    applies as telemedicine_staging_assets_apply,
+    verify as verify_telemedicine_staging_assets,
+)
 from scholarships_gate_d_contract import MANIFEST as SCHOLARSHIPS_GATE_D_MANIFEST
 from scholarships_gate_d_contract import FIRST_CUTOVER_MANIFEST as SCHOLARSHIPS_FIRST_CUTOVER_MANIFEST
 from scholarships_gate_d_contract import CURRENT_RECOVERY_MANIFEST as SCHOLARSHIPS_CURRENT_RECOVERY_MANIFEST
@@ -5018,6 +5023,29 @@ def gate_deployment_safety(ctx: PRContext, git_context: dict[str, Any]) -> list[
                 (inherited + overlay)[:60],
             )
         ]
+    repository = resolve_repository_name(ctx)
+    pr_number = extract_pr_number(ctx.event)
+    if telemedicine_staging_assets_apply(repository, pr_number, ctx.base_ref, ctx.head_ref):
+        pull_request = ctx.event.get("pull_request", {}) or {}
+        head_sha = str((pull_request.get("head", {}) or {}).get("sha", ""))
+        base_sha = str((pull_request.get("base", {}) or {}).get("sha", ""))
+        digests = {
+            path: tree_file_sha256(ctx.repo, head_sha, path)
+            for path in ctx.changed_files if (ctx.repo / path).is_file()
+        }
+        workflow = read_text(ctx.repo / TELEMEDICINE_STAGING_WORKFLOW)
+        failures = verify_telemedicine_staging_assets(
+            repository, pr_number, ctx.base_ref, base_sha, ctx.head_ref, head_sha,
+            ctx.changed_files, digests,
+            bool(staging_only_workflow_details(TELEMEDICINE_STAGING_WORKFLOW, workflow)),
+        )
+        if failures:
+            return [failed("Deployment Risk", None,
+                           "Telemedicine staging assets differ from the exact reviewed scope.",
+                           failures, score=20)]
+        return [warning("Deployment Risk", None,
+                        "Exact Telemedicine staging assets reviewed; staging execution and all release gates remain separate.",
+                        [f"head={head_sha}", "staging=NOT_VERIFIED", "production=NOT_AUTHORIZED"])]
     safe_workflow_details, safe_workflow_paths = classify_safe_deployment_workflows(ctx, changed)
     if safe_workflow_paths:
         changed = [path for path in changed if path not in safe_workflow_paths]
