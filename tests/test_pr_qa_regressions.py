@@ -4867,6 +4867,29 @@ exit 0
         )
         self.assertIn("unexpected hidden file or directory `.htaccess`", report)
 
+    def test_bridgestone_upload_limits_pass_only_with_reviewed_bytes_in_that_repository(self) -> None:
+        repo, base = self.init_repo("bridgestone-upload-limits")
+        reviewed = (
+            "; Per-site PHP-FPM limits (shared host: do not raise these in the server-wide php.ini).\n"
+            "; Prescription uploads allow 10 files of 10 MB each in one request.\n"
+            "upload_max_filesize = 10M\n"
+            "post_max_size = 105M\n"
+        )
+        self.write(repo / "public" / ".user.ini", reviewed)
+        self.commit(repo, "fix: raise upload limits for one site")
+        finding = "unexpected hidden file or directory `.user.ini`"
+        bridgestone = "Synergie-ITCI/bridgestone.synergieinsights.in"
+
+        _, report, _, _ = self.run_engine_with_artifacts(repo, base, static_only=True, repository=bridgestone)
+        self.assertNotIn(finding, report)
+        _, report, _, _ = self.run_engine_with_artifacts(repo, base, static_only=True, repository="Synergie-ITCI/other-app")
+        self.assertIn(finding, report)
+
+        self.write(repo / "public" / ".user.ini", reviewed + "auto_prepend_file = /tmp/x.php\n")
+        self.commit(repo, "test: add an unreviewed directive")
+        _, report, _, _ = self.run_engine_with_artifacts(repo, base, static_only=True, repository=bridgestone)
+        self.assertIn(finding, report)
+
     def test_react_native_bootstrap_files_are_narrowly_allowed(self) -> None:
         repo, base = self.init_repo("react-native-bootstrap")
         self.write(
