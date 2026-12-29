@@ -762,6 +762,9 @@
     "Synergie-ITCI/datamatics": {
       "application/.htaccess": "7ea258b9d2ee9d9d1add5d857c40c531282057e83b875775f60845e38d79235e",
       "assets/uploads/.htaccess": "e5e0cc52689e84a9804461a54f6d5e898edadad616d454f3b7e5dd3892ae5ae9"
+    },
+    "Synergie-ITCI/bridgestone.synergieinsights.in": {
+      "public/.user.ini": "f79d629cfa869a29f7fdc18827fa25889fad15c9d1d5a44a8c7e19f52c1a81eb"
     }
   },
   "unresolved_historical_secret_exposures": [
