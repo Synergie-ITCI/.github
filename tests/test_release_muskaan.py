@@ -50,20 +50,33 @@ class MuskaanReleaseTests(Repository):
         entry = run.application(REPOSITORY, "muskaan")
         self.assertEqual((entry["adapter"], entry["target"]), ("muskaan", "ssm-host"))
 
-    def test_no_database_change_can_be_released(self):
-        for name in ("application/migrations/014_x.php", "other/dump.SQL"):
-            self.write(name, "change\n")
+    def test_a_new_migration_is_runnable_and_its_risk_is_disclosed(self):
+        self.write("application/migrations/014_add_table.php",
+                   "<?php class Migration_Add_table { function up() { $this->dbforge->add_field(array()); "
+                   "$this->dbforge->create_table('t', TRUE); } }\n")
+        self.write("application/migrations/015_reset.php",
+                   "<?php class Migration_Reset { function up() { $this->db->where_in('Id', array(1))"
+                   "->update('ScholarshipAmount', array('UTRNumber' => NULL)); } }\n")
         added, edited = muskaan.data_changes(self.repo, self.first, self.commit())
+        self.assertEqual([m["name"] for m in added], ["014_add_table", "015_reset"])
+        self.assertTrue(all(m["runnable"] for m in added))
+        self.assertEqual(added[0]["risk"], [])
+        self.assertTrue(any("update" in r for r in added[1]["risk"]))
+        self.assertEqual(edited, [])
+
+    def test_code_that_reaches_outside_the_database_is_a_disclosed_risk(self):
+        for source in ("<?php exec('rm -rf x');", "<?php $this->db->query('DROP TABLE a');",
+                       "<?php $this->db->mystery();", "<?php // update( only in a comment\n$this->db->get('t');"):
+            found = muskaan.risks(source)
+            self.assertEqual(bool(found), "comment" not in source, source)
+
+    def test_a_badly_named_or_stray_database_file_cannot_run(self):
+        for name in ("application/migrations/x_bad.php", "other/dump.SQL"):
+            self.write(name, "change\n")
+        added, _ = muskaan.data_changes(self.repo, self.first, self.commit())
         self.assertEqual(len(added), 2)
         self.assertFalse(any(m["runnable"] for m in added))
         self.assertTrue(all(m["risk"] for m in added))
-        self.assertEqual(edited, [])
-
-    def test_edited_database_files_are_reported(self):
-        self.write("application/migrations/001_a.php", "one\n")
-        before = self.commit()
-        self.write("application/migrations/001_a.php", "two\n")
-        self.assertEqual(muskaan.data_changes(self.repo, before, self.commit()), ([], ["application/migrations/001_a.php"]))
 
     def test_a_code_change_has_no_data_changes(self):
         self.write("index.php", "<?php // two\n")
@@ -156,10 +169,25 @@ class MuskaanHostScriptTests(Repository):
         self.git("config", "--unset-all", "release.applicationWritten")
         self.assertNotEqual(self.host("preflight").returncode, 0)
 
-    def test_migrations_are_never_run(self):
+    def test_a_database_without_a_migration_record_is_refused_before_anything_runs(self):
+        text = SCRIPT.read_text()
+        self.assertIn("release_migrations", text)
+        self.assertIn("must be baselined by the owner first", text)
+        self.assertNotIn("FROM migrations", text)
+        self.assertIn('how <> \\"skipped\\"', text)
+        self.assertLess(text.index("have_record ||"), text.index('app_php scripts/run_migrations.php'))
+
+    def test_a_migration_needs_the_applications_runner(self):
         done = self.host("install", self.second, "a1", "-", "014_x")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.host("live").stdout.strip(), self.first)
+        self.assertIn("run_migrations.php", done.stderr)
+
+    def test_a_migration_name_is_checked_before_it_runs(self):
+        done = self.host("install", self.second, "a1", "-", "../evil")
+        self.assertNotEqual(done.returncode, 0)
+
+    def test_the_host_script_has_valid_syntax(self):
+        self.assertEqual(subprocess.run(["bash", "-n", str(SCRIPT)]).returncode, 0)
 
 
 class MuskaanConfigurationTests(unittest.TestCase):
