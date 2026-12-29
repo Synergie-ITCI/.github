@@ -86,6 +86,15 @@ class ReleasePinTests(unittest.TestCase):
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
         verify.assert_called_once()
 
+    def test_bridgestone_uses_only_published_rc602(self):
+        repository = "Synergie-ITCI/bridgestone.synergieinsights.in"
+        selected = self.manifest["consumer_release_selection"]["repositories"][repository]
+        self.assertEqual(selected, {"release": "pr-qa-v1-rc602", "commit": "0dbd26153c06f63766d3c1e34e1367acc9a377c6"})
+        with patch("release_pin.verify_bound_release") as verify:
+            release, entry = resolve_consumer_release(self.manifest, repository)
+        self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
+        verify.assert_called_once()
+
     def test_csr_inherits_the_default_after_the_owner_adopted_rc598(self):
         selection = self.manifest["consumer_release_selection"]
         self.assertNotIn("Synergie-ITCI/csr-intelligence-engine", selection["repositories"])
