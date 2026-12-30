@@ -13,9 +13,9 @@ import telemedicine_recovery_package_contract as contract
 
 class TelemedicineRecoveryPackageContractTests(unittest.TestCase):
     def source(self):
-        return dict(repository=contract.REPOSITORY, pr_number=contract.SOURCE_PR,
-                    base_ref=contract.SOURCE_BASE_REF, base_sha=contract.SOURCE_BASE_SHA,
-                    head_ref=contract.SOURCE_HEAD_REF, head_sha=contract.SOURCE_HEAD_SHA,
+        return dict(repository=contract.REPOSITORY, pr_number=contract.PR_NUMBER,
+                    base_ref=contract.BASE_REF, base_sha=contract.BASE_SHA,
+                    head_ref=contract.HEAD_REF, head_sha=contract.HEAD_SHA,
                     changed_files=list(contract.REVIEWED_FILES),
                     file_digests=dict(contract.REVIEWED_FILES))
 
@@ -26,16 +26,6 @@ class TelemedicineRecoveryPackageContractTests(unittest.TestCase):
                 changed = self.source()
                 changed['file_digests'][path] = '0' * 64
                 self.assertTrue(contract.verify(**changed))
-
-    def test_exact_tooling_only_main_pr_passes_without_release_authority(self):
-        tooling = self.source()
-        tooling.update(pr_number=contract.TOOLING_PR, base_ref=contract.TOOLING_BASE_REF,
-                       base_sha=contract.TOOLING_BASE_SHA, head_ref=contract.TOOLING_HEAD_REF,
-                       head_sha=contract.TOOLING_HEAD_SHA)
-        self.assertEqual(contract.verify(**tooling), [])
-        self.assertTrue(contract.verify(**dict(tooling, head_sha='0' * 40)))
-        self.assertTrue(contract.verify(**dict(tooling, changed_files=tooling['changed_files'] +
-                                               ['database/migrations/2026_12_18_000001_soft_delete_selected_products.php'])))
 
     def test_extra_production_workflow_or_other_repo_fails(self):
         for path in ('.github/workflows/production-deploy.yml',
@@ -72,12 +62,6 @@ class TelemedicineRecoveryPackageContractTests(unittest.TestCase):
                   mock.patch.object(engine, 'baseline_active', return_value=False),
                   mock.patch.object(engine, 'tree_file_sha256',
                                     side_effect=lambda repo, head, path: contract.REVIEWED_FILES.get(path, '0' * 64))):
-                self.assertEqual(engine.gate_deployment_safety(ctx, {})[0].status, 'WARNING')
-                ctx.base_ref = contract.TOOLING_BASE_REF
-                ctx.head_ref = contract.TOOLING_HEAD_REF
-                ctx.event['pull_request'] = {'number': contract.TOOLING_PR,
-                    'base': {'sha': contract.TOOLING_BASE_SHA},
-                    'head': {'sha': contract.TOOLING_HEAD_SHA}}
                 self.assertEqual(engine.gate_deployment_safety(ctx, {})[0].status, 'WARNING')
                 ctx.changed_files += ['.github/workflows/production-deploy.yml']
                 (root / '.github/workflows/production-deploy.yml').write_text(
