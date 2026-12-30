@@ -1,14 +1,19 @@
-"""Exact reviewed Telemedicine recovery publication assets for PR #95.
+"""Exact reviewed Telemedicine recovery publication assets for PR #95 and tooling PR #96.
 
 Only Deployment Risk is classified; all other PR-QA, branch and release gates remain.
 """
 
 REPOSITORY = "Synergie-ITCI/telemedicine-bridgestone"
-PR_NUMBER = 95
-BASE_REF = "development"
-BASE_SHA = "16bb6399c7539a7dd63628bd7dd533439547065b"
-HEAD_REF = "codex/recovery-package-plan-20261229"
-HEAD_SHA = "5a210db0731646bf01ea3e275da91414ddf9e249"
+SOURCE_PR = 95
+SOURCE_BASE_REF = "development"
+SOURCE_BASE_SHA = "16bb6399c7539a7dd63628bd7dd533439547065b"
+SOURCE_HEAD_REF = "codex/recovery-package-plan-20261229"
+SOURCE_HEAD_SHA = "5a210db0731646bf01ea3e275da91414ddf9e249"
+TOOLING_PR = 96
+TOOLING_BASE_REF = "main"
+TOOLING_BASE_SHA = "af876e676ad9d1895108bd3c26c81f233ad84a6e"
+TOOLING_HEAD_REF = "codex/recovery-package-tooling-main-20261230"
+TOOLING_HEAD_SHA = "2b34f9df7128b339642b0d2a2e3d441eea856f2d"
 REVIEWED_FILES = {
     '.github/synergie-governance.yml': '06dc60b21a4c56f153ef6b249d66502fb65e70b208e80ed84275801a3dc1e6ca',
     '.github/workflows/recovery-package.yml': 'b2daadb29d3ba568fbcf9a36415daee86ba56719ea24ce63e56c3d2b7e9d0084',
@@ -30,8 +35,10 @@ REVIEWED_FILES = {
 
 
 def applies(repository, pr_number, base_ref, head_ref):
-    return (repository == REPOSITORY and pr_number == PR_NUMBER and
-            base_ref == BASE_REF and head_ref == HEAD_REF)
+    return repository == REPOSITORY and (
+        (pr_number == SOURCE_PR and base_ref == SOURCE_BASE_REF and head_ref == SOURCE_HEAD_REF)
+        or (pr_number == TOOLING_PR and base_ref == TOOLING_BASE_REF and head_ref == TOOLING_HEAD_REF)
+    )
 
 
 def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
@@ -39,8 +46,12 @@ def verify(repository, pr_number, base_ref, base_sha, head_ref, head_sha,
     failures = []
     if not applies(repository, pr_number, base_ref, head_ref):
         failures.append("repository, PR, or branch pair differs from reviewed scope")
-    if base_sha != BASE_SHA or head_sha != HEAD_SHA:
-        failures.append("base or head SHA differs from reviewed PR #95")
+    expected_pair = (
+        (SOURCE_BASE_SHA, SOURCE_HEAD_SHA) if pr_number == SOURCE_PR
+        else (TOOLING_BASE_SHA, TOOLING_HEAD_SHA)
+    )
+    if (base_sha, head_sha) != expected_pair:
+        failures.append("base or head SHA differs from reviewed PR #95/#96")
     if set(changed_files) != set(REVIEWED_FILES) or len(changed_files) != len(REVIEWED_FILES):
         failures.append("changed-file set differs from reviewed recovery assets")
     if file_digests != REVIEWED_FILES:
