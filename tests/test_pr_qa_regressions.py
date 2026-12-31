@@ -5492,6 +5492,92 @@ exit 0
         self.assertEqual(report_json["summary"]["gate_statuses"]["Protected Resources"], "WARNING")
         self.assertIn("Canonical fresh PR-QA onboarding matched the authoritative central templates", report)
 
+    def test_canonical_fresh_onboarding_generated_four_files(self) -> None:
+        import runpy
+
+        repo, base = self.init_fresh_onboarding_repo("fresh-four")
+        install = runpy.run_path(str(ROOT / "tools/onboard_repo.py"))["install_bootstrap_files"]
+        self.assertEqual(set(install(repo, "development")), {
+            ".github/workflows/pr-qa.yml", ".github/pull_request_template.md", "AGENTS.md", "CLAUDE.md",
+        })
+        self.commit(repo, "chore(governance): onboard central PR QA")
+        code, report, machine, _ = self.run_engine_with_artifacts(
+            repo, base, static_only=True, base_ref="development", head_ref="chore/governance-onboarding",
+        )
+        self.assertEqual(code, 0, report)
+        self.assert_fresh_onboarding_warning(machine, report)
+
+    def test_fresh_onboarding_four_files_rejects_ignored_gitlink_change(self) -> None:
+        import runpy
+
+        repo, first = self.init_fresh_onboarding_repo("four-ignored-gitlink", {
+            ".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n',
+        })
+        # Two real local commit objects, without fetching or initializing a submodule.
+        self.git(repo, "update-index", "--add", "--cacheinfo", f"160000,{first},lib")
+        self.git(repo, "commit", "-qm", "chore: baseline with gitlink")
+        base = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        install = runpy.run_path(str(ROOT / "tools/onboard_repo.py"))["install_bootstrap_files"]
+        paths = install(repo, "development")
+        self.git(repo, "add", "--", *paths)
+        self.git(repo, "update-index", "--cacheinfo", f"160000,{base},lib")
+        self.git(repo, "commit", "-qm", "chore: onboard with changed gitlink")
+
+        self.assertNotEqual(first, base)
+        for ref, oid in ((base, first), ("HEAD", base)):
+            self.assertEqual(self.git(repo, "ls-tree", ref, "--", "lib").stdout.strip(),
+                             f"160000 commit {oid}\tlib")
+        visible = self.git(repo, "diff", "--no-renames", "--name-only", base, "HEAD", "--")
+        self.assertEqual(set(visible.stdout.splitlines()), set(paths))
+        code, report, machine, _ = self.run_engine_with_artifacts(
+            repo, base, static_only=True, base_ref="development", head_ref="chore/governance-onboarding",
+        )
+        self.assertNotEqual(code, 0, report)
+        self.assertEqual(machine["summary"]["gate_statuses"]["Protected Resources"], "FAIL")
+        self.assertIn("Protected resources changed but base-branch CODEOWNERS was not found", report)
+
+    def test_fresh_onboarding_four_files_requires_exact_additions(self) -> None:
+        import runpy
+
+        engine = load_engine_module()
+        install = runpy.run_path(str(ROOT / "tools/onboard_repo.py"))["install_bootstrap_files"]
+        caller, template = ".github/workflows/pr-qa.yml", ".github/pull_request_template.md"
+        protected = [caller, template]
+        files = protected + ["AGENTS.md", "CLAUDE.md"]
+        cases = [(op, path) for op in ("alter", "existing", "missing") for path in files]
+        cases += [("existing", path) for path in (*sorted(engine.CODEOWNERS_PATHS), ".github/pr-qa.yml")]
+        cases += [("extra", "unrelated.txt"), ("delete", "README.md"), ("mode", "AGENTS.md"),
+                  ("symlink", "CLAUDE.md"), ("crlf", caller), ("rename", "README.md")]
+        for i, (op, path) in enumerate(cases):
+            with self.subTest(op=op, path=path):
+                prior = {path: "existing\n"} if op == "existing" else {}
+                repo, base = self.init_fresh_onboarding_repo(f"four-{i}", prior)
+                if path == ".github/pr-qa.yml":
+                    self.git(repo, "update-ref", "refs/remotes/origin/development", base)
+                target = repo / path
+                if op == "existing" and path in files:
+                    target.unlink()
+                install(repo, "development")
+                if op in ("alter", "extra"):
+                    target.write_bytes((target.read_bytes() if target.exists() else b"") + b"extra\n")
+                elif op in ("missing", "delete"):
+                    target.unlink()
+                elif op == "rename":
+                    target.rename(repo / "moved.md")
+                elif op == "mode":
+                    target.chmod(0o755)
+                elif op == "symlink":
+                    target.unlink()
+                    target.symlink_to("AGENTS.md")
+                elif op == "crlf":
+                    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+                self.commit(repo, "chore: exercise onboarding boundary")
+                # Even a filtered inventory cannot hide another change from the tree check.
+                ctx = engine.PRContext(repo=repo, config={}, policy={}, changed_files=files,
+                                       base_ref="development", head_ref="chore/governance-onboarding")
+                evidence = {"base_sha": base, "diff_range": f"{base}...HEAD"}
+                self.assertFalse(engine.is_canonical_fresh_pr_qa_onboarding(ctx, evidence, protected))
+
     def test_canonical_fresh_onboarding_adds_both_bootstrap_files_warning(self) -> None:
         repo, base = self.init_fresh_onboarding_repo("fresh-onboarding-both")
         self.write(repo / ".github" / "workflows" / "pr-qa.yml", self.canonical_caller_template())

@@ -3952,9 +3952,12 @@ def is_canonical_codeowners_template_bootstrap(ctx: PRContext, git_context: dict
 def is_canonical_fresh_pr_qa_onboarding(ctx: PRContext, git_context: dict[str, Any], protected_changed: list[str]) -> bool:
     allowed = {".github/workflows/pr-qa.yml", ".github/pull_request_template.md"}
     changed = set(ctx.changed_files)
-    if not changed or not changed <= allowed or ".github/workflows/pr-qa.yml" not in changed:
-        return False
-    if set(protected_changed) != changed:
+    with_instructions = changed == allowed | {"AGENTS.md", "CLAUDE.md"}
+    if with_instructions:
+        # Only the original two .github paths may be classified as protected.
+        if set(protected_changed) != allowed or git_context.get("diff_error"):
+            return False
+    elif not changed <= allowed or ".github/workflows/pr-qa.yml" not in changed or set(protected_changed) != changed:
         return False
     base_sha = str(git_context.get("base_sha") or "")
     if not base_sha or not commit_exists(ctx.repo, base_sha):
@@ -3966,6 +3969,30 @@ def is_canonical_fresh_pr_qa_onboarding(ctx: PRContext, git_context: dict[str, A
         ".github/workflows/pr-qa.yml": CANONICAL_CALLER_TEMPLATE_PATH,
         ".github/pull_request_template.md": CANONICAL_PR_TEMPLATE_PATH,
     }
+    if with_instructions:
+        # The normal changed_files list excludes deletions. Compare the complete
+        # trees, including modes and both sides of a rename, without path decoding.
+        if tree_path_state(ctx.repo, base_sha, ".github/pr-qa.yml") != "ABSENT":
+            return False
+        if subprocess.run(["git", "merge-base", "--is-ancestor", base_sha, "HEAD"],
+                          cwd=ctx.repo, capture_output=True).returncode != 0:
+            return False
+        raw = subprocess.run(["git", "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base_sha, "HEAD", "--"],
+                             cwd=ctx.repo, capture_output=True)
+        if raw.returncode or raw.stdout != b"".join(p.encode() + b"\0" for p in sorted(changed)):
+            return False
+        block = FRAMEWORK_ROOT / "examples" / "agents-standard-block.md"
+        if any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in (*expected.values(), block)):
+            return False
+        generated = {rel: path.read_bytes() for rel, path in expected.items()}
+        generated["AGENTS.md"] = b"# Agent instructions\n\n" + block.read_bytes()
+        generated["CLAUDE.md"] = b"@AGENTS.md\n"
+        return all(
+            tree_path_state(ctx.repo, base_sha, rel) == "ABSENT"
+            and tree_path_mode(ctx.repo, "HEAD", rel) == "100644"
+            and tree_file_sha256(ctx.repo, "HEAD", rel) == hashlib.sha256(content).hexdigest()
+            for rel, content in generated.items()
+        )
     for rel in changed:
         if tree_path_state(ctx.repo, base_sha, rel) != "ABSENT":
             return False
