@@ -223,6 +223,36 @@ class FieldzillaImportSizeTests(unittest.TestCase):
             ["git", "show", f"{PRE_FINAL_AUDIT_BINDING}:policy/pr-qa-policy.json"], cwd=ROOT,
         ))
         current = json.loads((ROOT / "policy/pr-qa-policy.json").read_text())
+        # Check the complete ordered list before normalizing any historical approvals.
+        before_1433 = "6fd120d03501881cd73c5e08f114f6f5ad9c4b05"
+        prior = json.loads(subprocess.check_output(
+            ["git", "show", f"{before_1433}:policy/pr-qa-policy.json"], cwd=ROOT,
+        ))
+        approved_1433 = {
+            "enabled": True,
+            "repository": "Synergie-ITCI/programme-management-platform",
+            "repository_id": 1315697868,
+            "pr_number": 1433,
+            "expected_head_sha": "a03f2972d5bf18de5b3328994a5c60a2034894c8",
+            "head_ref": "qa/fz-flow2-hygiene-20261231",
+            "base_ref": "development",
+            "expected_base_sha": "90aafe880f1dbb7856184b0f900b00864959372e",
+            "allowed_effective_additions": 15424,
+            "allowed_changed_files": 127,
+            "minimum_changed_files": 127,
+            "required_pr_body_marker": "Linear QA successor to #1432 on the current development branch.",
+            "purpose": "Exact Flow 2 recovery candidate size authorization for PR 1433. All other governance and release gates remain enforced.",
+            "issued_at": "2026-12-31T09:05:36Z",
+            "expires_after": "2027-01-01T08:05:36Z",
+            "authorization_id": "de3c4728-e410-4936-957e-023d5b343195",
+            "relaxations": ["diff_size"],
+        }
+        rows = current["one_time_baseline_alignments"]
+        expected = prior["one_time_baseline_alignments"] + [approved_1433]
+        # JSON comparison also distinguishes true from 1 and integers from floats.
+        self.assertEqual(json.dumps(rows, sort_keys=True), json.dumps(expected, sort_keys=True))
+        rows.pop()
+
         old = next(row for row in previous["one_time_baseline_alignments"]
                    if row.get("repository_id") == 1315697868 and row.get("pr_number") == 712)
         new = next(row for row in current["one_time_baseline_alignments"]
