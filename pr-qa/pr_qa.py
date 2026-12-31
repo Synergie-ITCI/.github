@@ -6377,13 +6377,47 @@ def gate_database_safety(ctx: PRContext) -> list[CheckResult]:
     return [warning("Migration Risk", None, "LOW migration risk: migration files changed without obvious destructive operations.", migrations[:30])]
 
 
+# Full-file identity of the reviewed immutable-history migration. Only its single
+# trigger event is non-executable. Changes require fresh central review.
+PROTECTIVE_SQL_SHA256 = "e78be72fdb87b729b565223c6123f3fbd03b9a35273fd578aa002aef630b3d28"
+
+
+def reviewed_truncate_event(ctx: PRContext, rel: str, text: str) -> str:
+    repository = "Synergie-ITCI/procurement-tracker"
+    event = getattr(ctx, "event", {}) or {}
+    identity = event.get("repository") or {}
+    head = ((event.get("pull_request") or {}).get("head") or {}).get("sha")
+    path = ctx.repo / rel
+    if (rel != "migrations/002_pg.sql" or os.environ.get("GITHUB_REPOSITORY") != repository
+            or identity.get("full_name") != repository or identity.get("id") != 1518745834
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+            or text.upper().count("TRUNCATE") != 1
+            or hashlib.sha256(text.encode()).hexdigest() != PROTECTIVE_SQL_SHA256
+            or path.resolve() != ctx.repo.resolve() / rel or not path.is_file()
+            or hashlib.sha256(path.read_bytes()).hexdigest() != PROTECTIVE_SQL_SHA256
+            or run_git(ctx.repo, ["rev-parse", "HEAD"]).strip() != head
+            or tree_path_mode(ctx.repo, head, rel) != "100644"
+            or tree_file_sha256(ctx.repo, head, rel) != PROTECTIVE_SQL_SHA256):
+        return text
+    return re.sub(r"(CREATE TRIGGER [a-z_]+ BEFORE )TRUNCATE(?= ON )", r"\1EVENT", text, count=1)
+
+
 def classify_migration_risk(ctx: PRContext, migrations: list[str], reviewed: dict[str, str] | None = None) -> tuple[list[str], list[str], list[str]]:
     critical = []
     high = []
     medium = []
     for rel in migrations:
         text = read_text(ctx.repo / rel)
-        risk_text = migration_risk_text(ctx, (reviewed or {}).get(rel, text))
+        if (rel == "migrations/002_pg.sql" and rel not in (reviewed or {})
+                and os.environ.get("GITHUB_REPOSITORY") == "Synergie-ITCI/procurement-tracker"):
+            if not text:
+                critical.append(rel)
+                continue
+            # Inspect the whole SQL file, including strings and comments. PHP
+            # up/down method markers must not delimit a PostgreSQL migration.
+            risk_text = reviewed_truncate_event(ctx, rel, text)
+        else:
+            risk_text = migration_risk_text(ctx, (reviewed or {}).get(rel, text))
         upper = risk_text.upper()
         collapsed = re.sub(r"[^A-Z]+", "", upper)
         if any(token in collapsed for token in ["DROPTABLE", "DROPDATABASE", "DROPSCHEMA", "TRUNCATE", "DELETEFROM"]) or re.search(r"drop(Column|IfExists|Table|Database|Schema)", risk_text):

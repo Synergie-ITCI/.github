@@ -6038,6 +6038,70 @@ exit 0
         self.assertEqual(code, 0, report)
         self.assertEqual(report_json["summary"]["gate_statuses"]["Secrets"], "WARNING")
 
+    def test_protective_truncate_event_only_for_reviewed_sql(self):
+        engine = load_engine_module()
+        repo, _ = self.init_repo("truncate-event")
+        rel = "migrations/002_pg.sql"
+        name = "Synergie-ITCI/procurement-tracker"
+        # Synthetic fixture. Production trusts only the separately reviewed complete file digest.
+        sql = ("ALTER TABLE inventory ENABLE ROW LEVEL SECURITY;\n"
+               "CREATE TRIGGER guard BEFORE TRUNCATE ON inventory "
+               "FOR EACH STATEMENT EXECUTE FUNCTION reject_clear();\n")
+        self.write(repo / rel, sql)
+        self.commit(repo, "test: protective trigger")
+        head = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        event = {"repository": {"full_name": name, "id": 1518745834}, "pull_request": {"head": {"sha": head}}}
+        ctx = SimpleNamespace(repo=repo, event=event, changed_files=[rel])
+
+        def classify(path=rel):
+            return engine.classify_migration_risk(ctx, [path])
+
+        self.assertEqual(classify()[0], [rel])
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY=name), mock.patch.object(
+            engine, "PROTECTIVE_SQL_SHA256", hashlib.sha256(sql.encode()).hexdigest(), create=True
+        ):
+            self.assertEqual(classify(), ([], [rel], []))
+            for obj, field, bad in [(event["repository"], "id", 1), (event["repository"], "full_name", name + "2"),
+                                    (event["pull_request"]["head"], "sha", "a" * 40),
+                                    (os.environ, "GITHUB_REPOSITORY", name + "2")]:
+                with self.subTest(field=field), mock.patch.dict(obj, {field: bad}):
+                    self.assertEqual(classify()[0], [rel])
+            other = "migrations/other.sql"
+            self.write(repo / other, sql)
+            self.assertEqual(classify(other)[0], [other])
+            for statement in ("TRUNCATE inventory;", "TRUNCATE TABLE inventory;", "DELETE FROM inventory;",
+                              "DROP TABLE inventory;", "DROP SCHEMA inventory;", "DROP DATABASE sample;",
+                              "EXECUTE 'TRUN' || 'CATE inventory';", "/* harmless */ TrUnCaTe inventory;",
+                              "SELECT 'TRUNCATE inventory';", "-- function up()\nSELECT 1;", "-- changed"):
+                with self.subTest(statement=statement):
+                    (repo / rel).write_text(sql + statement)
+                    self.assertEqual(classify()[0], [rel])
+            (repo / rel).write_bytes(sql.encode().replace(b"\n", b"\r\n"))
+            self.assertEqual(classify()[0], [rel])
+            (repo / rel).write_bytes(b"\xff")
+            self.assertEqual(classify()[0], [rel])
+            (repo / rel).write_text(sql)
+            self.assertEqual(engine.classify_migration_risk(ctx, [rel, other]), ([other], [rel], []))
+            self.assertEqual(engine.classify_migration_risk(ctx, [rel], {rel: sql})[0], [rel])
+            (repo / rel).write_text(sql + "TRUNCATE inventory;")
+            self.commit(repo, "test: changed committed SQL")
+            event["pull_request"]["head"]["sha"] = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+            self.assertEqual(classify()[0], [rel])
+            (repo / rel).write_text(sql)
+            self.assertEqual(classify()[0], [rel])
+
+    def test_destructive_sql_stays_critical_without_protective_event(self):
+        engine = load_engine_module()
+        repo, _ = self.init_repo("destructive-sql")
+        rel = "migrations/ordinary.sql"
+        ctx = SimpleNamespace(repo=repo, event={}, changed_files=[rel])
+        for sql in ("TRUNCATE inventory;", "DELETE FROM inventory;", "DROP TABLE inventory;",
+                    "DROP SCHEMA inventory;", "DROP DATABASE inventory;", "SELECT 1; TRUNCATE inventory;",
+                    "EXECUTE 'TRUN' || 'CATE inventory';", "TrUnCaTe/**/TABLE inventory;"):
+            with self.subTest(sql=sql):
+                self.write(repo / rel, sql)
+                self.assertEqual(engine.classify_migration_risk(ctx, [rel])[0], [rel])
+
     def test_obfuscated_destructive_migration_fails(self) -> None:
         repo, base = self.init_repo("migration")
         self.write(repo / "database" / "migrations" / "2026_01_01_000001_drop.php", "<?php\nDB::statement('DR' . 'OP TABLE users');\n")
