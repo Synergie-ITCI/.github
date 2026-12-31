@@ -3438,6 +3438,27 @@
         "diff_size"
       ]
     }
-
+,
+    {
+      "enabled": true,
+      "repository": "Synergie-ITCI/programme-management-platform",
+      "repository_id": 1315697868,
+      "pr_number": 1433,
+      "expected_head_sha": "a03f2972d5bf18de5b3328994a5c60a2034894c8",
+      "head_ref": "qa/fz-flow2-hygiene-20261231",
+      "base_ref": "development",
+      "expected_base_sha": "90aafe880f1dbb7856184b0f900b00864959372e",
+      "allowed_effective_additions": 15424,
+      "allowed_changed_files": 127,
+      "minimum_changed_files": 127,
+      "required_pr_body_marker": "Linear QA successor to #1432 on the current development branch.",
+      "purpose": "Exact Flow 2 recovery candidate size authorization for PR 1433. All other governance and release gates remain enforced.",
+      "issued_at": "2026-12-31T09:05:36Z",
+      "expires_after": "2027-01-01T08:05:36Z",
+      "authorization_id": "de3c4728-e410-4936-957e-023d5b343195",
+      "relaxations": [
+        "diff_size"
+      ]
+    }
   ]
 }
