@@ -95,6 +95,16 @@ class ReleasePinTests(unittest.TestCase):
         self.assertEqual((release, entry["commit"]), (selected["release"], selected["commit"]))
         verify.assert_called_once()
 
+    def test_procurement_tracker_uses_only_published_rc606(self):
+        repository = "Synergie-ITCI/procurement-tracker"
+        expected = ("pr-qa-v1-rc606", "f17ba10729dca444a12c079e0e5997c2dd9def7d")
+        with patch("release_pin.verify_bound_release") as verify:
+            release, entry = resolve_consumer_release(self.manifest, repository)
+            self.assertEqual((release, entry["commit"]), expected)
+            verify.assert_called_once_with(*expected, self.manifest, unittest.mock.ANY, unittest.mock.ANY)
+            fallback, other = resolve_consumer_release(self.manifest, repository + "-other")
+            self.assertEqual((fallback, other["commit"]), ("pr-qa-v1-rc598", "85e37fd42dca3cd89e5e515d7fa9c9795f734e79"))
+
     def test_csr_inherits_the_default_after_the_owner_adopted_rc598(self):
         selection = self.manifest["consumer_release_selection"]
         self.assertNotIn("Synergie-ITCI/csr-intelligence-engine", selection["repositories"])
