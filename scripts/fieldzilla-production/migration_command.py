@@ -74,7 +74,7 @@ async def precheck():
             shown = {name: await one("SHOW " + name) for name in BOUNDS}
             version = await one("SHOW server_version")
             rel = "(SELECT c.oid FROM pg_catalog.pg_class c WHERE c.oid = 'public." + table + "'::pg_catalog.regclass)"
-            shape = await one("SELECT c.relkind || ':' || c.relispartition::text || ':' || c.relhassubclass::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid)::text || ':' || coalesce((SELECT a.amname FROM pg_catalog.pg_am a WHERE a.oid = c.relam), '') FROM pg_catalog.pg_class c WHERE c.oid = " + rel)
+            shape = await one("SELECT c.relkind::text || ':' || c.relispartition::text || ':' || c.relhassubclass::text || ':' || (SELECT count(*) FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid OR i.inhrelid = c.oid)::text || ':' || coalesce((SELECT a.amname FROM pg_catalog.pg_am a WHERE a.oid = c.relam), '') FROM pg_catalog.pg_class c WHERE c.oid = " + rel)
             if shape != "r:false:false:0:heap":
                 refuse("not_a_plain_heap_table")
             rls = await one("SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = " + rel)
