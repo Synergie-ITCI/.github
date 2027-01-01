@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 
+import admin_release_entry as csv_entry
 from admin_only_rollout import (
     ADMIN, API, WORKER, CLUSTER, HEAD, MERGE, OWNER_V3_HEAD, OWNER_V3_MERGE,
     FILTER_HEAD, FILTER_MERGE, RESPONSIVE_HEAD, RESPONSIVE_MERGE,
@@ -73,9 +74,15 @@ def verify_source(manifest):
         1026: (FILTER_HEAD, FILTER_BASE, FILTER_MERGE),
         1039: (RESPONSIVE_HEAD, RESPONSIVE_BASE, RESPONSIVE_MERGE),
         1051: (PERFORMANCE_HEAD, PERFORMANCE_BASE, PERFORMANCE_MERGE),
+        csv_entry.CSV_PR: (csv_entry.ENTRY["head_sha"], csv_entry.ENTRY["base_sha"], csv_entry.ENTRY["merge_sha"]),
     }.get(manifest["promotion_pr"])
     if release is None:
         raise UnsafeRollout("Admin-only promotion PR differs")
+    if manifest["promotion_pr"] == csv_entry.CSV_PR:
+        try:
+            csv_entry.verify_source(github_api, REPOSITORY, manifest)
+        except csv_entry.EntryError as error:
+            raise UnsafeRollout(str(error)) from error
     head_sha, base_sha, merge_sha = release
     pr = github_api(f"repos/{REPOSITORY}/pulls/{manifest['promotion_pr']}")
     if (pr.get("state") != "closed" or pr.get("merged") is not True
@@ -168,13 +175,13 @@ def check_writers(aws, manifest):
         "TargetGroupArn": API_TARGET_GROUP,
     }).get("TargetHealthDescriptions", [])
     host = None
-    if manifest["promotion_pr"] in {1023, 1026, 1039, 1051}:
+    if manifest["promotion_pr"] in {1023, 1026, 1039, 1051, csv_entry.CSV_PR}:
         host = aws("ecs", "describe-container-instances", {
             "cluster": CLUSTER, "containerInstances": [manifest["api_host"]],
         }).get("containerInstances", [])
     if (len(target) != 1 or target[0].get("TargetHealth", {}).get("State") != "healthy"
             or target[0].get("Target", {}).get("Port") != 8000
-            or (manifest["promotion_pr"] in {1023, 1026, 1039, 1051} and (
+            or (manifest["promotion_pr"] in {1023, 1026, 1039, 1051, csv_entry.CSV_PR} and (
                 len(host) != 1
                 or host[0].get("containerInstanceArn") != manifest["api_host"]
                 or target[0].get("Target", {}).get("Id") != host[0].get("ec2InstanceId")

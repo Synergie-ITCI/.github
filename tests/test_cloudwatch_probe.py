@@ -63,7 +63,7 @@ class ProbeTests(unittest.TestCase):
             probe(FakeAws(fail="cloudwatch"))()
 
     def test_adapter_allow_list_is_read_only_for_these_services(self):
-        self.assertEqual(runner.ApiAws.ALLOWED["logs"], {"start-query", "get-query-results"})
+        self.assertEqual(runner.ApiAws.ALLOWED["logs"], {"start-query", "get-query-results", "get-log-events"})   # v26: get-log-events reads the migration task log (IAM-DESIGN-F5), nothing else widened
         self.assertEqual(runner.ApiAws.ALLOWED["cloudwatch"], {"get-metric-statistics"})
 
 

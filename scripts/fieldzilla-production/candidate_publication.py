@@ -37,6 +37,7 @@ from image_runner import AWS_CREDENTIAL_INPUTS, command, download
 from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
+import csv_image_scope
 
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
 # Each listed release binds one independently verified private build artifact.
@@ -451,6 +452,8 @@ RELEASES = {
 
 
 def release_for(manifest):
+    if manifest.get("promotion_pr") == csv_image_scope.CSV_PR:
+        return csv_image_scope.release()  # refuses until every artifact identity is bound
     release = RELEASES.get(manifest.get("promotion_pr"))
     if release is None:
         raise ValueError("Publication is outside the exact reviewed releases")
