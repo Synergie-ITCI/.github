@@ -25,6 +25,8 @@ RUN_SECONDS, POLL_SECONDS = 600, 10
 # F6: three one-off tasks (attest, upgrade, attest) of at most RUN_SECONDS plus start/poll slack, then the heartbeat wait. The accepted-route budget adds this to the rollout allowance.
 HEARTBEAT_WAIT_SECONDS = 300
 MIGRATION_ALLOWANCE = 3 * (RUN_SECONDS + 60) + HEARTBEAT_WAIT_SECONDS + 120
+# v39: verbatim of release_binder.SEPARATION_SECONDS / BIND_TO_RUN_GAP_SECONDS (a test keeps them equal). The API registration grant starts this long after the migration grants end.
+REGISTER_SEPARATION_SECONDS, BIND_TO_RUN_GAP_SECONDS = 300, 300
 MIGRATION_TD_ENV = {"APP_ENVIRONMENT"}
 MIGRATION_TD_SECRETS = {"APP_DATABASE_URL", "APP_DATABASE_CONTEXT_SECRET"}
 HEARTBEAT_NAMESPACE, HEARTBEAT_METRIC = "FieldZilla/production", "WorkerHeartbeatCount"
@@ -58,6 +60,10 @@ def require_certified_tier(evidence) -> None:
         raise MigrationStop("Production execution requires a certified staging (R2) rehearsal with no acknowledged residuals; an R1/CI-Postgres rehearsal never unlocks it; nothing was run")
 
 
+def _now_stamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())        # a seam so tests pin the clock; IAM enforces the same expiry itself
+
+
 def _list(v):
     return v if isinstance(v, list) else [v] if v is not None else []
 
@@ -70,6 +76,11 @@ def _match(pattern: str, value: str) -> bool:
 def _statements(doc):
     if not isinstance(doc, dict) or not isinstance(doc.get("Statement"), (list, dict)): raise MigrationStop("An IAM policy document is absent or malformed; nothing was run")
     return [x for x in _list(doc["Statement"]) if isinstance(x, dict)]
+
+
+def _stamp_seconds(stamp: str) -> int:
+    from datetime import datetime, timezone
+    return int(datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
 
 
 def _covers(st, action: str, resource: str | None) -> bool:
@@ -93,11 +104,15 @@ def _check_document(doc, who: str, needs: list, *, exact: bool) -> None:
     if not exact:
         return
     td_arn = next(r for a, r, _ in needs if a == "ecs:RunTask")
+    pass_until = []                                                     # v39: stamps of the PassRole statements for the migration execution role
+    register_statements = []
     for x in sts:
         if x.get("Effect") != "Allow": continue
         if "NotAction" in x or "NotResource" in x:
             raise MigrationStop("%s has a NotAction/NotResource allow; nothing was run" % who)
         acts = [a for a in _list(x.get("Action")) if isinstance(a, str)]
+        if any(_match(a.lower(), "ecs:registertaskdefinition") for a in acts):
+            register_statements.append(x)
         for a in acts:                                                  # a pattern that would reach StopTask/RunTask/PassRole must BE exactly RunTask or PassRole (checked below), never a wildcard
             if a.lower() not in ("ecs:runtask", "iam:passrole") and (a == "*" or any(_match(a.lower(), t) for t in ("ecs:stoptask", "ecs:runtask", "iam:passrole"))):
                 raise MigrationStop("%s allows a wildcard action or ecs:StopTask; nothing was run" % who)
@@ -111,8 +126,26 @@ def _check_document(doc, who: str, needs: list, *, exact: bool) -> None:
             ress = _list(x.get("Resource"))
             if not ress or not set(ress) <= PASSROLE_APPROVED:
                 raise MigrationStop("%s allows iam:PassRole on something other than the approved TaskExecution/Application/MigrationExecution roles; nothing was run" % who)
-            if json.dumps((x.get("Condition") or {}).get("StringEquals", {}).get("iam:PassedToService"), sort_keys=True) != json.dumps("ecs-tasks.amazonaws.com") or set(x.get("Condition") or {}) != {"StringEquals"} or set(x["Condition"]["StringEquals"]) != {"iam:PassedToService"}:
+            cond = x.get("Condition") or {}
+            if json.dumps((cond.get("StringEquals") or {}).get("iam:PassedToService"), sort_keys=True) != json.dumps("ecs-tasks.amazonaws.com") or set(cond) not in ({"StringEquals"}, {"StringEquals", "DateLessThan"}) or set(cond["StringEquals"]) != {"iam:PassedToService"}:
                 raise MigrationStop("%s allows iam:PassRole without exactly the ecs-tasks service condition; nothing was run" % who)
+            expiry = cond.get("DateLessThan")
+            if expiry is not None:                                      # v34: the only extra condition is a bounded, unexpired release expiry (it can only narrow the grant)
+                stamp = expiry.get("aws:CurrentTime") if isinstance(expiry, dict) and set(expiry) == {"aws:CurrentTime"} else None
+                if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp) or stamp <= _now_stamp():
+                    raise MigrationStop("%s has a PassRole expiry that is malformed or already past; nothing was run" % who)
+            if EXECUTION_ROLE in ress and (expiry is None or ress != [EXECUTION_ROLE]):
+                raise MigrationStop("%s allows a permanent or shared PassRole of the migration execution role; it must be its own release-bound, expiring statement; nothing was run" % who)
+            if EXECUTION_ROLE in ress:
+                pass_until.append(expiry["aws:CurrentTime"])
+    for x in register_statements:                                       # v39: the API registration must start AFTER the migration role can no longer be passed, by the fixed separation
+        start = ((x.get("Condition") or {}).get("DateGreaterThan") or {}).get("aws:CurrentTime")
+        try:
+            ok = bool(pass_until) and start is not None and _stamp_seconds(start) >= _stamp_seconds(max(pass_until)) + REGISTER_SEPARATION_SECONDS
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise MigrationStop("%s allows ecs:RegisterTaskDefinition without starting at least %d s after the migration role can last be passed; nothing was run" % (who, REGISTER_SEPARATION_SECONDS))
 
 
 def iam_gate(aws, evidence: dict, td: dict) -> dict:

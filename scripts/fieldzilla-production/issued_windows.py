@@ -1465,12 +1465,13 @@ def verify_pr1049_upload_api_image_scope(manifest, *, api):
 
 
 def verify_issued_windows(
-    manifest, *, api, activated_policies, now=None, scope_verifier=None, chain_hooks=None
+    manifest, *, api, activated_policies, now=None, scope_verifier=None, chain_hooks=None, scope_phase="full"
 ):
     import csv_image_scope
 
     if manifest.get("promotion_pr") == csv_image_scope.CSV_PR:
-        csv_image_scope.verify_scope(manifest, api=api, activated_policies=activated_policies, now=now)
+        # scope_phase="prebuild" is passed ONLY by the credentialless candidate build (nothing it produces can be verified before it exists); every other stage gets the strict default.
+        csv_image_scope.verify_scope(manifest, api=api, activated_policies=activated_policies, now=now, phase=scope_phase)
         return
     if manifest.get("promotion_pr") == 1049:
         verify_pr1049_upload_api_image_scope(manifest, api=api)

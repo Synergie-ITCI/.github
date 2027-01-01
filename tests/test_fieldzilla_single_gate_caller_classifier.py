@@ -53,7 +53,7 @@ class SingleGateCallerClassifierTests(unittest.TestCase):
             for version in ("2", "3", "12"):
                 body = text(path)
                 one = body.replace("fieldzilla-exec-v1", "fieldzilla-exec-v" + version).replace(
-                    "fieldzilla-exec-v2", "fieldzilla-exec-v" + version)
+                    "fieldzilla-exec-v2", "fieldzilla-exec-v" + version).replace("fieldzilla-exec-v3", "fieldzilla-exec-v" + version)
                 self.assertTrue(engine.fieldzilla_single_gate_caller_details(ctx(), path, one), (path, version))
                 if body.count("fieldzilla-exec-v") > 1:
                     mixed = one.replace("fieldzilla-exec-v" + version, "fieldzilla-exec-v99", 1)

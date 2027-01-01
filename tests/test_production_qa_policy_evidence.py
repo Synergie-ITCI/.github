@@ -1100,6 +1100,13 @@ class IndependentMigrationBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             self.verify()
 
+    def test_single_migration_record_may_bind_exact_database_heads(self):
+        self.review["expected_database"] = copy.deepcopy(self.manifest["database"])
+        self.verify()
+        self.review["expected_database"]["after"][-1] = "20261123_0079"
+        with self.assertRaisesRegex(ValueError, "expected database heads"):
+            self.verify()
+
     def test_rejects_wrong_revision_and_missing_pr_file(self):
         self.manifest["database"]["after"] = ["20260909_0041", "20261123_0079"]
         with self.assertRaisesRegex(ValueError, "before/after"):

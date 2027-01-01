@@ -23,6 +23,7 @@ from image_runner import AWS_CREDENTIAL_INPUTS, command
 from issued_windows import verify_issued_windows
 from qa_policy_evidence import verify_qa_policy_evidence
 from rehearsal_context import verify_candidate_image_context
+import csv_image_scope
 
 MERGE = "b42e5db02451b11f25de95c5fd0cd3bb3442ff06"
 HEAD = "a4488b59f7a58e92195abb6e1196a8a1bcb9240a"
@@ -165,6 +166,9 @@ RELEASES = {
         "b564ec38e5e6407625f49f0e7dd4dc000f91d0b8",
     ),
 }
+# The volunteer-CSV release is the merged PR #1434 (never the open draft #1428). Its QA fields stay None until the owner-produced QA release is bound in csv_image_scope.PENDING, so every
+# manifest is refused (verify_release compares them) until then; head/base/merge are the constants proven from git.
+RELEASES[csv_image_scope.CSV_PR] = csv_image_scope.build_tuple()
 MAX_IMAGE = 4 * 1024**3
 MAX_JSON = 1024 * 1024
 OCI_IMAGE = "application/vnd.oci.image.manifest.v1+json"
@@ -334,6 +338,8 @@ def verify_release(manifest, environment, central_sha):
     if identity is None:
         raise ValueError("Candidate build is outside the exact reviewed releases")
     head, base, merge, qa_release, qa_sha = identity
+    if qa_release is None or qa_sha is None:
+        raise ValueError("Candidate build QA release is not bound for this release")
     if (
         manifest["application"]["source_sha"] != head
         or manifest["base_sha"] != base
@@ -353,7 +359,8 @@ def verify_release(manifest, environment, central_sha):
         central_checkout_sha=central_sha,
     )
     policies = verify_qa_policy_evidence(manifest, checks=checks, api=github_api)
-    verify_issued_windows(manifest, api=github_api, activated_policies=policies)
+    # Build stage: only what exists before the build (csv_image_scope phase "prebuild"); artifact, digests, builder provenance and rehearsal are required by publication and Gate D.
+    verify_issued_windows(manifest, api=github_api, activated_policies=policies, scope_phase="prebuild")
     pr = github_api(
         f"repos/Synergie-ITCI/programme-management-platform/pulls/{manifest['promotion_pr']}"
     )

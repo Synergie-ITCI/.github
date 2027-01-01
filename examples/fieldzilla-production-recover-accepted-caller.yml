@@ -28,10 +28,10 @@ concurrency:
 jobs:
   recover:
     if: github.ref == 'refs/heads/main'
-    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@fieldzilla-exec-v2
+    uses: Synergie-ITCI/.github/.github/workflows/fieldzilla-production-api-only.yml@fieldzilla-exec-v3
     with:
       mode: recover-accepted
-      workflow-tag: fieldzilla-exec-v2
+      workflow-tag: fieldzilla-exec-v3
       central-sha: ${{ inputs.central-sha }}
       caller-sha: ${{ github.sha }}
       artifact-id: ${{ inputs.artifact-id }}

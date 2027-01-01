@@ -433,7 +433,7 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
     if len(matches) != 1:
         raise ValueError("Exact activated SQL review is unavailable")
     review = matches[0]
-    if "migration_chain" in review or "expected_database" in review:
+    if "migration_chain" in review:
         return verify_reviewed_migration_chain(manifest, review, api=api)
     path = review.get("migration_path")
     digest = review.get("migration_sha256")
@@ -467,6 +467,8 @@ def verify_independently_reviewed_migration(manifest, *, api, policies):
     )
     before = manifest.get("database", {}).get("before")
     after = manifest.get("database", {}).get("after")
+    if "expected_database" in review and review["expected_database"] != {"before": before, "after": after}:
+        raise ValueError("Reviewed migration does not match expected database heads")
     if (
         len(revisions) != 1 or len(parents) != 1
         or not isinstance(before, list) or not isinstance(after, list)

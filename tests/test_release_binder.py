@@ -4,6 +4,7 @@ import copy
 import json
 import sys
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
@@ -199,8 +200,203 @@ class BinderTests(unittest.TestCase):
 
     def test_the_committed_static_base_matches_the_live_deploy_policy_minus_the_release_statement(self):
         # guards against editing the static base without the owner reviewing it as privileged executor code
-        self.assertEqual(len(rb.static_statements()), 13)
-        self.assertTrue(all(s["Sid"] != rb.RELEASE_SID for s in rb.static_statements()))
+        self.assertEqual(len(rb.static_statements()), 16)   # v28: 13 + migration log read, migration family tag read, running-image read
+        self.assertTrue(all(s["Sid"] not in rb.RELEASE_SIDS for s in rb.static_statements()))
+
+
+MTD = "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-migration:7"
+
+
+def mig(arn=MTD):
+    return manifest(compatible_expansion={"migration_task_definition": arn})
+
+
+class MigrationRunBindingTests(unittest.TestCase):
+    def test_run_binding_is_exact_revision_cluster_bound_and_expiring(self):
+        st = rb.render_run_binding(mig(), EXP, now=NOW)
+        self.assertEqual(st["Action"], "ecs:RunTask")
+        self.assertEqual(st["Resource"], [MTD])
+        self.assertEqual(st["Condition"]["ArnEquals"], {"ecs:cluster": rb.CLUSTER_ARN})
+        self.assertEqual(st["Condition"]["DateLessThan"], {"aws:CurrentTime": EXP})
+
+    def test_no_migration_means_no_run_statement_and_unchanged_behaviour(self):
+        self.assertEqual(len(rb.render_bindings(manifest(), EXP, now=NOW)), 1)
+        with self.assertRaises(rb.BinderRefusal):
+            rb.render_run_binding(manifest(), EXP, now=NOW)
+        aws = FakeIam()
+        out = rb.bind(aws, manifest(), EXP, now=NOW)
+        self.assertIsNone(out["migration_run_resource"])
+        rb.assert_binding_current(aws, manifest(), now=NOW)
+
+    def test_malformed_or_foreign_migration_revisions_are_refused(self):
+        for arn in ("", "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-migration:*",
+                    "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-migration:0",
+                    "arn:aws:ecs:ap-south-1:918870682888:task-definition/fieldzilla-production-api:7",
+                    "arn:aws:ecs:ap-south-1:111111111111:task-definition/fieldzilla-production-migration:7"):
+            with self.assertRaises(rb.BinderRefusal, msg=arn):
+                rb.render_bindings(manifest(compatible_expansion={"migration_task_definition": arn}), EXP, now=NOW)
+
+    def test_bind_writes_both_statements_and_the_deploy_check_accepts_only_that_manifest(self):
+        aws = FakeIam()
+        out = rb.bind(aws, mig(), EXP, now=NOW)
+        self.assertEqual(out["migration_run_resource"], MTD)
+        self.assertEqual([s["Sid"] for s in aws.doc["Statement"][-3:]], [rb.RELEASE_SID, rb.RUN_SID, rb.PASS_SID])
+        rb.assert_binding_current(aws, mig(), now=NOW)
+        other = mig(MTD.replace(":7", ":8"))
+        with self.assertRaises(rb.BinderRefusal):
+            rb.assert_binding_current(aws, other, now=NOW)
+        with self.assertRaises(rb.BinderRefusal):
+            rb.assert_binding_current(aws, manifest(), now=NOW)     # manifest without migration must not run against a live run grant
+
+    def test_rebind_replaces_the_earlier_run_statement_and_a_run_without_registration_is_refused(self):
+        aws = FakeIam()
+        rb.bind(aws, mig(), EXP, now=NOW)
+        with self.assertRaises(rb.BinderRefusal):                  # v39: a still-live migration binding cannot be replaced
+            rb.bind(aws, manifest(), EXP, now=NOW)
+        rb.bind(aws, manifest(), "2026-12-24T23:00:00Z", now=NOW + timedelta(hours=2, minutes=30))   # next release without migration drops the expired run grant
+        self.assertNotIn(rb.RUN_SID, [s["Sid"] for s in aws.doc["Statement"]])
+        self.assertNotIn(rb.PASS_SID, [s["Sid"] for s in aws.doc["Statement"]])      # cleanup on rebind without a migration
+        run = rb.render_run_binding(mig(), EXP, now=NOW)
+        with self.assertRaises(rb.BinderRefusal):
+            rb.check_existing({"Version": "2012-10-17", "Statement": copy.deepcopy(rb.static_statements()) + [run]})
+        two = copy.deepcopy(rb.static_statements()) + [run, copy.deepcopy(run)]
+        with self.assertRaises(rb.BinderRefusal):
+            rb.check_existing({"Version": "2012-10-17", "Statement": two})
+
+    def test_boundary_maximum_covers_the_rendered_run_grant_and_nothing_broader(self):
+        boundary = json.loads(rb.BOUNDARY_DOCUMENT.read_text())
+        mx = [s for s in boundary["Statement"] if s["Sid"] == "MigrationRunMaximum"][0]
+        run = rb.render_run_binding(mig(), EXP, now=NOW)
+        self.assertEqual(mx["Action"], run["Action"])
+        self.assertEqual(mx["Condition"]["ArnEquals"], run["Condition"]["ArnEquals"])
+        self.assertTrue(run["Resource"][0].startswith(mx["Resource"].rstrip("*")))
+        self.assertNotIn("ecs:StopTask", json.dumps(boundary))
+        self.assertNotIn("ecs:StopTask", rb.STATIC.read_text())
+
+
+class MigrationPassRolePerReleaseTests(unittest.TestCase):
+    """v34: no permanent PassRole of the migration execution role; it exists only inside a release-bound, expiring statement."""
+
+    def test_static_base_never_names_the_migration_role_and_the_role_policy_without_a_migration_cannot_pass_it(self):
+        self.assertNotIn(rb.MIGRATION_ROLE_ARN, rb.STATIC.read_text())
+        aws = FakeIam()
+        rb.bind(aws, manifest(), EXP, now=NOW)
+        self.assertNotIn("SynergieFieldzillaProductionMigrationExecution", json.dumps(aws.doc))
+
+    def test_pass_statement_is_exact_role_ecs_tasks_only_same_expiry_and_only_with_a_migration(self):
+        st = rb.render_pass_binding(mig(), EXP, now=NOW)
+        reg = rb.render_binding(mig(), EXP, now=NOW)
+        self.assertEqual((st["Action"], st["Resource"]), ("iam:PassRole", [rb.MIGRATION_ROLE_ARN]))
+        self.assertEqual(st["Condition"], {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}, "DateLessThan": reg["Condition"]["DateLessThan"]})
+        with self.assertRaises(rb.BinderRefusal):
+            rb.render_pass_binding(manifest(), EXP, now=NOW)
+        with self.assertRaises(rb.BinderRefusal):
+            rb.render_pass_binding(mig(), "2026-12-25T20:00:00Z", now=NOW)        # beyond the bounded window
+        with self.assertRaises(rb.BinderRefusal):
+            rb.render_pass_binding(mig(), "2026-12-24T18:00:00Z", now=NOW)        # already expired
+
+    def test_pass_and_run_must_appear_together_and_only_with_a_registration_statement(self):
+        base = copy.deepcopy(rb.static_statements())
+        reg, run, pas = rb.render_bindings(mig(), EXP, now=NOW)     # v39: the registration statement is time-separated from run/pass
+        doc = lambda extra: {"Version": "2012-10-17", "Statement": base + extra}
+        rb.check_existing(doc([reg, run, pas]))
+        for bad in ([reg, run], [reg, pas], [run, pas], [pas], [reg, run, pas, copy.deepcopy(pas)]):
+            with self.assertRaises(rb.BinderRefusal):
+                rb.check_existing(doc(bad))
+
+    def test_deploy_side_check_refuses_a_widened_or_foreign_pass_statement(self):
+        aws = FakeIam()
+        rb.bind(aws, mig(), EXP, now=NOW)
+        rb.assert_binding_current(aws, mig(), now=NOW)
+        for mutate in (lambda s: s.update(Resource=[rb.MIGRATION_ROLE_ARN.replace("MigrationExecution", "Application")]),
+                       lambda s: s["Condition"].pop("DateLessThan"),
+                       lambda s: s["Condition"]["StringEquals"].update({"iam:PassedToService": "ec2.amazonaws.com"})):
+            tampered = copy.deepcopy(aws.doc)
+            mutate([s for s in tampered["Statement"] if s["Sid"] == rb.PASS_SID][0])
+            with self.assertRaises(rb.BinderRefusal):
+                rb.assert_binding_current(FakeIam(statements=tampered["Statement"]), mig(), now=NOW)
+
+    def test_boundary_allows_the_pass_only_as_a_maximum_and_the_static_base_never_mirrors_it(self):
+        boundary = json.loads(rb.BOUNDARY_DOCUMENT.read_text())
+        mx = [s for s in boundary["Statement"] if s["Sid"] == "MigrationPassRoleMaximum"][0]
+        st = rb.render_pass_binding(mig(), EXP, now=NOW)
+        self.assertEqual((mx["Action"], mx["Resource"]), (st["Action"], st["Resource"][0]))
+        self.assertEqual(mx["Condition"], {"StringEquals": st["Condition"]["StringEquals"]})
+        mirrored = [s for s in boundary["Statement"] if s["Sid"] == "PassOnlyExistingApiTaskRoles"][0]
+        self.assertNotIn(rb.MIGRATION_ROLE_ARN, mirrored["Resource"])
+
+
+class MigrationGateCompatibilityTests(unittest.TestCase):
+    """The runner's own iam_gate (migration_step) must accept exactly what the binder writes, and refuse anything broader or different."""
+
+    def _aws(self, iam, boundary):
+        def aws(service, action, request):
+            if action == "get-policy":
+                return {"Policy": {"DefaultVersionId": "v1"}}
+            if action == "get-policy-version":
+                return {"PolicyVersion": {"Document": boundary}}
+            return iam(service, action, request)
+        return aws
+
+    def setUp(self):
+        import migration_step as ms
+        self.ms = ms
+        patcher = mock.patch.object(ms, "_now_stamp", lambda: "2026-12-24T19:00:00Z")
+        patcher.start(); self.addCleanup(patcher.stop)
+        self.td = {"group": "/synergie/fieldzilla/production/migration", "prefix": "migration"}
+
+    def test_gate_accepts_binder_output_and_refuses_variants(self):
+        boundary = json.loads(rb.BOUNDARY_DOCUMENT.read_text())
+        iam = FakeIam()
+        rb.bind(iam, mig(), EXP, now=NOW)
+        evidence = {"migration_task_definition": MTD}
+        got = self.ms.iam_gate(self._aws(iam, boundary), evidence, self.td)
+        self.assertEqual(got["run_task_resource"], MTD)
+        with self.assertRaises(self.ms.MigrationStop):        # a different revision than the one bound
+            self.ms.iam_gate(self._aws(iam, boundary), {"migration_task_definition": MTD.replace(":7", ":9")}, self.td)
+        broad = copy.deepcopy(iam.doc)
+        for s in broad["Statement"]:
+            if s["Sid"] == rb.RUN_SID:
+                s["Resource"] = [MTD.rsplit(":", 1)[0] + ":*"]
+        iam2 = FakeIam(statements=broad["Statement"])
+        with self.assertRaises(self.ms.MigrationStop):        # wildcard RunTask
+            self.ms.iam_gate(self._aws(iam2, boundary), evidence, self.td)
+        nobound = json.loads(rb.BOUNDARY_DOCUMENT.read_text())
+        nobound["Statement"] = [s for s in nobound["Statement"] if s["Sid"] != "MigrationRunMaximum"]
+        with self.assertRaises(self.ms.MigrationStop):        # boundary without the run maximum
+            self.ms.iam_gate(self._aws(iam, nobound), evidence, self.td)
+        # v34 fail-closed: a PERMANENT (non-expiring), shared, expired or malformed PassRole of the migration role is refused by the existing gate
+        static_doc = {"Version": "2012-10-17", "Statement": copy.deepcopy(rb.static_statements())}
+        permanent = copy.deepcopy(iam.doc)
+        for s in permanent["Statement"]:
+            if s["Sid"] == rb.PASS_SID:
+                s["Condition"].pop("DateLessThan")
+        with self.assertRaisesRegex(self.ms.MigrationStop, "permanent or shared"):
+            self.ms.iam_gate(self._aws(FakeIam(statements=permanent["Statement"]), boundary), evidence, self.td)
+        shared = copy.deepcopy(iam.doc)
+        for s in shared["Statement"]:
+            if s["Sid"] == rb.PASS_SID:
+                s["Resource"] = [rb.MIGRATION_ROLE_ARN, "arn:aws:iam::918870682888:role/SynergieFieldzillaProductionApplication"]
+        with self.assertRaisesRegex(self.ms.MigrationStop, "permanent or shared"):
+            self.ms.iam_gate(self._aws(FakeIam(statements=shared["Statement"]), boundary), evidence, self.td)
+        with mock.patch.object(self.ms, "_now_stamp", lambda: "2026-12-24T21:00:00Z"):
+            with self.assertRaisesRegex(self.ms.MigrationStop, "malformed or already past"):
+                self.ms.iam_gate(self._aws(iam, boundary), evidence, self.td)
+        for wrong in ({"aws:CurrentTime": "tomorrow"}, {"aws:CurrentTime": "2026-12-24T20:45:00Z", "extra": "x"}, "2026-12-24T20:45:00Z"):
+            bad = copy.deepcopy(iam.doc)
+            for s in bad["Statement"]:
+                if s["Sid"] == rb.PASS_SID:
+                    s["Condition"]["DateLessThan"] = wrong
+            with self.assertRaises(self.ms.MigrationStop):
+                self.ms.iam_gate(self._aws(FakeIam(statements=bad["Statement"]), boundary), evidence, self.td)
+        nopass_boundary = json.loads(rb.BOUNDARY_DOCUMENT.read_text())
+        nopass_boundary["Statement"] = [s for s in nopass_boundary["Statement"] if s["Sid"] != "MigrationPassRoleMaximum"]
+        with self.assertRaises(self.ms.MigrationStop):        # the boundary no longer permits the pass: effective permission is empty
+            self.ms.iam_gate(self._aws(iam, nopass_boundary), evidence, self.td)
+        without = FakeIam()
+        rb.bind(without, manifest(), EXP, now=NOW)
+        with self.assertRaises(self.ms.MigrationStop):        # no run grant bound at all
+            self.ms.iam_gate(self._aws(without, boundary), evidence, self.td)
 
 
 if __name__ == "__main__":
