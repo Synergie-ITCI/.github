@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import admin_release_entry as csv_entry
+
 
 CLUSTER = "fieldzilla-production"
 ADMIN = CLUSTER + "-admin-web"
@@ -81,8 +83,14 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         1026: (FILTER_HEAD, FILTER_MERGE),
         1039: (RESPONSIVE_HEAD, RESPONSIVE_MERGE),
         1051: (PERFORMANCE_HEAD, PERFORMANCE_MERGE),
+        csv_entry.CSV_PR: (csv_entry.ENTRY["head_sha"], csv_entry.ENTRY["merge_sha"]),
     }.get(manifest["promotion_pr"])
     _require(release is not None, "Promotion PR differs")
+    if manifest["promotion_pr"] == csv_entry.CSV_PR:
+        try:
+            csv_entry.validate_manifest(manifest)
+        except csv_entry.EntryError as error:
+            raise UnsafeRollout(str(error)) from error
     _require((manifest["head_sha"], manifest["source_sha"]) == release,
              "Reviewed head or identical-tree merge differs")
     for key in ("admin_digest", "prior_admin_digest", "api_digest", "worker_digest"):
@@ -150,7 +158,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             and manifest["api_host"] == manifest["new_host"],
             "Performance release requires Admin :39, API :47 on the second host, and Worker :6",
         )
-    for key, family in (
+    for key, family in (  # shape checks apply to every release, including CSV
         ("prior_admin_task_definition", ADMIN),
         ("api_task_definition", API),
         ("worker_task_definition", WORKER),
@@ -208,7 +216,8 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
-    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, RESPONSIVE_MERGE, PERFORMANCE_MERGE},
+    _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, RESPONSIVE_MERGE, PERFORMANCE_MERGE}
+             or (csv_entry.ENTRY["merge_sha"] is not None and candidate_tag == csv_entry.ENTRY["merge_sha"]),
              "Candidate tag differs from reviewed merge")
     service_names = (ADMIN, API, WORKER)
     reply = aws("ecs", "describe-services", {
@@ -304,7 +313,7 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
 
 def worker_host(manifest: dict[str, Any]) -> str:
     """Preserve the reviewed Worker host for each Admin overlap release."""
-    return (manifest["new_host"] if manifest["promotion_pr"] in {1039, 1051}
+    return (manifest["new_host"] if manifest["promotion_pr"] in {1039, 1051, csv_entry.CSV_PR}
             else manifest["old_host"])
 
 
@@ -320,9 +329,9 @@ def preflight(snapshot: dict[str, Any], manifest: dict[str, Any]) -> None:
     admin = _service(snapshot, ADMIN)
     api = _service(snapshot, API)
     worker = _service(snapshot, WORKER)
-    if manifest["promotion_pr"] in {1023, 1026, 1039, 1051}:
+    if manifest["promotion_pr"] in {1023, 1026, 1039, 1051, csv_entry.CSV_PR}:
         config = admin.get("deploymentConfiguration", {})
-        expected = ((100, 200, True) if manifest["promotion_pr"] in {1039, 1051}
+        expected = ((100, 200, True) if manifest["promotion_pr"] in {1039, 1051, csv_entry.CSV_PR}
                     else (0, 100, False))
         _require((config.get("minimumHealthyPercent"),
                   config.get("maximumPercent"),
@@ -365,7 +374,8 @@ def admin_task_request(prior_definition: dict[str, Any],
     containers = prior_definition.get("containerDefinitions", [])
     _require(len(containers) == 1 and containers[0].get("name") == "admin-web"
              and containers[0].get("image") ==
-             f"{ADMIN_REPOSITORY}@{manifest['prior_admin_digest']}"
+             f"{csv_entry.PRIOR_ADMIN_REPOSITORY if manifest['promotion_pr'] == csv_entry.CSV_PR else ADMIN_REPOSITORY}"
+             f"@{manifest['prior_admin_digest']}"
              and prior_definition.get("networkMode") == "bridge"
              and containers[0].get("portMappings") == [{
                  "containerPort": 80, "hostPort": 80, "protocol": "tcp",

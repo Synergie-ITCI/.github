@@ -22,10 +22,14 @@ from api_only_rollout import (
     OWNER_V3_HEAD, OWNER_V3_MERGE, FILTER_HEAD, FILTER_MERGE,
     PERFORMANCE_HEAD, PERFORMANCE_MERGE, DASHBOARD_HEAD, DASHBOARD_MERGE, protected_host,
     UnsafeRollout,
-    begin, begin_rollback, collect_snapshot, is_generic, preflight, validate_manifest,
+    begin, begin_rollback, collect_snapshot, is_generic, preflight, prior_repository_name, validate_manifest,
     verify_deployed, verify_rolled_back,
 )
+import csv_image_scope
 from application_runner import github_api
+from compatible_expansion import NotCompatible, verify as verify_expansion
+from expansion_facts import collect as expansion_facts
+from migration_step import MIGRATION_ALLOWANCE, MigrationStop, online_migrate, once, require_certified_tier, validate_request, worker_heartbeat
 from approval_receipts import ApprovalReceipt, LinkedRecoveryReceipt
 from execution_artifact import read_manifest_artifact
 from execution_gate import REPOSITORY
@@ -48,12 +52,13 @@ class ApiAws:
             "describe-services", "list-tasks", "describe-tasks",
             "list-container-instances", "describe-container-instances",
             "describe-task-definition", "register-task-definition", "update-service",
+            "run-task",        # migration step only: validate_request pins cluster, startedBy, exact migration-family revision, one container override
         },
         "elbv2": {"describe-target-health"},
         "ecr": {"describe-images"},
         "iam": {"get-role", "list-role-policies", "list-attached-role-policies", "get-role-policy",
                 "get-policy", "get-policy-version"},
-        "logs": {"start-query", "get-query-results"},
+        "logs": {"start-query", "get-query-results", "get-log-events"},      # get-log-events: the migration log group only (validate_request)
         "cloudwatch": {"get-metric-statistics"},
     }
 
@@ -62,6 +67,11 @@ class ApiAws:
     def __call__(self, service, action, request, *, timeout=60):
         if action not in self.ALLOWED.get(service, set()):
             raise UnsafeRollout("AWS action is outside API-only authority")
+        if (service, action) in {("ecs", "run-task"), ("logs", "get-log-events")}:
+            try:
+                validate_request(service, action, request)
+            except MigrationStop as error:
+                raise UnsafeRollout(str(error)) from None
         if service == "iam":  # the deploy role may read only its own configuration
             from release_binder import BOUNDARY_ARN, ROLE_NAME
             if action in {"get-policy", "get-policy-version"}:
@@ -121,6 +131,46 @@ def _paths(files):
                 yield row[key]
 
 
+def expansion_result(manifest):
+    """F3: the ONE place that decides whether this manifest may migrate. Returns (verified, api_span, worker_span); verified is {} when no expansion is required
+    (then evidence must be absent: compatible_expansion.verify refuses it), else the facts-bound verified result. execute() calls this again, so the migration can only
+    ever run with a result produced here for the same revision. A migration or ORM-mapping change overlaps safely only as ONE reviewed compatible expansion;
+    claims are checked against facts this runner derives itself (source trees of the running builds, digests, the staging run, workflow blob and run artifact)."""
+    head_sha = manifest["head_sha"]
+    api_span = list(_paths(compare_files(manifest["prior_source_sha"], head_sha)))
+    worker_span = list(_paths(compare_files(manifest["worker_source_sha"], head_sha)))
+
+    def blob_at_head(path):
+        return github_api(f"repos/{REPOSITORY}/contents/{path}?ref={head_sha}").get("sha", "")
+
+    def source_at_head(path):
+        import base64
+        return base64.b64decode(github_api(f"repos/{REPOSITORY}/contents/{path}?ref={head_sha}").get("content", "")).decode()
+
+    results = []
+    for span in (api_span, worker_span):
+        try:
+            needs = any(MIGRATION_PATH.search(p) or SHARED_PATH.search(p) for p in span)
+            facts = expansion_facts(manifest, github_api, REPOSITORY) if needs else None
+            rehearsed = csv_image_scope.CANDIDATE_HEAD if manifest.get("promotion_pr") == csv_image_scope.CSV_PR else ""     # N8: the rehearsal ran on the rehearsed head; C5 proves the release tree relates to it
+            results.append(verify_expansion(span, manifest.get("compatible_expansion"), facts, blob_at_head, source_at_head, head_sha=head_sha, require_db=False, rehearsed_head_sha=rehearsed))
+        except NotCompatible as error:
+            raise UnsafeRollout("Schema, mapping, startup or dependency change blocks overlap: %s" % error) from None
+    if results[0] != results[1]:
+        raise UnsafeRollout("The API and Worker spans disagree about the expansion: refusing")
+    verified = results[0]
+    if verified and manifest["promotion_pr"] == csv_image_scope.CSV_PR:
+        try:
+            csv_image_scope.bind_expansion(manifest["compatible_expansion"], head_sha)
+        except ValueError as error:
+            raise UnsafeRollout(str(error)) from None
+    return verified, api_span, worker_span
+
+
+def migration_extra(manifest):
+    return MIGRATION_ALLOWANCE if manifest.get("compatible_expansion") else 0
+
+
 def verify_generic_source(manifest, caller_sha):
     """Evidence-derived equivalent of the reviewed-in-code identity.
 
@@ -149,11 +199,14 @@ def verify_generic_source(manifest, caller_sha):
     onto_main = github_api(f"repos/{REPOSITORY}/compare/{merge_sha}...{caller_sha}")
     if onto_main.get("status") not in {"ahead", "identical"}:
         raise UnsafeRollout("Reviewed merge is not on the protected main caller")
-    api_span = list(_paths(compare_files(manifest["prior_source_sha"], head_sha)))
-    worker_span = list(_paths(compare_files(manifest["worker_source_sha"], head_sha)))
-    for path in api_span + worker_span:
-        if MIGRATION_PATH.search(path) or SHARED_PATH.search(path):
-            raise UnsafeRollout("Schema, mapping, startup or dependency change blocks overlap")
+    if promotion_pr == csv_image_scope.CSV_PR:      # v26: the mandatory fieldzilla-exec-v2 online-migration callers, read from the same merge...caller compare
+        try:
+            csv_image_scope.gate_d_caller_delta(onto_main)
+        except ValueError as error:
+            raise UnsafeRollout(str(error)) from None
+    verified, api_span, worker_span = expansion_result(manifest)
+    if bool(verified) != ("compatible_expansion" in manifest):
+        raise UnsafeRollout("Expansion evidence and the verified source span disagree: refusing")
     for path in worker_span:
         if QUEUE_PATH.search(path):
             raise UnsafeRollout("Queue or Worker change is not in the running Worker")
@@ -278,7 +331,8 @@ def snap(aws, manifest):
     generic = is_generic(manifest)
     return collect_snapshot(aws, manifest["source_sha"],
                             manifest["prior_api_digest"] if generic else None,
-                            manifest["worker_digest"] if generic else None)
+                            manifest["worker_digest"] if generic else None,
+                            prior_repository_name(manifest))
 
 
 def check_writers(aws, manifest):
@@ -374,16 +428,57 @@ class BoundedAws:
         return self.inner(service, action, request)
 
 
+def expansion_probe(aws, manifest, since_ms):
+    """Post-migration checks before the API is touched: Admin/Worker unchanged, the running API target still healthy, the Worker still heartbeating."""
+    out = []
+    for name, check in (("writers_unchanged", check_writers), ("api_overlap_healthy", check_api_overlap)):
+        try:
+            check(aws, manifest)
+            out.append((name, True))
+        except UnsafeRollout:
+            out.append((name, False))
+    out.append(("worker_task_continuity_after_upgrade", worker_heartbeat(aws, since_ms)))
+    return out
+
+
+def require_certified(manifest):
+    """H1: a manifest with migration evidence runs in production only on a certified staging (R2) rehearsal, whatever it acknowledges. Checked before any AWS call or consumption."""
+    if manifest.get("compatible_expansion") is not None:
+        try:
+            require_certified_tier(manifest["compatible_expansion"])
+        except MigrationStop as error:
+            raise UnsafeRollout(str(error)) from None
+
+
 def execute(manifest, receipt, aws, *, sleep=time.sleep, deadline=None, state=None):
+    require_certified(manifest)
     snapshot = snap(aws, manifest)
     preflight(snapshot, manifest)
+    authorize = receipt.consume
+    verified, _, _ = expansion_result(manifest) if is_generic(manifest) else ({}, None, None)
+    evidence = manifest.get("compatible_expansion")
+    if bool(evidence) != bool(verified) or (verified and verified.get("revision") != evidence["revision"]):
+        raise UnsafeRollout("Migration evidence is not backed by a verified expansion for this exact revision; nothing was run")
+    if verified and deadline is None:
+        raise UnsafeRollout("A migration release runs only in measured-acceptance mode, which carries the migration time budget; nothing was run")
+    if evidence:
+        # ONE owner receipt covers this exact manifest, which contains both the migration and the API replacement; it is consumed at the first
+        # mutation and cannot be reused. The migration never stops a service and never downgrades; if it fails or any post-check fails the prior API
+        # (still compatible with the kept schema) has NOT been replaced and keeps serving.
+        authorize = once(receipt.consume)
+        try:
+            migrated = online_migrate(aws, manifest, authorize=authorize, probe=lambda since_ms: expansion_probe(aws, manifest, since_ms), sleep=sleep)
+        except MigrationStop as error:
+            raise UnsafeRollout(f"Online migration stopped: {error}") from None
+        if migrated["status"] != "upgraded":
+            raise UnsafeRollout(f"Online migration did not complete ({migrated['status']}); the prior API was not replaced and the schema was not downgraded")
     result = aws("ecs", "describe-task-definition", {
         "taskDefinition": manifest["prior_api_task_definition"],
     })
     prior = result.get("taskDefinition", {})
     new_definition = begin(
         snapshot, manifest, prior,
-        authorize=receipt.consume,
+        authorize=authorize,
         read_snapshot=lambda: snap(aws, manifest), aws=aws,
         on_registered=None if state is None else (lambda arn: state.__setitem__("candidate", arn)),
     )
@@ -497,12 +592,14 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     One absolute monotonic budget covers pre-checks, rollout, measurement and recovery. Deploy and measurement may
     only use time before `work_end`; the final RECOVERY_ALLOWANCE is reserved. When `bounded` (a BoundedAws that
     `aws` and `probe` were built on) is given, no AWS call can outlive its phase."""
+    require_certified(manifest)                 # H1: first statement, before any import, budget or AWS use
     from api_only_acceptance import (ROLLOUT_ALLOWANCE, RECOVERY_ALLOWANCE, assert_complete_baseline,
                                      required_seconds, run_acceptance)
     acceptance = manifest.get("acceptance")
     if acceptance is None:
         raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
-    run_end = clock() + required_seconds(acceptance)
+    extra = migration_extra(manifest)           # F6: attest + upgrade + attest + heartbeat wait are part of the budget, not hidden inside the rollout allowance
+    run_end = clock() + required_seconds(acceptance) + extra
     work_end = run_end - RECOVERY_ALLOWANCE
 
     def phase(end):
@@ -522,7 +619,7 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     state = {}
     try:
         report = execute(manifest, rollout_receipt, aws, sleep=sleep, state=state,
-                         deadline=phase(min(work_end, clock() + ROLLOUT_ALLOWANCE)))
+                         deadline=phase(min(work_end, clock() + ROLLOUT_ALLOWANCE + extra)))
         phase(work_end)
     except Exception as failure:
         # A partial rollout may already have changed ECS: restore the approved prior target if the rollout
@@ -532,6 +629,10 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
         except Exception:  # noqa: BLE001
             raise failure
         execute_recovery(manifest, recovery_receipt, aws, state.get("candidate"), sleep=sleep, deadline=phase(run_end))
+        if state.get("candidate") is None:
+            # N5: no API task definition was ever registered, so the API was never changed. Say exactly that, and carry the cause (for an UNCERTAIN
+            # migration it names the one task the owner must stop) in the message the owner reads, not only in the exception chain.
+            raise UnsafeRollout("Rollout stopped BEFORE any API change (the prior API was never replaced; the database schema, if migrated, was NOT downgraded). Cause: %s" % str(failure)[:600]) from failure
         raise UnsafeRollout("Rollout failed; the approved prior API target was restored") from failure
     outcome = run_acceptance(acceptance, probe, sleep=sleep, clock=clock)
     report["acceptance"] = outcome
@@ -546,7 +647,7 @@ def execute_with_acceptance(manifest, rollout_receipt, recovery_receipt, aws, pr
     return recovery
 
 
-def time_budget(*, acceptance, expires_at, env=os.environ, now=time.time):
+def time_budget(*, acceptance, expires_at, env=os.environ, now=time.time, extra=0):
     """Read the budget limits the workflow hands us and refuse unless all cover the worst case."""
     from datetime import datetime
     from api_only_acceptance import assert_time_budget
@@ -556,13 +657,14 @@ def time_budget(*, acceptance, expires_at, env=os.environ, now=time.time):
         receipt = datetime.fromisoformat(expires_at.replace("Z", "+00:00")).timestamp()
     except (KeyError, ValueError) as error:
         raise UnsafeRollout("Time-budget inputs are missing or malformed; nothing was changed") from error
-    assert_time_budget(acceptance, now=now(), receipt_expires_at=receipt, workflow_deadline=deadline,
+    assert_time_budget(dict(acceptance, window_seconds=acceptance["window_seconds"] + extra), now=now(), receipt_expires_at=receipt, workflow_deadline=deadline,
                        credentials_expire_at=credentials)
 
 
 def load_linked(args):
     """One owner rollout comment authorises the rollout and a bounded recovery in this same run."""
     manifest, rollout = load(args, operation="rollout")
+    require_certified(manifest)
     recovery = LinkedRecoveryReceipt(
         api=github_api, raw_manifest=rollout.raw, operation="recover",
         promotion_pr=manifest["promotion_pr"], comment_id=args.approval_comment_id,
@@ -608,8 +710,8 @@ def main():
         print(report["status"])
         return
     if args.mode in {"validate-accepted", "execute-accepted"}:
+        manifest, rollout, recovery = load_linked(args)       # refuses every non-staging tier before anything else (H1)
         from api_only_acceptance import CloudWatchProbe
-        manifest, rollout, recovery = load_linked(args)
         if "acceptance" not in manifest:
             raise UnsafeRollout("Measured acceptance requires an acceptance section in the approved manifest")
         if args.mode == "validate-accepted":
@@ -627,7 +729,7 @@ def main():
             manifest, rollout, recovery, aws,
             CloudWatchProbe(aws, target_group=API_TARGET_GROUP, started_at=time.time()),
             preflight=lambda: release_binder.assert_role_state(aws, manifest, tag, expires_at=args.expires_at),
-            budget=lambda: time_budget(acceptance=manifest["acceptance"], expires_at=args.expires_at),
+            budget=lambda: time_budget(acceptance=manifest["acceptance"], expires_at=args.expires_at, extra=migration_extra(manifest)),
             bounded=bounded)
         with args.report.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)
@@ -636,6 +738,8 @@ def main():
         return
     operation = "recover" if args.mode in {"validate-rollback", "rollback"} else "rollout"
     manifest, receipt = load(args, operation=operation)
+    if operation == "rollout":
+        require_certified(manifest)
     if args.mode in {"validate", "validate-rollback"}:
         print("Exact API-only artifact and unused owner approval verified")
         return

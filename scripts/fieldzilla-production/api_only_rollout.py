@@ -53,6 +53,20 @@ API_TARGET_GROUP = (
     "arn:aws:elasticloadbalancing:ap-south-1:918870682888:"
     "targetgroup/pmp-production-api/07cce0ebb89838ce"
 )
+# v5 (review F5/image-repository check): the RUNNING API/Worker image (digest 0710d903..., source 4da40011) exists ONLY in synergie/fieldzilla/staging/api
+# (readback 31 Dec: ImageNotFound in production/api). The unmodified route requires every running digest in production/api and would refuse on live state.
+# For the CSV release only, the prior/worker digests are read from the staging repository; the CANDIDATE stays in production/api (published by C5).
+CSV_PRIOR_API_REPOSITORY_NAME = "synergie/fieldzilla/staging/api"
+PRODUCTION_API_REPOSITORY_NAME = "synergie/fieldzilla/production/api"
+
+
+def prior_repository_name(manifest: dict[str, Any]) -> str:
+    from admin_release_entry import CSV_PR
+    return CSV_PRIOR_API_REPOSITORY_NAME if manifest.get("promotion_pr") == CSV_PR else PRODUCTION_API_REPOSITORY_NAME
+
+
+def prior_image_repository(manifest: dict[str, Any]) -> str:
+    return "918870682888.dkr.ecr.ap-south-1.amazonaws.com/" + prior_repository_name(manifest)
 ASG = "fieldzilla-production-ecs"
 ADMIN_TARGET_GROUP = (
     "arn:aws:elasticloadbalancing:ap-south-1:918870682888:"
@@ -147,6 +161,14 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
     }
     generic = is_generic(manifest)
     allowed = (required | GENERIC_FIELDS) if generic else required
+    if generic and "compatible_expansion" in manifest:
+        # One reviewed compatible schema expansion. Shape only here; every claim is bound to runner-derived facts in compatible_expansion.verify.
+        allowed = allowed | {"compatible_expansion"}
+        from compatible_expansion import NotCompatible, validate_evidence_shape
+        try:
+            validate_evidence_shape(manifest["compatible_expansion"])
+        except NotCompatible as error:
+            _require(False, f"compatible_expansion is malformed: {error}")
     if generic and "acceptance" in manifest:
         allowed = allowed | {"acceptance"}
         from api_only_acceptance import validate_acceptance
@@ -250,7 +272,8 @@ def _task(snapshot: dict[str, Any], name: str, expected_arn: str,
 def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
                      candidate_tag: str = MERGE,
                      prior_digest: str | None = None,
-                     worker_digest: str | None = None) -> dict[str, Any]:
+                     worker_digest: str | None = None,
+                     prior_repository: str = PRODUCTION_API_REPOSITORY_NAME) -> dict[str, Any]:
     """Read current AWS state; never accept caller-supplied task or health facts."""
     _require(candidate_tag in {MERGE, OWNER_V3_MERGE, FILTER_MERGE, PERFORMANCE_MERGE, DASHBOARD_MERGE}
              or _SHA.fullmatch(candidate_tag) is not None,
@@ -346,19 +369,19 @@ def collect_snapshot(aws: Callable[[str, str, dict[str, Any]], dict[str, Any]],
     }).get("imageDetails", [])
     _require(len(images) == 1 and candidate_tag in images[0].get("imageTags", []),
              "Exact reviewed merge image is unavailable")
-    def tags_of(digest: str, what: str) -> set[str]:
+    def tags_of(digest: str, what: str, repository: str = "synergie/fieldzilla/production/api") -> set[str]:
         # Registry tags are immutable in the production repository; reading them back
         # by digest (not only digest-by-tag) proves tag and digest name one image.
         rows = aws("ecr", "describe-images", {
-            "repositoryName": "synergie/fieldzilla/production/api",
+            "repositoryName": repository,
             "imageIds": [{"imageDigest": digest}],
         }).get("imageDetails", [])
         _require(len(rows) == 1 and rows[0].get("imageDigest") == digest,
                  f"{what} image is not in the registry")
         return set(rows[0].get("imageTags", []))
 
-    prior_tags = tags_of(prior_digest, "Running API") if prior_digest is not None else set()
-    worker_tags = tags_of(worker_digest, "Running Worker") if worker_digest is not None else set()
+    prior_tags = tags_of(prior_digest, "Running API", prior_repository) if prior_digest is not None else set()
+    worker_tags = tags_of(worker_digest, "Running Worker", prior_repository) if worker_digest is not None else set()
     candidate_tags = (tags_of(images[0].get("imageDigest"), "Candidate API")
                       if prior_digest is not None else set())
     return {
@@ -445,7 +468,7 @@ def api_task_request(prior_definition: dict[str, Any],
     containers = prior_definition.get("containerDefinitions", [])
     _require(len(containers) == 1 and containers[0].get("name") == "api"
              and containers[0].get("image") ==
-             f"{API_REPOSITORY}@{manifest['prior_api_digest']}"
+             f"{prior_image_repository(manifest)}@{manifest['prior_api_digest']}"
              and prior_definition.get("networkMode") == "bridge"
              and containers[0].get("portMappings") == [{
                  "containerPort": 8000, "hostPort": 8000, "protocol": "tcp",

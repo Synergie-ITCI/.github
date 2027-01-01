@@ -75,6 +75,7 @@ class PostCutoverFailureTests(Harness):
     def test_a_partial_rollout_failure_restores_the_prior_target_when_the_rollout_was_authorised(self):
         def failing(m, r, aws, *a, sleep=None, **kw):
             self.calls.append("execute")
+            kw["state"]["candidate"] = "arn:aws:ecs:r:1:task-definition/api:9"    # v26 (N5): the API task definition WAS registered, so the API may have changed
             raise UnsafeRollout("API did not reach verified healthy new-host state")
         runner.execute = failing
         with self.assertRaisesRegex(UnsafeRollout, "prior API target was restored"):
