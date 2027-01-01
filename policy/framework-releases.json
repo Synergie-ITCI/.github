@@ -4,7 +4,7 @@
   "consumer_release_selection": {
     "default": {"release": "pr-qa-v1-rc598", "commit": "85e37fd42dca3cd89e5e515d7fa9c9795f734e79"},
     "repositories": {
-      "Synergie-ITCI/programme-management-platform": {"release": "pr-qa-v1-rc600", "commit": "3d05f3d4067005ba927e75b6a8df84f5e3b415e8"},
+      "Synergie-ITCI/programme-management-platform": {"release": "pr-qa-v1-rc601", "commit": "0a026c0af4237e4d1ec1d9140476bae1fa0204bb"},
       "Synergie-ITCI/scholarships": {"release": "pr-qa-v1-rc601", "commit": "0a026c0af4237e4d1ec1d9140476bae1fa0204bb"},
       "Synergie-ITCI/bridgestone.synergieinsights.in": {"release": "pr-qa-v1-rc602", "commit": "0dbd26153c06f63766d3c1e34e1367acc9a377c6"},
       "Synergie-ITCI/saksham": {"release": "pr-qa-v1-rc552", "commit": "a1deff0514f521ed76b2cd8eabd8ce27b233aa9d"},
