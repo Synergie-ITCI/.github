@@ -29,7 +29,7 @@ import csv_image_scope
 from application_runner import github_api
 from compatible_expansion import NotCompatible, verify as verify_expansion
 from expansion_facts import collect as expansion_facts
-from migration_step import MIGRATION_ALLOWANCE, MigrationStop, online_migrate, once, require_certified_tier, validate_request, worker_heartbeat
+from migration_step import BIND_TO_RUN_GAP_SECONDS, MIGRATION_ALLOWANCE, REGISTER_SEPARATION_SECONDS, MigrationStop, online_migrate, once, require_certified_tier, validate_request, worker_heartbeat
 from approval_receipts import ApprovalReceipt, LinkedRecoveryReceipt
 from execution_artifact import read_manifest_artifact
 from execution_gate import REPOSITORY
@@ -167,8 +167,54 @@ def expansion_result(manifest):
     return verified, api_span, worker_span
 
 
+REGISTRATION_GRACE_SECONDS = 5
+# v39: worst case between the start of the migration phase and the opening of the registration window: bind-to-run gap + separation + grace, on top of the migration allowance.
+REGISTRATION_WAIT_ALLOWANCE = BIND_TO_RUN_GAP_SECONDS + REGISTER_SEPARATION_SECONDS + 60
+
+
 def migration_extra(manifest):
-    return MIGRATION_ALLOWANCE if manifest.get("compatible_expansion") else 0
+    return MIGRATION_ALLOWANCE + REGISTRATION_WAIT_ALLOWANCE if manifest.get("compatible_expansion") else 0
+
+
+def _live_policy(aws):
+    import release_binder
+    return aws("iam", "get-role-policy", {"RoleName": release_binder.ROLE_NAME, "PolicyName": release_binder.POLICY_NAME}).get("PolicyDocument")
+
+
+def assert_migration_fits(aws, *, now=time.time):
+    """Before the first run-task: the whole migration allowance must end before the run/pass grants do (T1); otherwise nothing is started."""
+    import release_binder
+    until = release_binder.migration_until(_live_policy(aws))
+    if until is None:
+        raise UnsafeRollout("The live binding carries no migration grant; nothing was run")
+    if now() + MIGRATION_ALLOWANCE > release_binder._parse(until).timestamp():
+        raise UnsafeRollout("The migration would outlive its time-limited grant; nothing was run")
+
+
+def wait_for_registration_window(aws, *, sleep=time.sleep, now=time.time, deadline=None):
+    """After the migration: wait until the registration grant opens (T2, enforced by IAM on aws:CurrentTime, not by this wait). Returns the seconds waited."""
+    import release_binder
+    start = release_binder.registration_not_before(_live_policy(aws))
+    if start is None:
+        return 0
+    wait = release_binder._parse(start).timestamp() + REGISTRATION_GRACE_SECONDS - now()
+    if wait <= 0:
+        return 0
+    if deadline is not None and wait >= deadline.remaining():
+        raise UnsafeRollout("The registration window opens after this run's deadline; the prior API was not replaced and the schema was not downgraded")
+    sleep(wait)
+    return wait
+
+
+def _text_at(ref, path):
+    """UTF-8 text of one file at an exact commit (bounded), read from GitHub; "" when it is absent or not a bounded base64 file."""
+    import base64
+
+    reply = github_api(f"repos/{REPOSITORY}/contents/{path}?ref={ref}")
+    encoded = reply.get("content", "")
+    if reply.get("type") != "file" or reply.get("encoding") != "base64" or not isinstance(encoded, str) or len(encoded) > 1_500_000:
+        return ""
+    return base64.b64decode(encoded.replace("\n", ""), validate=True).decode("utf-8")
 
 
 def verify_generic_source(manifest, caller_sha):
@@ -201,7 +247,8 @@ def verify_generic_source(manifest, caller_sha):
         raise UnsafeRollout("Reviewed merge is not on the protected main caller")
     if promotion_pr == csv_image_scope.CSV_PR:      # v26: the mandatory fieldzilla-exec-v2 online-migration callers, read from the same merge...caller compare
         try:
-            csv_image_scope.gate_d_caller_delta(onto_main)
+            csv_image_scope.gate_d_caller_delta(onto_main, hosting_at_merge=_text_at(merge_sha, csv_image_scope.GATE_D_HOSTING_PATH),
+                                                hosting_at_caller=_text_at(caller_sha, csv_image_scope.GATE_D_HOSTING_PATH))
         except ValueError as error:
             raise UnsafeRollout(str(error)) from None
     verified, api_span, worker_span = expansion_result(manifest)
@@ -466,12 +513,14 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep, deadline=None, state=No
         # mutation and cannot be reused. The migration never stops a service and never downgrades; if it fails or any post-check fails the prior API
         # (still compatible with the kept schema) has NOT been replaced and keeps serving.
         authorize = once(receipt.consume)
+        assert_migration_fits(aws)                                      # v39: before the receipt is consumed and before any run-task
         try:
             migrated = online_migrate(aws, manifest, authorize=authorize, probe=lambda since_ms: expansion_probe(aws, manifest, since_ms), sleep=sleep)
         except MigrationStop as error:
             raise UnsafeRollout(f"Online migration stopped: {error}") from None
         if migrated["status"] != "upgraded":
             raise UnsafeRollout(f"Online migration did not complete ({migrated['status']}); the prior API was not replaced and the schema was not downgraded")
+        wait_for_registration_window(aws, sleep=sleep, deadline=deadline)   # v39: the API registration grant opens only after the migration grants ended (IAM-enforced)
     result = aws("ecs", "describe-task-definition", {
         "taskDefinition": manifest["prior_api_task_definition"],
     })

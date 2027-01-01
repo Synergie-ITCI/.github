@@ -1,5 +1,14 @@
 """C5: per-release image-publication scope for the volunteer-CSV release (API and Admin images, one artifact).
 
+Re-keyed 1 Jan 2027 (FZ03-FINAL-20270101-MERGE-03): the release is the ACTUAL reviewed merge on product main, PR #1434 (merge cb13c4cf, single-commit head cc00e9122, base 36f9221b),
+never the open DRAFT #1428 (head a3acca39, "not for merge"). a3acca39 stays only as the REHEARSED identity: its `apps` and `scripts` subtrees are byte-identical to the release tree and the root
+differs only by the 13 reviewed rehearsal files, so rehearsal evidence of a3acca39 applies by content (see tree_delta).
+
+Verification is split so that no check needs a value the build itself produces (the former circularity):
+  * verify_scope(phase="prebuild"): identity, merged-PR lineage, trees and blobs, migration bytes, audit authorization, QA evidence. Everything is known BEFORE the credentialless build.
+  * verify_scope(phase="full") (default, used by every publication/prepare stage): the prebuild checks PLUS the post-build binding (artifact/run ids, archive and image digests, builder
+    provenance, independent rehearsal run and receipt). release() and bind_expansion() (Gate D) still refuse while anything is unbound.
+
 Mirrors the per-release image-scope verifiers in issued_windows.py but deliberately does NOT use the SQL-free
 path: the release carries migration 0114, which alembic_risk classifies "enhanced", so an exact audited
 migration authorization (policy/audited-migration-authorizations.json, activated in the immutable QA release)
@@ -17,13 +26,24 @@ from admin_release_entry import CSV_PR, ENTRY as ADMIN_ENTRY  # one source for t
 REPOSITORY = "Synergie-ITCI/programme-management-platform"
 CENTRAL = "Synergie-ITCI/.github"
 KINDS = ("api", "admin-web")
-# N8: CANDIDATE_HEAD / CANDIDATE_TREE are the REHEARSED identity (what the rehearsal workflow literal and the receipt name). The RELEASE head and merge tree are bound later in PENDING
-# (release_head, release_tree) and are related to the rehearsed identity by CONTENT, never by a main SHA (which would be circular): `apps` and `scripts` subtree ids are equal and the
-# root tree differs only by the reviewed rehearsal files. The release head is therefore not named in any workflow or receipt.
+# N8: CANDIDATE_HEAD / CANDIDATE_TREE are the REHEARSED identity (what the rehearsal workflow literal and the receipt name; they are the DRAFT #1428 head and are never the release). The RELEASE head
+# and merge tree are IDENTITY below and are related to the rehearsed identity by CONTENT, never by a main SHA (which would be circular): `apps` and `scripts` subtree ids are equal and the
+# root tree differs only by the reviewed rehearsal files.
 CANDIDATE_HEAD = "a3acca39d4add8e240471661c16a45825d6909eb"
 CANDIDATE_TREE = "34ea7c40a5f4ff29e19af20248277b62fd1c031a"
 APPS_TREE = "f76074d7938e6627fe4a5b7ca3881149d7a9d6ed"
 SCRIPTS_TREE = "ec206261f468c4fd3e1ddf2e2b750b3aaaec0c1a"
+# The MERGED release identity (derived from git and the GitHub PR record, not guessed): product PR #1434 "FZ-03 Gate C: exact release tree 63c30bbf", merged 2027-01-01T02:37:25Z.
+# head cc00e912 is ONE commit on main 36f9221b; the merge cb13c4cf has parents [36f9221b, cc00e912] and the IDENTICAL tree f57b545b (which the builder, the runner and the audit row all require).
+# Later main commits (#1436 v2 callers, the hosting build job) are NOT part of the release tree; Gate D checks them by gate_d_caller_delta.
+IDENTITY = {
+    "pr": CSV_PR,
+    "head": "cc00e91228fdf1f1424e8e292bbeb9e5f73980b1",
+    "base": "36f9221b817462d658eb153ee378d3f6c4aec169",
+    "merge": "cb13c4cf6e67aae67350ea514c8ae10ef710b2fb",
+    "tree": "f57b545b0f9382386284eb719d24fb07cb4fd324",
+}
+DRAFT_PR = 1428          # the open draft this release used to be keyed to; it is never a valid promotion identity
 REHEARSAL_FILE_BLOBS = {         # the only tree difference allowed between the rehearsed tree and the release head/merge tree (all added, none modified or removed)
     ".github/workflows/fieldzilla-expansion-rehearsal.yml": "313d4ac095ade02f94e8343b08d789dc7ac940a0",
     ".github/rehearsal/run_rehearsal.py": "5aada94ded1ef5acdd388fa508c191911fd0e08c",    # v15: the blob product main actually carries (#1431). It is inert (workflow_dispatch only) and is NOT what the isolated Stage runs executed
@@ -42,12 +62,11 @@ REHEARSAL_FILE_BLOBS = {         # the only tree difference allowed between the 
 }
 # v15: EVIDENCE provenance, kept distinct from the release-tree pin above. The isolated Stage 0/1/2 runs executed this frozen v13 copy (blob and sha256 below); it is in NO release tree and is never compared with one.
 FROZEN_STAGE_EVIDENCE_FILES = {".github/rehearsal/run_rehearsal.py": {"blob": "5c5a3acd229577b24e060013ced693fbf31558b6", "sha256": "58180d76f26311cc08a6ff5899469173a9f28f1442c27d8cfcf33ddcdcee4b85"}}
-# v25 split (build stage vs Gate D stage). The credentialless build binds the merged release tree, whose two production callers keep the CERTIFIED fieldzilla-exec-v1 bytes
-# (the only bytes PR-QA rc600 recognises, byte for byte). The online-migration executor tag fieldzilla-exec-v2 stays MANDATORY for Gate D: gate_d_caller_rule() refuses
-# anything but the two v2 caller blobs, and it is checked by the Gate D stage on the main that Gate D will run from, after the central tag, template and PR-QA pin exist.
+# The credentialless build binds the merged release tree, whose two production callers keep the certified v1 bytes.
+# Gate D separately checks the exact protected-main caller and R2 preparation blobs after the product PRs merge.
 # Nothing is tagged or re-pinned by these constants.
 BUILD_EXECUTOR_TAG = "fieldzilla-exec-v1"
-GATE_D_EXECUTOR_TAG = "fieldzilla-exec-v2"
+GATE_D_EXECUTOR_TAG = "fieldzilla-exec-v3"
 CALLER_BLOBS = {            # path -> blob the rehearsed AND the release tree must hold at the build stage (the certified v1 callers, equal to main's)
     ".github/workflows/fieldzilla-production-accepted.yml": "a7e0039e594881330139dcd5fca1d0015dd3d4a3",
     ".github/workflows/fieldzilla-production-recover-accepted.yml": "48e5c66b16b83dc4c3b7187bf83905297a199a6f",
@@ -55,6 +74,12 @@ CALLER_BLOBS = {            # path -> blob the rehearsed AND the release tree mu
 GATE_D_CALLER_REPIN = {     # path -> (v1 blob, required v2 blob at Gate D); literal tag v1 -> v2, 4 + 2 occurrences, same length
     ".github/workflows/fieldzilla-production-accepted.yml": ("a7e0039e594881330139dcd5fca1d0015dd3d4a3", "b376102cfb98f2fcb43c4fcb293e2581f5f74432"),
     ".github/workflows/fieldzilla-production-recover-accepted.yml": ("48e5c66b16b83dc4c3b7187bf83905297a199a6f", "3be1b162494d39cc3d5024e4005f1c6aa04e5786"),
+}
+GATE_D_PREPARED_FILES = {  # exact protected-main blobs from merged product PRs #1436 and #1437
+    ".github/rehearsal/r2_scripts.py": ("modified", "7a5a0d0e7323cc15dca459345a75eacbcdb55dce"),
+    ".github/rehearsal/run_r2.py": ("modified", "632d291ffd0ea35a6e7e4721594d0b6742b6ddcf"),
+    ".github/workflows/fieldzilla-expansion-r2.yml": ("modified", "89928d1dd55e2ea8af10accf36e29a7f08697f65"),
+    ".github/workflows/fieldzilla-production-publish-accepted.yml": ("added", "476ef3350cd9d3b2aaa9bbe2321663b25c93b694"),
 }
 SPAN_BASE = "4da40011c5384db15917138bd1adfb3341ac5b1a"   # source of the running API/worker build
 MIGRATION_PATH = "apps/api/alembic/versions/20261225_0114_volunteer_productivity_export.py"
@@ -106,51 +131,89 @@ CHANGED_BLOBS = {
     "docs/operations/configurable-exports.md": "2d1c6c29664facc4ec9362a7041ac3f3e7468f9e",
 }
 
-PENDING = {
-    "base": None, "merge": None, "qa_release": None, "qa_sha": None,
-    "builder_tag": None, "builder_sha": None, "builder_caller": None,
-    "artifact_id": None, "run_id": None, "archive_sha256": None,
-    "api_image_digest": None, "api_archive_sha256": None,
-    "admin_image_digest": None, "admin_archive_sha256": None,
-    "qa_run_id": None, "qa_artifact_id": None, "qa_archive_sha256": None,
-    "rehearsal_run_id": None, "rehearsal_receipt_sha256": None, "rehearsal_tier": None,
-    "audit_authorization_id": None,
-    "staging_catalog_fingerprint": None,                           # v18: schema-only fingerprint of the staging class (catalog only, no data); the R2 seed must reproduce it
-    "release_head": None, "release_tree": None,          # N8: the final release head and merge tree, bound after the workflow commit is on main (no circular SHA)
-}
+# Values that do not exist yet. Every one is None (fail closed) and is bound by a reviewed central commit by the named producer; none is a SHA of the release itself.
+PREBUILD_KEYS = (        # known before the credentialless build; the build stage requires exactly these
+    "qa_release", "qa_sha",                                                    # central QA release tag/commit that ACTIVATED the audit authorization (owner-merged central PR + tag)
+    "qa_run_id", "qa_artifact_id", "qa_archive_sha256",                        # the PR-QA run/artifact for PR #1434 head/base (read from GitHub)
+    "audit_authorization_id",                                                  # the time-bounded (<=24 h) audited authorization row (owner-issued, central PR)
+)
+POSTBUILD_KEYS = (       # produced by the build, the independent rehearsal or the publisher; only publication and Gate D require them
+    "builder_tag", "builder_sha", "builder_caller",                            # central tag/commit that ran the build and the product main commit of the hosting caller
+    "artifact_id", "run_id", "archive_sha256",                                 # the private candidate artifact and its build run
+    "api_image_digest", "api_archive_sha256", "admin_image_digest", "admin_archive_sha256",
+    "rehearsal_run_id", "rehearsal_receipt_sha256", "rehearsal_tier",
+    "staging_catalog_fingerprint",                                             # v18: schema-only fingerprint of the staging class (catalog only, no data)
+)
+PENDING = {key: None for key in PREBUILD_KEYS + POSTBUILD_KEYS}
+PHASES = ("prebuild", "full")
 
 
-def missing(pending: dict = PENDING) -> list[str]:
-    return [key for key, value in pending.items() if value is None]
+def missing(pending: dict = PENDING, keys: tuple = PREBUILD_KEYS + POSTBUILD_KEYS) -> list[str]:
+    return [key for key in keys if pending.get(key) is None]
 
 
-def release(pending: dict = PENDING) -> dict:
-    """The RELEASES-shaped record for candidate_publication; refuses while anything is unbound."""
-    gone = missing(pending)
+def _identity_ok(identity: dict) -> None:
+    for key in ("head", "base", "merge", "tree"):
+        if not SHA40.fullmatch(str(identity.get(key))):
+            raise ValueError(f"{key} is not an exact SHA")
+    if len({identity["base"], identity["head"], identity["merge"]}) != 3:
+        raise ValueError("base, head and merge must be three different commits")
+    if identity.get("pr") == DRAFT_PR or identity["head"] == CANDIDATE_HEAD:
+        raise ValueError("The open draft identity is never a release identity")
+
+
+def prebuild_release(pending: dict = PENDING, identity: dict = IDENTITY) -> dict:
+    """Everything known before the build (merged identity + QA + audit id). Refuses while any pre-build value is unbound or malformed."""
+    _identity_ok(identity)
+    gone = missing(pending, PREBUILD_KEYS)
+    if gone:
+        raise ValueError("CSV image release has no eligible pre-build identity yet: " + ", ".join(gone))
+    if not SHA40.fullmatch(str(pending["qa_sha"])) or not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*", str(pending["qa_release"])):
+        raise ValueError("qa_release/qa_sha is not an exact PR-QA release")
+    if not SHA64.fullmatch(str(pending["qa_archive_sha256"])):
+        raise ValueError("qa_archive_sha256 is not a SHA-256")
+    for key in ("qa_run_id", "qa_artifact_id"):
+        if type(pending[key]) is not int or pending[key] < 1:
+            raise ValueError(f"{key} is not a positive integer")
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", str(pending["audit_authorization_id"])):
+        raise ValueError("audit_authorization_id is not an authorization id")
+    return {"head": identity["head"], "base": identity["base"], "merge": identity["merge"], "tree": identity["tree"],
+            "qa_release": pending["qa_release"], "qa_sha": pending["qa_sha"],
+            "artifact_name": f"fieldzilla-pr{identity['pr']}-candidate-images-{identity['merge']}"}
+
+
+def build_tuple(pending: dict = PENDING, identity: dict = IDENTITY) -> tuple:
+    """The candidate_images.RELEASES row (head, base, merge, qa_release, qa_sha). QA fields stay None until bound; candidate_images.verify_release then refuses every manifest."""
+    _identity_ok(identity)
+    return (identity["head"], identity["base"], identity["merge"], pending.get("qa_release"), pending.get("qa_sha"))
+
+
+def release(pending: dict = PENDING, identity: dict = IDENTITY) -> dict:
+    """The RELEASES-shaped record for candidate_publication (PRE- plus POST-build); refuses while anything is unbound."""
+    rel = prebuild_release(pending, identity)
+    gone = missing(pending, POSTBUILD_KEYS)
     if gone:
         raise ValueError("CSV image release has no eligible artifacts yet: " + ", ".join(gone))
-    for key in ("base", "merge", "qa_sha", "builder_sha", "builder_caller", "release_head", "release_tree"):
+    for key in ("builder_sha", "builder_caller"):
         if not SHA40.fullmatch(str(pending[key])):
             raise ValueError(f"{key} is not an exact SHA")
-    for key in ("archive_sha256", "api_archive_sha256", "admin_archive_sha256", "qa_archive_sha256", "rehearsal_receipt_sha256", "staging_catalog_fingerprint"):
+    if not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*", str(pending["builder_tag"])):
+        raise ValueError("builder_tag is not an exact PR-QA release")
+    for key in ("archive_sha256", "api_archive_sha256", "admin_archive_sha256", "rehearsal_receipt_sha256", "staging_catalog_fingerprint"):
         if not SHA64.fullmatch(str(pending[key])):
             raise ValueError(f"{key} is not a SHA-256")
     for key in ("api_image_digest", "admin_image_digest"):
         if not DIGEST.fullmatch(str(pending[key])):
             raise ValueError(f"{key} is not an immutable digest")
-    for key in ("artifact_id", "run_id", "qa_run_id", "qa_artifact_id", "rehearsal_run_id"):
+    for key in ("artifact_id", "run_id", "rehearsal_run_id"):
         if type(pending[key]) is not int or pending[key] < 1:
             raise ValueError(f"{key} is not a positive integer")
     if pending["rehearsal_tier"] not in ("staging", "rehearsal-ci-postgres"):
         raise ValueError("rehearsal_tier must be exactly staging or rehearsal-ci-postgres")
     if pending["api_image_digest"] == pending["admin_image_digest"]:
         raise ValueError("API and Admin images must be distinct")
-    if pending["base"] == pending["merge"]:
-        raise ValueError("base and merge must differ")
     return {
-        "head": pending["release_head"], "rehearsed_head": CANDIDATE_HEAD, "base": pending["base"], "merge": pending["merge"], "tree": pending["release_tree"],
-        "qa_release": pending["qa_release"], "qa_sha": pending["qa_sha"],
-        "artifact_name": f"fieldzilla-pr{CSV_PR}-candidate-images-{pending['merge']}",
+        **rel, "rehearsed_head": CANDIDATE_HEAD,
         "builder_tag": pending["builder_tag"], "builder_sha": pending["builder_sha"], "builder_caller": pending["builder_caller"],
         "kinds": KINDS,
         "candidate": {
@@ -170,14 +233,14 @@ def availability_artifact(pending: dict = PENDING) -> dict:
 
 
 def qa_evidence(pending: dict = PENDING) -> dict:
-    release(pending)
+    prebuild_release(pending)
     return {"policy_release": pending["qa_release"], "policy_sha": pending["qa_sha"], "run_id": pending["qa_run_id"],
             "artifact_id": pending["qa_artifact_id"], "archive_sha256": pending["qa_archive_sha256"]}
 
 
-def bind_admin_entry(pending: dict = PENDING, entry: dict = ADMIN_ENTRY) -> None:
+def bind_admin_entry(pending: dict = PENDING, entry: dict = ADMIN_ENTRY, identity: dict = IDENTITY) -> None:
     """C4 and C5 must name the same reviewed merge and the same two images (no unbound image)."""
-    rel = release(pending)
+    rel = release(pending, identity)
     images = rel["candidate"]["images"]
     if (entry.get("head_sha"), entry.get("base_sha"), entry.get("merge_sha")) != (rel["head"], rel["base"], rel["merge"]):
         raise ValueError("Admin-only entry and image release name different commits")
@@ -185,12 +248,12 @@ def bind_admin_entry(pending: dict = PENDING, entry: dict = ADMIN_ENTRY) -> None
         raise ValueError("Admin-only entry digests differ from the published candidate images")
 
 
-def bind_expansion(evidence: dict, head_sha: str, pending: dict = PENDING) -> None:
+def bind_expansion(evidence: dict, head_sha: str, pending: dict = PENDING, identity: dict = IDENTITY) -> None:
     """C2 <-> C5 shared binding (review F4): the manifest's compatible_expansion evidence must be exactly what C5 pinned: same candidate, migration, two-row ledger
     transition, rehearsal run and receipt hash. Called by the API-only runner for the CSV promotion; any difference refuses."""
-    release(pending)
+    release(pending, identity)
     receipt = evidence.get("staging_receipt") or {}
-    if (head_sha != pending["release_head"] or evidence.get("migration_path") != MIGRATION_PATH or evidence.get("migration_blob_sha") != MIGRATION_BLOB
+    if (head_sha != identity["head"] or evidence.get("migration_path") != MIGRATION_PATH or evidence.get("migration_blob_sha") != MIGRATION_BLOB
             or evidence.get("database_revisions_before") != EXPECTED_DATABASE["before"] or evidence.get("database_revisions_after") != EXPECTED_DATABASE["after"]
             or evidence.get("revision") != EXPECTED_DATABASE["after"][-1] or evidence.get("running_api_head") != EXPECTED_DATABASE["before"][-1]
             or evidence.get("rehearsal_tier") != pending["rehearsal_tier"] or evidence.get("staging_receipt_sha256") != pending["rehearsal_receipt_sha256"] or receipt.get("run_id") != pending["rehearsal_run_id"]
@@ -227,12 +290,66 @@ def tree_delta(rehearsed_root: dict, actual_root: dict, rehearsed_github: dict, 
 
 
 GATE_D_HOSTING_PATH = ".github/workflows/fieldzilla-production-hosting.yml"
-GATE_D_HOSTING_BLOB = None     # v27: the blob of the product hosting workflow that carries this release's build job (every release adds one, gated on its source sha); bound by a central edit after that caller PR merges. Unbound = Gate D refuses.
+CANDIDATE_IMAGES_WORKFLOW = "Synergie-ITCI/.github/.github/workflows/fieldzilla-production-candidate-images.yml"
+# Former GATE_D_HOSTING_BLOB (a pinned blob of the product hosting workflow) is REMOVED: that blob contains the build job's central tag/sha literals, and those are exactly the builder
+# identity (builder_tag/builder_sha) that only exists after the central build release is cut, so the blob could never be known before it was needed (self-reference). The same intent is
+# enforced without a circular value: the hosting workflow on the Gate D main must (1) be a `modified` file, (2) differ from its content at the reviewed merge by INSERTED lines only
+# (no existing job, trigger or permission edited or removed), and (3) carry, for this release head, exactly the build job whose literals equal the bound builder/merge/artifact identity
+# and a publication job of the same head. A different blob passing these checks carries the same bound literals, so this is not weaker than a blob pin for what the pin protected.
+_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 
 
-def gate_d_caller_delta(compare: dict, hosting_blob=None) -> None:
-    """Gate D stage, pure, over the runner's own merge...caller compare read: main may be ahead of the reviewed merge by exactly the two fieldzilla-exec-v2 caller workflows
-    (status modified, blob identity equal to the pinned v2 blob) plus the one hosting workflow whose blob is bound (it carries this release's build job), and by nothing else. An identical caller (v1 bytes), any other file, a rename, a removal, a truncated list or a duplicate is refused."""
+def _jobs(text: str) -> dict:
+    lines, jobs, current, in_jobs = text.splitlines(), {}, None, False
+    for line in lines:
+        if not in_jobs:
+            in_jobs = line.rstrip() == "jobs:"
+            continue
+        found = _JOB.match(line)
+        if found:
+            current = found.group(1)
+            if current in jobs:
+                raise ValueError("Hosting workflow has a duplicate job")
+            jobs[current] = []
+        elif current is not None:
+            jobs[current].append(line)
+    return {name: "\n".join(body) for name, body in jobs.items()}
+
+
+def hosting_release_jobs(text: str, rel: dict) -> None:
+    """Pure: the product hosting workflow text carries this release's build job (exact literals) and a publication job for the same head, and nothing else names the head."""
+    head, guard = rel["head"], "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
+    mine = {name: body for name, body in _jobs(text).items() if f"inputs.source_sha == '{head}'" in body}
+    builds = {n: b for n, b in mine.items() if "inputs.mode == 'build-reviewed-candidates'" in b}
+    publishes = {n: b for n, b in mine.items() if n not in builds}
+    if len(builds) != 1 or not 1 <= len(publishes) <= 2:
+        raise ValueError("Hosting workflow must carry exactly one build job and one or two publication jobs for the release head")
+    (build,) = builds.values()
+    uses = f"uses: {CANDIDATE_IMAGES_WORKFLOW}@{rel['builder_tag']}"
+    literals = (guard, uses, "mode: build", f"workflow-tag: {rel['builder_tag']}", f"central-sha: {rel['builder_sha']}", "caller-sha: ${{ inputs.caller_sha }}",
+                f"candidate-merge-sha: {rel['merge']}", f"candidate-artifact-name: {rel['artifact_name']}")
+    for literal in literals:
+        if build.count(literal) != 1:
+            raise ValueError("Hosting build job does not carry the exact bound builder/merge/artifact literal: " + literal.split(":")[0])
+    for body in publishes.values():
+        if guard not in body or f"uses: {CANDIDATE_IMAGES_WORKFLOW}@pr-qa-v1-rc" not in body or not re.search(r"central-sha: [0-9a-f]{40}", body):
+            raise ValueError("Hosting publication job is not the guarded pinned central publisher")
+
+
+def hosting_insert_only(at_merge: str, at_caller: str) -> None:
+    import difflib
+
+    for tag, *_ in difflib.SequenceMatcher(None, at_merge.splitlines(), at_caller.splitlines(), autojunk=False).get_opcodes():
+        if tag not in ("equal", "insert"):
+            raise ValueError("Hosting workflow changed existing content at the merge (only inserted jobs are allowed)")
+
+
+def gate_d_caller_delta(compare: dict, *, hosting_at_merge: str = "", hosting_at_caller: str = "", pending: dict = PENDING, identity: dict = IDENTITY) -> None:
+    """Gate D accepts only the exact merged caller/R2 blobs and the inserted hosting build jobs.
+
+    The hosting workflow has no precomputed blob because its builder tag is bound later;
+    its complete old content must remain and its inserted jobs must match that binding.
+    """
     files = compare.get("files")
     commits = compare.get("total_commits")
     if (compare.get("status") != "ahead" or not isinstance(files, list) or not 0 < len(files) < 300
@@ -240,21 +357,30 @@ def gate_d_caller_delta(compare: dict, hosting_blob=None) -> None:
         raise ValueError("Gate D requires the caller to be ahead of the reviewed merge by the fieldzilla-exec-v2 caller workflows only")
     got = {}
     for row in files:
-        if row.get("previous_filename") or row.get("status") != "modified" or row.get("filename") in got:
+        if row.get("previous_filename") or row.get("filename") in got:
             raise ValueError("Gate D caller delta contains a rename, removal, addition or duplicate")
-        got[row["filename"]] = row.get("sha")
-    hosting = hosting_blob or GATE_D_HOSTING_BLOB
-    if not (isinstance(hosting, str) and SHA40.fullmatch(hosting)):
-        raise ValueError("Gate D build-caller (hosting workflow) blob is not bound")
-    if got != {**{path: v2 for path, (_v1, v2) in GATE_D_CALLER_REPIN.items()}, GATE_D_HOSTING_PATH: hosting}:
-        raise ValueError("Gate D caller delta is not exactly the two fieldzilla-exec-v2 caller workflows plus the bound build-caller hosting workflow")
+        got[row["filename"]] = (row.get("status"), row.get("sha"))
+    expected = {path: ("modified", v2) for path, (_v1, v2) in GATE_D_CALLER_REPIN.items()}
+    expected.update(GATE_D_PREPARED_FILES)
+    if not SHA40.fullmatch(str(got.get(GATE_D_HOSTING_PATH, (None, None))[1])):
+        raise ValueError("Gate D hosting workflow blob is unavailable")
+    expected[GATE_D_HOSTING_PATH] = ("modified", got.get(GATE_D_HOSTING_PATH, (None, None))[1])
+    if got != expected:
+        raise ValueError("Gate D caller delta differs from the exact reviewed preparation files and build-caller hosting workflow")
+    if not (isinstance(hosting_at_merge, str) and hosting_at_merge and isinstance(hosting_at_caller, str) and hosting_at_caller):
+        raise ValueError("Gate D build-caller (hosting workflow) text is not available")
+    hosting_insert_only(hosting_at_merge, hosting_at_caller)
+    hosting_release_jobs(hosting_at_caller, release(pending, identity))
 
 
 def gate_d_caller_rule(github_blobs: dict) -> None:
-    """Gate D stage, pure: the main Gate D runs from must hold exactly the two fieldzilla-exec-v2 callers (mandatory online-migration executor); v1 or anything else is refused."""
+    """Gate D main must hold the exact governed callers and merged preparation files."""
     for path, (_v1, v2) in GATE_D_CALLER_REPIN.items():
         if github_blobs.get(path) != v2:
             raise ValueError("Gate D requires the fieldzilla-exec-v2 caller workflows: " + path)
+    for path, (_status, blob) in GATE_D_PREPARED_FILES.items():
+        if github_blobs.get(path) != blob:
+            raise ValueError("Gate D preparation file differs: " + path)
 
 
 def _tree_maps(api, commit_sha: str) -> tuple[dict, dict]:
@@ -310,7 +436,7 @@ def _blob_scope(api, head: str) -> None:
         raise ValueError("CSV image file scope or file content differs from the reviewed span")
 
 
-def _audit_row(manifest, *, api, activated_policies, now, source_bytes):
+def _audit_row(manifest, *, api, activated_policies, now, source_bytes, pending: dict = PENDING, identity: dict = IDENTITY):
     from alembic_risk import classify
 
     kind, _ = classify(source_bytes)
@@ -320,7 +446,7 @@ def _audit_row(manifest, *, api, activated_policies, now, source_bytes):
     if expected.get("baseline") is not None or not isinstance(expected.get("sql"), str) or not re.fullmatch(
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", expected["sql"]):
         raise ValueError("Enhanced migration approval must be one exact audited authorization")
-    if expected["sql"] != PENDING["audit_authorization_id"]:
+    if expected["sql"] != pending["audit_authorization_id"]:
         raise ValueError("Audited authorization is not the one bound to this release")
     main = api(f"repos/{CENTRAL}/git/ref/heads/main").get("object", {}).get("sha", "")
     if not SHA40.fullmatch(main):
@@ -337,11 +463,9 @@ def _audit_row(manifest, *, api, activated_policies, now, source_bytes):
     bundled = [item for item in activated_policies[AUDIT_POLICY_PATH] if item.get("authorization_id") == expected["sql"]]
     if bundled != [row]:
         raise ValueError("Live audited authorization differs from the activated immutable QA release")
-    chain = row.get("migration_chain")
-    if chain is not None and [(c.get("migration_path"), c.get("migration_sha256"), c.get("delete_fingerprints")) for c in chain] != [
-            (MIGRATION_PATH, MIGRATION_SHA256, [])]:
-        raise ValueError("Audited migration chain differs from 0114 alone")
-    if (row.get("repository") != REPOSITORY or row.get("repository_id") != 1315697868 or row.get("pr_number") != CSV_PR
+    if "migration_chain" in row:
+        raise ValueError("CSV release must bind the single 0114 migration")
+    if (row.get("repository") != REPOSITORY or row.get("repository_id") != 1315697868 or row.get("pr_number") != identity["pr"]
             or row.get("base_ref") != "main" or row.get("expected_head_sha") != manifest["application"]["source_sha"]
             or row.get("expected_base_sha") != manifest["base_sha"] or row.get("migration_path") != MIGRATION_PATH
             or row.get("migration_sha256") != MIGRATION_SHA256 or row.get("delete_fingerprints") != []
@@ -355,12 +479,15 @@ def _audit_row(manifest, *, api, activated_policies, now, source_bytes):
         raise ValueError("Execution exceeds the audited authorization window")
 
 
-def verify_scope(manifest, *, api, activated_policies, now=None) -> None:
-    rel = release()                                    # refuses while any identity is unbound
-    bind_admin_entry()
-    evidence = qa_evidence()
+def verify_scope(manifest, *, api, activated_policies, now=None, phase="full", pending: dict = PENDING, identity: dict = IDENTITY, entry: dict = ADMIN_ENTRY) -> None:
+    """phase="prebuild": everything that exists before the credentialless build (the build stage, and only it, passes this).
+    phase="full" (the default, so any caller that does not opt out is strict): prebuild PLUS the post-build binding. An unknown phase is refused."""
+    if phase not in PHASES:
+        raise ValueError("Unknown CSV verification phase")
+    rel = prebuild_release(pending, identity)          # refuses while any pre-build identity is unbound
+    evidence = qa_evidence(pending)
     if (manifest.get("scope") != "production-images" or manifest.get("operation") != "prepare"
-            or manifest.get("promotion_pr") != CSV_PR
+            or manifest.get("promotion_pr") != identity["pr"]
             or manifest.get("application") != {"source_sha": rel["head"]}
             or manifest.get("base_sha") != rel["base"]
             or set(manifest.get("review_authorizations", {})) != {"baseline", "sql"}
@@ -369,15 +496,18 @@ def verify_scope(manifest, *, api, activated_policies, now=None) -> None:
             or manifest.get("qa_evidence") != evidence
             or any(key in manifest for key in ("merge_metadata_recovery", "scope_baseline_sha", "scope_baseline_api_digest"))):
         raise ValueError("CSV image publication authority differs")
-    pr = api(f"repos/{REPOSITORY}/pulls/{CSV_PR}")
-    if (pr.get("state") != "closed" or pr.get("merged") is not True or pr.get("head", {}).get("sha") != rel["head"]
-            or pr.get("base", {}).get("sha") != rel["base"] or pr.get("merge_commit_sha") != rel["merge"]):
+    pr = api(f"repos/{REPOSITORY}/pulls/{identity['pr']}")
+    if (pr.get("draft") is True or pr.get("state") != "closed" or pr.get("merged") is not True or pr.get("base", {}).get("ref") != "main"
+            or pr.get("head", {}).get("sha") != rel["head"] or pr.get("base", {}).get("sha") != rel["base"] or pr.get("merge_commit_sha") != rel["merge"]):
         raise ValueError("CSV reviewed merge identity differs")
+    onto_main = api(f"repos/{REPOSITORY}/compare/{rel['merge']}...main")
+    if onto_main.get("status") not in ("ahead", "identical"):
+        raise ValueError("CSV reviewed merge is not on product main")
     head = api(f"repos/{REPOSITORY}/git/commits/{rel['head']}")
     merge = api(f"repos/{REPOSITORY}/git/commits/{rel['merge']}")
     if [p.get("sha") for p in merge.get("parents", [])] != [rel["base"], rel["head"]]:
         raise ValueError("CSV head and merge trees differ from the reviewed tree")
-    release_tree_rule(api, rel, merge.get("tree", {}).get("sha"), head.get("tree", {}).get("sha"))          # N8: by content; the release head/tree are pending-bound, never a circular main SHA
+    release_tree_rule(api, rel, merge.get("tree", {}).get("sha"), head.get("tree", {}).get("sha"))          # N8: by content; the release head/tree are constants proven from git, never a circular main SHA
     _blob_scope(api, rel["head"])
     reply = api(f"repos/{REPOSITORY}/contents/{MIGRATION_PATH}?ref={rel['head']}")
     import base64
@@ -387,10 +517,16 @@ def verify_scope(manifest, *, api, activated_policies, now=None) -> None:
     data = base64.b64decode(encoded.replace("\n", ""), validate=True)
     if hashlib.sha256(data).hexdigest() != MIGRATION_SHA256 or reply.get("sha") != MIGRATION_BLOB:
         raise ValueError("Reviewed migration 0114 bytes differ")
-    _audit_row(manifest, api=api, activated_policies=activated_policies, now=now, source_bytes=data)
+    _audit_row(manifest, api=api, activated_policies=activated_policies, now=now, source_bytes=data, pending=pending, identity=identity)
+    if phase == "prebuild":
+        return
+    full = release(pending, identity)                  # post-build: artifact/run ids, archives, immutable image digests, builder provenance, rehearsal binding
+    bind_admin_entry(pending, entry, identity)
+    if "candidate_images" in manifest and manifest["candidate_images"] != full["candidate"]:
+        raise ValueError("Candidate artifact or image digests differ from the bound post-build identity")
     from compatible_expansion import NotCompatible, check_rehearsal_run
     from expansion_facts import rehearsal_run_facts
     try:                                              # the SAME facts and check C2 applies (option P: run head on product main; workflow and support-file blobs read at THAT head; candidate named in the workflow)
-        check_rehearsal_run(rehearsal_run_facts(api, REPOSITORY, PENDING["rehearsal_run_id"]), head_sha=CANDIDATE_HEAD, run_id=PENDING["rehearsal_run_id"], tier=PENDING["rehearsal_tier"])
+        check_rehearsal_run(rehearsal_run_facts(api, REPOSITORY, pending["rehearsal_run_id"]), head_sha=CANDIDATE_HEAD, run_id=pending["rehearsal_run_id"], tier=pending["rehearsal_tier"])
     except NotCompatible as error:
         raise ValueError("Independent staging rehearsal of this exact candidate is not bound: %s" % error) from None

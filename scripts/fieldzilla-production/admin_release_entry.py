@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 import re
 
-CSV_PR = 1428
+CSV_PR = 1434          # the merged release PR (re-keyed 1 Jan 2027 from the open draft #1428, which is never a release identity)
 ACCOUNT = "918870682888"
 REGION = "ap-south-1"
 ECR = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/synergie/fieldzilla"
@@ -23,7 +23,7 @@ TD = f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/"
 # reviewed central commit only after the artifact exists; until then the entry refuses.
 ENTRY = {
     "promotion_pr": CSV_PR,
-    "head_sha": None, "base_sha": None, "merge_sha": None,          # merged PR #1428 identity
+    "head_sha": "cc00e91228fdf1f1424e8e292bbeb9e5f73980b1", "base_sha": "36f9221b817462d658eb153ee378d3f6c4aec169", "merge_sha": "cb13c4cf6e67aae67350ea514c8ae10ef710b2fb",   # merged PR #1434 (equal to csv_image_scope.IDENTITY; a test asserts it)
     "prior_admin_source": "b0f9c5b7d9b79e3f8de22b7f6630acd0097eeacf",
     "prior_admin_task_definition": TD + "fieldzilla-production-admin-web:79",
     "prior_admin_digest": "sha256:c35cc0c41d1463a712160cd0103877f2c9a05f3b233aaeee3e1101d4feaa3f22",
