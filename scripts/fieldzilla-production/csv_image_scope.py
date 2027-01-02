@@ -35,7 +35,7 @@ APPS_TREE = "f76074d7938e6627fe4a5b7ca3881149d7a9d6ed"
 SCRIPTS_TREE = "ec206261f468c4fd3e1ddf2e2b750b3aaaec0c1a"
 # The MERGED release identity (derived from git and the GitHub PR record, not guessed): product PR #1434 "FZ-03 Gate C: exact release tree 63c30bbf", merged 2027-01-01T02:37:25Z.
 # head cc00e912 is ONE commit on main 36f9221b; the merge cb13c4cf has parents [36f9221b, cc00e912] and the IDENTICAL tree f57b545b (which the builder, the runner and the audit row all require).
-# Later main commits (#1436 v2 callers, the hosting build job) are NOT part of the release tree; Gate D checks them by gate_d_caller_delta.
+# Later main commits (v3 callers and the hosting build job) are NOT part of the release tree; Gate D checks them by gate_d_caller_delta.
 IDENTITY = {
     "pr": CSV_PR,
     "head": "cc00e91228fdf1f1424e8e292bbeb9e5f73980b1",
@@ -71,9 +71,9 @@ CALLER_BLOBS = {            # path -> blob the rehearsed AND the release tree mu
     ".github/workflows/fieldzilla-production-accepted.yml": "a7e0039e594881330139dcd5fca1d0015dd3d4a3",
     ".github/workflows/fieldzilla-production-recover-accepted.yml": "48e5c66b16b83dc4c3b7187bf83905297a199a6f",
 }
-GATE_D_CALLER_REPIN = {     # path -> (v1 blob, required v2 blob at Gate D); literal tag v1 -> v2, 4 + 2 occurrences, same length
-    ".github/workflows/fieldzilla-production-accepted.yml": ("a7e0039e594881330139dcd5fca1d0015dd3d4a3", "b376102cfb98f2fcb43c4fcb293e2581f5f74432"),
-    ".github/workflows/fieldzilla-production-recover-accepted.yml": ("48e5c66b16b83dc4c3b7187bf83905297a199a6f", "3be1b162494d39cc3d5024e4005f1c6aa04e5786"),
+GATE_D_CALLER_REPIN = {     # path -> (v1 blob, required v3 blob at Gate D); literal tag v1 -> v3, 4 + 2 occurrences, same length
+    ".github/workflows/fieldzilla-production-accepted.yml": ("a7e0039e594881330139dcd5fca1d0015dd3d4a3", "d0362eb658b40dbecd45b024845d921aebeb1b28"),
+    ".github/workflows/fieldzilla-production-recover-accepted.yml": ("48e5c66b16b83dc4c3b7187bf83905297a199a6f", "10b5f444bcab3cd04ac7d5984ed0a20a67856218"),
 }
 GATE_D_PREPARED_FILES = {  # exact protected-main blobs from merged product PRs #1436 and #1437
     ".github/rehearsal/r2_scripts.py": ("modified", "7a5a0d0e7323cc15dca459345a75eacbcdb55dce"),
@@ -366,13 +366,13 @@ def gate_d_caller_delta(compare: dict, *, hosting_at_merge: str = "", hosting_at
     commits = compare.get("total_commits")
     if (compare.get("status") != "ahead" or not isinstance(files, list) or not 0 < len(files) < 300
             or not isinstance(commits, int) or isinstance(commits, bool) or not 0 < commits < 250):
-        raise ValueError("Gate D requires the caller to be ahead of the reviewed merge by the fieldzilla-exec-v2 caller workflows only")
+        raise ValueError("Gate D requires the caller to be ahead of the reviewed merge by the fieldzilla-exec-v3 caller workflows only")
     got = {}
     for row in files:
         if row.get("previous_filename") or row.get("filename") in got:
             raise ValueError("Gate D caller delta contains a rename, removal, addition or duplicate")
         got[row["filename"]] = (row.get("status"), row.get("sha"))
-    expected = {path: ("modified", v2) for path, (_v1, v2) in GATE_D_CALLER_REPIN.items()}
+    expected = {path: ("modified", v3) for path, (_v1, v3) in GATE_D_CALLER_REPIN.items()}
     expected.update(GATE_D_PREPARED_FILES)
     if not SHA40.fullmatch(str(got.get(GATE_D_HOSTING_PATH, (None, None))[1])):
         raise ValueError("Gate D hosting workflow blob is unavailable")
@@ -387,9 +387,9 @@ def gate_d_caller_delta(compare: dict, *, hosting_at_merge: str = "", hosting_at
 
 def gate_d_caller_rule(github_blobs: dict) -> None:
     """Gate D main must hold the exact governed callers and merged preparation files."""
-    for path, (_v1, v2) in GATE_D_CALLER_REPIN.items():
-        if github_blobs.get(path) != v2:
-            raise ValueError("Gate D requires the fieldzilla-exec-v2 caller workflows: " + path)
+    for path, (_v1, v3) in GATE_D_CALLER_REPIN.items():
+        if github_blobs.get(path) != v3:
+            raise ValueError("Gate D requires the fieldzilla-exec-v3 caller workflows: " + path)
     for path, (_status, blob) in GATE_D_PREPARED_FILES.items():
         if github_blobs.get(path) != blob:
             raise ValueError("Gate D preparation file differs: " + path)
