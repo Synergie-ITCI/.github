@@ -19,6 +19,7 @@ import re
 from typing import Callable
 
 import availability_proof
+import migration_assurance
 import migration_command
 
 MIGRATION_PATH = re.compile(r"(^|/)(alembic|migrations?)/|\.sql$", re.IGNORECASE)
@@ -34,6 +35,7 @@ REHEARSAL_WORKFLOWS: dict = {R1_WORKFLOW: "313d4ac095ade02f94e8343b08d789dc7ac94
 REHEARSAL_WORKFLOW_TIERS: dict = {R1_WORKFLOW: "rehearsal-ci-postgres", R2_WORKFLOW: "staging"}   # a run counts only for the tier its workflow can measure: an R1 run can never certify R2
 REHEARSAL_SUPPORT_FILES: dict = {".github/rehearsal/run_rehearsal.py": "5aada94ded1ef5acdd388fa508c191911fd0e08c", ".github/rehearsal/requirements-tooling.txt": "5e2d9dd43897d5e6f94d13467081e5cfd621e3a6", ".github/rehearsal/run_r2.py": "bce37f8e193d6a60f6e2d36152dc3417a82a0b75", ".github/rehearsal/availability_proof.py": "9cccbe4e608a07eef42754c033b408332cf5d5c2", ".github/rehearsal/run_r2_aws.py": "6468c2b38a793642a035ddf2e6a7a9f89c1ccd3f", ".github/rehearsal/image_identity.py": "dea05db205f827df6ab8867f6180b8ffbcea9f16", ".github/rehearsal/r2_scripts.py": "762ad351b3ed40a2c4cb30abcaba40a2c065ed6f", ".github/rehearsal/r2_template.py": "5e620d62c06ace81a3d0e15d9ff83d9122a3816f", ".github/rehearsal/r2_providers.py": "3c1b9716486b60162078b0b8deb7309a1a30a70d"}   # the script(s) the workflow executes: all must be pinned, a workflow that runs anything unpinned is refused
 TIER_STAGING, TIER_R1 = "staging", "rehearsal-ci-postgres"
+TIER_EQUIVALENT = migration_assurance.ROUTE
 # What the disposable-PostgreSQL tier does NOT prove, acknowledged in the owner-approved manifest (evidence) and checked here byte for byte.
 RESIDUALS_R1 = ["cloudwatch_ingestion_and_300s_heartbeat_wait", "dependency_set_not_image_resolved", "old_image_not_run", "pooler_and_rds_endpoint_not_exercised", "production_environment_controls_and_row_level_security_not_exercised"]
 RECEIPT_ARTIFACT_NAME = "fz-staging-receipt"
@@ -46,7 +48,9 @@ DENIED_SQL = re.compile(r"\b(DROP\s+(TABLE|COLUMN|SCHEMA)|TRUNCATE|DELETE\s+FROM
 EVIDENCE_KEYS = {"migration_path", "migration_blob_sha", "revision", "down_revision", "running_api_head", "running_worker_head", "mapping_blobs", "staging_receipt_sha256",
                  "staging_receipt", "migration_task_definition", "database_name", "database_role",
                  "database_revisions_before", "database_revisions_after", "staging_receipt_artifact", "row_check", "rehearsal_tier", "acknowledged_residuals"}
+EVIDENCE_KEYS_EQUIVALENT = (EVIDENCE_KEYS - {"staging_receipt_sha256", "staging_receipt", "staging_receipt_artifact"}) | {"assurance_record_sha256"}
 FACT_KEYS = {"api_schema_head", "worker_schema_head", "db_head", "api_digest", "worker_digest", "staging_receipt", "staging_receipt_sha256", "staging_run", "staging_artifact", "api_source_sha", "worker_source_sha", "availability_facts"}
+FACT_KEYS_EQUIVALENT = (FACT_KEYS - {"staging_receipt", "staging_receipt_sha256", "staging_run", "staging_artifact", "availability_facts"}) | {"equivalent_record"}
 # Production never downgrades an append-only audit expansion, so the receipt proves the thing production relies on instead: the RUNNING builds
 # (digests below) stay ready on the upgraded schema, the previous API image can be redeployed on it (image rollback), and a blocked DDL fails fast.
 # real_postgres (a constant) is gone: the receipt now carries what the in-image command measured through the real driver.
@@ -101,10 +105,13 @@ def _calls(func: ast.FunctionDef) -> set[str]:
 
 def validate_evidence_shape(e) -> None:
     """Shape only, for the manifest validator (the facts-bound checks happen in verify)."""
-    _need(isinstance(e, dict) and set(e) == EVIDENCE_KEYS, "compatible_expansion has missing or unknown fields")
+    _need(isinstance(e, dict), "compatible_expansion must be an object")
+    equivalent = e.get("rehearsal_tier") == TIER_EQUIVALENT
+    _need(set(e) == (EVIDENCE_KEYS_EQUIVALENT if equivalent else EVIDENCE_KEYS), "compatible_expansion has missing or unknown fields")
     for k in ("migration_blob_sha",):
         _need(re.fullmatch(r"[0-9a-f]{40}", str(e[k])) is not None, "%s must be a git blob sha" % k)
-    _need(re.fullmatch(r"[0-9a-f]{64}", str(e["staging_receipt_sha256"])) is not None, "staging_receipt_sha256 must be SHA-256")
+    if not equivalent:
+        _need(re.fullmatch(r"[0-9a-f]{64}", str(e["staging_receipt_sha256"])) is not None, "staging_receipt_sha256 must be SHA-256")
     for k in ("revision", "down_revision", "running_api_head", "running_worker_head"):
         _need(isinstance(e[k], str) and REV.match(e[k]), "%s must be an exact revision id" % k)
     _need(isinstance(e["mapping_blobs"], dict) and all(MAPPING_PATH.search(str(p)) and re.fullmatch(r"[0-9a-f]{40}", str(b)) for p, b in e["mapping_blobs"].items()),
@@ -115,15 +122,20 @@ def validate_evidence_shape(e) -> None:
         _need(isinstance(e[k], str) and re.fullmatch(r"[A-Za-z0-9_]{1,63}", e[k]) is not None, "%s must be a plain identifier" % k)
     for k in ("database_revisions_before", "database_revisions_after"):
         _need(isinstance(e[k], list) and e[k] and e[k] == sorted(set(e[k])) and all(isinstance(x, str) and REV.match(x) for x in e[k]), "%s must be the sorted, distinct alembic_version rows" % k)
-    a = e["staging_receipt_artifact"]
-    _need(isinstance(a, dict) and set(a) == {"id", "digest"} and isinstance(a["id"], int) and not isinstance(a["id"], bool) and a["id"] > 0 and DIGEST.match(str(a["digest"])),
-          "staging_receipt_artifact must name one run artifact by id and sha256 digest")
+    if equivalent:
+        _need(isinstance(e["assurance_record_sha256"], str) and SHA256.fullmatch(e["assurance_record_sha256"]) is not None,
+              "Equivalent-evidence record hash is absent")
+    else:
+        a = e["staging_receipt_artifact"]
+        _need(isinstance(a, dict) and set(a) == {"id", "digest"} and isinstance(a["id"], int) and not isinstance(a["id"], bool) and a["id"] > 0 and DIGEST.match(str(a["digest"])),
+              "staging_receipt_artifact must name one run artifact by id and sha256 digest")
     rc = e["row_check"]
     _need(isinstance(rc, dict) and set(rc) == {"table", "max_rows"} and isinstance(rc["table"], str) and migration_command.TABLE.match(rc["table"]) and isinstance(rc["max_rows"], int)
           and not isinstance(rc["max_rows"], bool) and 0 <= rc["max_rows"] <= 10_000_000, "row_check must name one plain table and a bounded row count")
-    _need(e["rehearsal_tier"] in (TIER_STAGING, TIER_R1), "rehearsal_tier must be exactly 'staging' or 'rehearsal-ci-postgres'")
-    _need(e["acknowledged_residuals"] == (RESIDUALS_R1 if e["rehearsal_tier"] == TIER_R1 else []), "acknowledged_residuals must be exactly the residual list of the tier (none for staging)")
-    _need(isinstance(e["staging_receipt"], dict) and set(e["staging_receipt"]) == receipt_keys(e["rehearsal_tier"]), "the embedded staging receipt has missing or unknown fields")
+    _need(e["rehearsal_tier"] in (TIER_STAGING, TIER_R1, TIER_EQUIVALENT), "The migration assurance route is unknown")
+    _need(e["acknowledged_residuals"] == (RESIDUALS_R1 if e["rehearsal_tier"] == TIER_R1 else []), "acknowledged_residuals must be exactly the residual list of the route")
+    if not equivalent:
+        _need(isinstance(e["staging_receipt"], dict) and set(e["staging_receipt"]) == receipt_keys(e["rehearsal_tier"]), "the embedded staging receipt has missing or unknown fields")
 
 
 def check_db_state(evidence: dict, attestation: dict, *, phase: str) -> None:
@@ -196,8 +208,9 @@ def verify(span_paths: list[str], evidence: dict | None, facts: dict | None, blo
         return {}
     _need(isinstance(evidence, dict), "A migration or mapping changed but the manifest carries no reviewed expansion evidence")
     e = evidence
-    _need(set(e) == EVIDENCE_KEYS, "Expansion evidence has missing or unknown fields")
-    _need(isinstance(facts, dict) and set(facts) == FACT_KEYS, "Runtime facts (source heads, database head, digests, staging receipt) are missing: the expansion cannot be enabled")
+    equivalent = e.get("rehearsal_tier") == TIER_EQUIVALENT
+    _need(set(e) == (EVIDENCE_KEYS_EQUIVALENT if equivalent else EVIDENCE_KEYS), "Expansion evidence has missing or unknown fields")
+    _need(isinstance(facts, dict) and set(facts) == (FACT_KEYS_EQUIVALENT if equivalent else FACT_KEYS), "Runtime facts are missing: the expansion cannot be enabled")
     _need(migrations == [e["migration_path"]], "The span must contain exactly the one reviewed migration")
     _need(re.search(r"/alembic/versions/[^/]+\.py$", e["migration_path"]) is not None, "The reviewed migration must be one Alembic revision file")
     for r in ("revision", "down_revision", "running_api_head", "running_worker_head"):
@@ -237,6 +250,17 @@ def verify(span_paths: list[str], evidence: dict | None, facts: dict | None, blo
     _need(_drop_constraints_are_recreated(funcs["upgrade"]), "upgrade() drops a constraint it does not re-create in the same revision (F7: a non-widening constraint change is not an expansion)")
     for node in ast.walk(funcs["upgrade"]):
         _need(not (isinstance(node, ast.Constant) and isinstance(node.value, str) and DENIED_SQL.search(node.value)), "upgrade() contains destructive SQL: not an expansion")
+    if equivalent:
+        try:
+            row = migration_assurance.record_for(e, rows=[facts["equivalent_record"]])
+        except migration_assurance.AssuranceRefused as error:
+            raise NotCompatible(str(error)) from None
+        _need(row["release_head_sha"] == head_sha and row["running_api_digest"] == facts["api_digest"]
+              and row["worker_digest"] == facts["worker_digest"] and row["wrapper_sha256"] == migration_command.WRAPPER_SHA256,
+              "Equivalent evidence differs from the exact release, running builds or bounded command")
+        return {"migration": e["migration_path"], "revision": e["revision"], "compatible_builds": list(builds),
+                "mapping_files": sorted(mapping), "lock_timeout_ms": migration_command.LOCK_TIMEOUT_MS,
+                "assurance_route": TIER_EQUIVALENT}
     # --- behavioural evidence: the staging receipt (pinned by hash) for exactly this blob set and these running digests
     r = facts["staging_receipt"]
     _need(SHA256.match(str(e["staging_receipt_sha256"])) is not None and e["staging_receipt_sha256"] == facts["staging_receipt_sha256"], "The staging receipt differs from its pinned hash")

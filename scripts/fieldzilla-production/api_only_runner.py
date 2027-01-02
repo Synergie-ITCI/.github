@@ -489,10 +489,10 @@ def expansion_probe(aws, manifest, since_ms):
 
 
 def require_certified(manifest):
-    """H1: a manifest with migration evidence runs in production only on a certified staging (R2) rehearsal, whatever it acknowledges. Checked before any AWS call or consumption."""
+    """A migration needs certified R2 or an exact reviewed equivalent record before AWS calls or receipt consumption."""
     if manifest.get("compatible_expansion") is not None:
         try:
-            require_certified_tier(manifest["compatible_expansion"])
+            require_certified_tier(manifest["compatible_expansion"], review_api=github_api)
         except MigrationStop as error:
             raise UnsafeRollout(str(error)) from None
 
@@ -515,7 +515,9 @@ def execute(manifest, receipt, aws, *, sleep=time.sleep, deadline=None, state=No
         authorize = once(receipt.consume)
         assert_migration_fits(aws)                                      # v39: before the receipt is consumed and before any run-task
         try:
-            migrated = online_migrate(aws, manifest, authorize=authorize, probe=lambda since_ms: expansion_probe(aws, manifest, since_ms), sleep=sleep)
+            review_kw = {"review_api": github_api} if evidence.get("rehearsal_tier") == "equivalent-postgres" else {}
+            migrated = online_migrate(aws, manifest, authorize=authorize,
+                                      probe=lambda since_ms: expansion_probe(aws, manifest, since_ms), sleep=sleep, **review_kw)
         except MigrationStop as error:
             raise UnsafeRollout(f"Online migration stopped: {error}") from None
         if migrated["status"] != "upgraded":

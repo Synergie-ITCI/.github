@@ -144,7 +144,8 @@ POSTBUILD_KEYS = (       # produced by the build, the independent rehearsal or t
     "rehearsal_run_id", "rehearsal_receipt_sha256", "rehearsal_tier",
     "staging_catalog_fingerprint",                                             # v18: schema-only fingerprint of the staging class (catalog only, no data)
 )
-PENDING = {key: None for key in PREBUILD_KEYS + POSTBUILD_KEYS}
+ASSURANCE_KEYS = ("assurance_record_sha256",)
+PENDING = {key: None for key in PREBUILD_KEYS + POSTBUILD_KEYS + ASSURANCE_KEYS}
 PHASES = ("prebuild", "full")
 
 
@@ -191,7 +192,10 @@ def build_tuple(pending: dict = PENDING, identity: dict = IDENTITY) -> tuple:
 def release(pending: dict = PENDING, identity: dict = IDENTITY) -> dict:
     """The RELEASES-shaped record for candidate_publication (PRE- plus POST-build); refuses while anything is unbound."""
     rel = prebuild_release(pending, identity)
-    gone = missing(pending, POSTBUILD_KEYS)
+    from migration_assurance import ROUTE
+    equivalent = pending.get("rehearsal_tier") == ROUTE
+    required = tuple(key for key in POSTBUILD_KEYS if not equivalent or key not in ("rehearsal_run_id", "rehearsal_receipt_sha256"))
+    gone = missing(pending, required + (ASSURANCE_KEYS if equivalent else ()))
     if gone:
         raise ValueError("CSV image release has no eligible artifacts yet: " + ", ".join(gone))
     for key in ("builder_sha", "builder_caller"):
@@ -199,17 +203,23 @@ def release(pending: dict = PENDING, identity: dict = IDENTITY) -> dict:
             raise ValueError(f"{key} is not an exact SHA")
     if not re.fullmatch(r"pr-qa-v1-rc[1-9][0-9]*", str(pending["builder_tag"])):
         raise ValueError("builder_tag is not an exact PR-QA release")
-    for key in ("archive_sha256", "api_archive_sha256", "admin_archive_sha256", "rehearsal_receipt_sha256", "staging_catalog_fingerprint"):
+    hashes = ("archive_sha256", "api_archive_sha256", "admin_archive_sha256", "staging_catalog_fingerprint")
+    for key in hashes + (("assurance_record_sha256",) if equivalent else ("rehearsal_receipt_sha256",)):
         if not SHA64.fullmatch(str(pending[key])):
             raise ValueError(f"{key} is not a SHA-256")
     for key in ("api_image_digest", "admin_image_digest"):
         if not DIGEST.fullmatch(str(pending[key])):
             raise ValueError(f"{key} is not an immutable digest")
-    for key in ("artifact_id", "run_id", "rehearsal_run_id"):
+    for key in ("artifact_id", "run_id") + (() if equivalent else ("rehearsal_run_id",)):
         if type(pending[key]) is not int or pending[key] < 1:
             raise ValueError(f"{key} is not a positive integer")
-    if pending["rehearsal_tier"] not in ("staging", "rehearsal-ci-postgres"):
-        raise ValueError("rehearsal_tier must be exactly staging or rehearsal-ci-postgres")
+    if pending["rehearsal_tier"] not in ("staging", "rehearsal-ci-postgres", ROUTE):
+        raise ValueError("Unknown migration assurance route")
+    if equivalent:
+        from migration_assurance import bundled_rows, record_hash
+        rows = [row for row in bundled_rows() if record_hash(row) == pending["assurance_record_sha256"]]
+        if len(rows) != 1 or rows[0]["release_head_sha"] != identity["head"] or rows[0]["migration_blob_sha"] != MIGRATION_BLOB:
+            raise ValueError("The exact equivalent-evidence record is unavailable; R2 remains required")
     if pending["api_image_digest"] == pending["admin_image_digest"]:
         raise ValueError("API and Admin images must be distinct")
     return {
@@ -249,18 +259,20 @@ def bind_admin_entry(pending: dict = PENDING, entry: dict = ADMIN_ENTRY, identit
 
 
 def bind_expansion(evidence: dict, head_sha: str, pending: dict = PENDING, identity: dict = IDENTITY) -> None:
-    """C2 <-> C5 shared binding (review F4): the manifest's compatible_expansion evidence must be exactly what C5 pinned: same candidate, migration, two-row ledger
-    transition, rehearsal run and receipt hash. Called by the API-only runner for the CSV promotion; any difference refuses."""
+    """C2 <-> C5 shared binding: candidate, migration, ledger and exact R2 receipt or equivalent record must match C5's pin."""
     release(pending, identity)
     receipt = evidence.get("staging_receipt") or {}
+    equivalent = pending.get("rehearsal_tier") == "equivalent-postgres"
     if (head_sha != identity["head"] or evidence.get("migration_path") != MIGRATION_PATH or evidence.get("migration_blob_sha") != MIGRATION_BLOB
             or evidence.get("database_revisions_before") != EXPECTED_DATABASE["before"] or evidence.get("database_revisions_after") != EXPECTED_DATABASE["after"]
             or evidence.get("revision") != EXPECTED_DATABASE["after"][-1] or evidence.get("running_api_head") != EXPECTED_DATABASE["before"][-1]
-            or evidence.get("rehearsal_tier") != pending["rehearsal_tier"] or evidence.get("staging_receipt_sha256") != pending["rehearsal_receipt_sha256"] or receipt.get("run_id") != pending["rehearsal_run_id"]
-            or receipt.get("candidate_head_sha") != CANDIDATE_HEAD or receipt.get("migration_blob_sha") != MIGRATION_BLOB):
+            or evidence.get("rehearsal_tier") != pending["rehearsal_tier"]
+            or (equivalent and evidence.get("assurance_record_sha256") != pending["assurance_record_sha256"])
+            or (not equivalent and (evidence.get("staging_receipt_sha256") != pending["rehearsal_receipt_sha256"] or receipt.get("run_id") != pending["rehearsal_run_id"]
+                                     or receipt.get("candidate_head_sha") != CANDIDATE_HEAD or receipt.get("migration_blob_sha") != MIGRATION_BLOB))):
         raise ValueError("The API-only expansion evidence is not the one C5 binds to this candidate")
-    if pending["rehearsal_tier"] not in ("staging", "rehearsal-ci-postgres"):
-        raise ValueError("The rehearsal tier is not one of the two mapped tiers")
+    if pending["rehearsal_tier"] not in ("staging", "rehearsal-ci-postgres", "equivalent-postgres"):
+        raise ValueError("The migration assurance route is unknown")
     if pending["rehearsal_tier"] == "staging":
         # Image identity: the R2 availability proof must have measured the SAME api and admin image digests that the protected publication route publishes (PENDING), so the
         # tested image is the released image; the running-build digests are bound by compatible_expansion against the runner's own facts.
@@ -524,9 +536,19 @@ def verify_scope(manifest, *, api, activated_policies, now=None, phase="full", p
     bind_admin_entry(pending, entry, identity)
     if "candidate_images" in manifest and manifest["candidate_images"] != full["candidate"]:
         raise ValueError("Candidate artifact or image digests differ from the bound post-build identity")
-    from compatible_expansion import NotCompatible, check_rehearsal_run
-    from expansion_facts import rehearsal_run_facts
-    try:                                              # the SAME facts and check C2 applies (option P: run head on product main; workflow and support-file blobs read at THAT head; candidate named in the workflow)
-        check_rehearsal_run(rehearsal_run_facts(api, REPOSITORY, pending["rehearsal_run_id"]), head_sha=CANDIDATE_HEAD, run_id=pending["rehearsal_run_id"], tier=pending["rehearsal_tier"])
-    except NotCompatible as error:
-        raise ValueError("Independent staging rehearsal of this exact candidate is not bound: %s" % error) from None
+    if pending["rehearsal_tier"] == "equivalent-postgres":
+        from migration_assurance import AssuranceRefused, bundled_rows, record_hash, verify_live_review
+        try:
+            rows = [row for row in bundled_rows() if record_hash(row) == pending["assurance_record_sha256"]]
+            if len(rows) != 1 or rows[0]["release_head_sha"] != identity["head"] or rows[0]["migration_blob_sha"] != MIGRATION_BLOB:
+                raise AssuranceRefused("The equivalent evidence does not bind this exact release")
+            verify_live_review(rows[0], api)
+        except AssuranceRefused as error:
+            raise ValueError("Equivalent PostgreSQL evidence is not independently certified: %s" % error) from None
+    else:
+        from compatible_expansion import NotCompatible, check_rehearsal_run
+        from expansion_facts import rehearsal_run_facts
+        try:                                              # the SAME facts and check C2 applies (option P: run head on product main; workflow and support-file blobs read at THAT head; candidate named in the workflow)
+            check_rehearsal_run(rehearsal_run_facts(api, REPOSITORY, pending["rehearsal_run_id"]), head_sha=CANDIDATE_HEAD, run_id=pending["rehearsal_run_id"], tier=pending["rehearsal_tier"])
+        except NotCompatible as error:
+            raise ValueError("Independent staging rehearsal of this exact candidate is not bound: %s" % error) from None
