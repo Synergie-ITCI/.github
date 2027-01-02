@@ -36,7 +36,7 @@ RECORD_KEYS = {
     "repository", "promotion_pr", "release_head_sha", "migration_path", "migration_blob_sha",
     "revision", "before", "after", "running_api_digest", "worker_digest",
     "source_manifest_path", "source_manifest_sha256", "runtime_manifest_path", "runtime_manifest_sha256", "staging_evidence_sha256",
-    "postgres_version", "wrapper_sha256", "checks", "residual_risks", "review_pr", "reviewer_id",
+    "postgres_version", "wrapper_sha256", "checks", "residual_risks", "review_pr",
 }
 
 
@@ -89,9 +89,8 @@ def validate_record(row: dict) -> None:
          and all(value is True for value in row["checks"].values()),
          "A required equivalent-evidence check is absent, uncertain or failed; R2 remains required")
     need(row["residual_risks"] == [], "Unresolved operational risk requires R2")
-    need(type(row["review_pr"]) is int and row["review_pr"] > 0
-         and type(row["reviewer_id"]) is int and row["reviewer_id"] > 0,
-         "Equivalent-evidence review identity is invalid")
+    need(type(row["review_pr"]) is int and row["review_pr"] > 0,
+         "Equivalent-evidence review PR identity is invalid")
 
 
 def bundled_rows() -> list[dict]:
@@ -139,14 +138,14 @@ def record_for(evidence: dict, *, rows: list[dict] | None = None) -> dict:
 
 
 def verify_live_review(row: dict, api) -> None:
-    """Require the same policy row on central main and an independent exact-head PR review."""
+    """Require protected policy, exact-head CI and the owner's bound AI-review acceptance."""
     def policy_at(ref: str) -> list:
         content = api(f"repos/{CENTRAL}/contents/{POLICY_PATH}?ref={ref}")
         need(isinstance(content, dict) and content.get("type") == "file" and content.get("encoding") == "base64"
              and isinstance(content.get("content"), str) and len(content["content"]) < 250_000,
              "Equivalent-evidence policy is unavailable")
         try:
-            value = json.loads(base64.b64decode(content["content"], validate=False))
+            value = json.loads(base64.b64decode(content["content"], validate=True))
         except (ValueError, TypeError, binascii.Error):
             raise AssuranceRefused("Equivalent-evidence policy is unreadable") from None
         need(isinstance(value, list), "Equivalent-evidence policy is not a list")
@@ -175,10 +174,74 @@ def verify_live_review(row: dict, api) -> None:
     need(isinstance(files, list) and len(files) < 100
          and any(item.get("filename") == POLICY_PATH for item in files),
          "Equivalent-evidence review PR did not contain the policy record")
-    reviews = api(f"repos/{CENTRAL}/pulls/{row['review_pr']}/reviews?per_page=100")
-    need(isinstance(reviews, list) and len(reviews) < 100, "Independent review history is incomplete")
-    reviewer = [item for item in reviews if item.get("user", {}).get("id") == row["reviewer_id"]]
-    latest = max(reviewer, key=lambda item: (item.get("submitted_at") or "", item.get("id") or 0), default={})
-    need(latest.get("state") == "APPROVED" and latest.get("commit_id") == head
-         and row["reviewer_id"] != pr.get("user", {}).get("id"),
-         "Independent approval of the exact evidence PR head is absent")
+    checks = api(f"repos/{CENTRAL}/commits/{head}/check-runs?per_page=100")
+    need(isinstance(checks, dict) and isinstance(checks.get("check_runs"), list)
+         and type(checks.get("total_count")) is int
+         and checks["total_count"] == len(checks["check_runs"]) < 100,
+         "Exact-head central CI readback is incomplete")
+    required = {"pr-qa / Pull Request Quality Assurance", "Architecture Governance"}
+    latest = {}
+    for check in checks["check_runs"]:
+        if isinstance(check, dict) and check.get("name") in required:
+            need(type(check.get("id")) is int and check["id"] > 0,
+                 "Exact-head central CI identity is invalid")
+            previous = latest.get(check["name"])
+            if previous is None or check["id"] > previous["id"]:
+                latest[check["name"]] = check
+    need(set(latest) == required and all(
+        check.get("head_sha") == head
+        and check.get("status") == "completed"
+        and check.get("conclusion") == "success"
+        and check.get("app", {}).get("slug") == "github-actions"
+        for check in latest.values()),
+        "Required central CI did not pass at the exact evidence PR head")
+    verify_bound_ai_review(row, head, api)
+
+
+def verify_bound_ai_review(row: dict, head: str, api) -> None:
+    """Read the existing GitHub comments; the owner, not the executor, accepts reviewer provenance."""
+    root = f"repos/{CENTRAL}"
+    issue_url = f"https://api.github.com/{root}/issues/{row['review_pr']}"
+    comments = []
+    for page in range(1, 11):
+        batch = api(f"{root}/issues/{row['review_pr']}/comments?per_page=100&page={page}")
+        need(isinstance(batch, list) and len(batch) <= 100, "AI review comments are unavailable")
+        comments.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise AssuranceRefused("AI review comment history exceeds bounded readback")
+
+    prefix = f"FZ03 AI REVIEW ACCEPTED pr={row['review_pr']} head={head} "
+    accepted = [item for item in comments if isinstance(item, dict)
+                and isinstance(item.get("body"), str) and item["body"].startswith(prefix)]
+    need(len(accepted) == 1, "One exact-head owner AI review acceptance is required")
+    owner = accepted[0]
+    need(owner.get("user", {}).get("login") == "SaurabhVermaIN"
+         and owner.get("user", {}).get("id") == 52234089
+         and owner.get("issue_url") == issue_url
+         and owner.get("created_at") == owner.get("updated_at"),
+         "Owner AI review acceptance identity or edit state differs")
+    pattern = (rf"{re.escape(prefix)}implementer=(Codex|Claude) "
+               r"reviewer=(Claude|Codex|ChatGPT|Dot) "
+               r"session=([A-Za-z0-9-]{8,128}) "
+               r"review_comment_id=([1-9][0-9]*) review_sha256=([0-9a-f]{64})")
+    match = re.fullmatch(pattern, owner["body"])
+    need(match is not None and match[1] != match[2],
+         "Independent AI reviewer provenance is absent or self-review")
+    reviewer, session, comment_id, digest = match[2], match[3], int(match[4]), match[5]
+    reports = [item for item in comments if isinstance(item, dict) and item.get("id") == comment_id]
+    need(len(reports) == 1, "Bound independent AI review comment is absent")
+    report = reports[0]
+    report_prefix = (f"FZ03 INDEPENDENT AI REVIEW pr={row['review_pr']} head={head} "
+                     f"reviewer={reviewer} session={session} verdict=PASS\n")
+    body = report.get("body")
+    need(isinstance(body, str) and body.startswith(report_prefix)
+         and len(body) > len(report_prefix) + 40
+         and hashlib.sha256(body.encode()).hexdigest() == digest
+         and report.get("issue_url") == issue_url
+         and report.get("created_at") == report.get("updated_at")
+         and isinstance(report.get("created_at"), str)
+         and isinstance(owner.get("created_at"), str)
+         and report["created_at"] <= owner["created_at"],
+         "Independent AI review body, hash, scope or edit state differs")

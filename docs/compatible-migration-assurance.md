@@ -2,9 +2,10 @@
 
 R2 remains the default production certification route. An exact migration may
 use `equivalent-postgres` only when a central protected PR adds one record to
-`policy/compatible-migration-assurance.json` and an independent reviewer
-approves the **final PR head** after inspecting the retained evidence and the
-operational risks. The record must be included in the immutable executor
+`policy/compatible-migration-assurance.json`, a separate AI session reviews the
+**final PR head**, and Saurabh accepts that review through the existing
+authenticated GitHub comment flow. This is technical review evidence, not
+production authorization. The record must be included in the immutable executor
 release and remain unchanged on protected central `main` at execution time.
 
 The record binds the product PR and release head, migration file/blob and
@@ -30,6 +31,25 @@ The reviewer must establish each of these facts from the exact evidence:
 5. Recovery can redeploy the prior compatible image on schema 0114 without a
    destructive downgrade; the backup/recovery point and live health checks are
    current.
+
+The sanitized review is posted on the central evidence PR as an unedited comment:
+
+`FZ03 INDEPENDENT AI REVIEW pr=<PR> head=<40-hex SHA> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> verdict=PASS`
+
+The review findings follow on the next line. After inspecting the original
+review session and evidence, Saurabh personally posts the existing owner
+acceptance comment, naming the implementer, distinct reviewer, session, review
+comment ID, exact head and SHA-256 of the review comment body. The executor
+expects this single-line owner comment on the same PR:
+
+`FZ03 AI REVIEW ACCEPTED pr=<PR> head=<40-hex SHA> implementer=<Codex|Claude> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> review_comment_id=<ID> review_sha256=<64-hex SHA>`
+
+The implementer and reviewer must differ. The executor
+reads both GitHub comments and refuses missing, edited, duplicate, stale,
+cross-PR, self-review or hash-mismatched evidence. It also rechecks PR-QA and
+Architecture Governance at that head and the unchanged policy row on protected
+main. Agents may prepare the comment text; they do not post owner approval.
+Neither comment grants migration, image publication or production authority.
 
 The production executor still verifies the live source tree, running image
 digests, database identity and complete revision ledger before mutation. It

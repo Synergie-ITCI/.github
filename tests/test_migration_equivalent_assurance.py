@@ -28,7 +28,7 @@ def record():
         "source_manifest_sha256": "e" * 64, "runtime_manifest_sha256": "f" * 64,
         "staging_evidence_sha256": "0" * 64, "postgres_version": "16.16", "wrapper_sha256": "1" * 64,
         "checks": {name: True for name in assurance.REQUIRED_CHECKS}, "residual_risks": [],
-        "review_pr": 1200, "reviewer_id": 22,
+        "review_pr": 1200,
     }
 
 
@@ -39,8 +39,33 @@ def evidence(row):
             "database_revisions_after": row["after"]}
 
 
-def api_for(row, *, approved=True, live=None, reviewed_head=None, later_change_request=False):
+def api_for(row, *, live=None, reviewed_head=None, owner_valid=True, tampered_report=False,
+            self_review=False, ci_ok=True, missing_owner=False, duplicate_owner=False,
+            edited_owner=False, edited_report=False, stale_owner=False):
     live = [row] if live is None else live
+    head = "8" * 40
+    session = "457dce81-db7d-40c2-81ad-c1d71e506ac2"
+    report_body = (f"FZ03 INDEPENDENT AI REVIEW pr=1200 head={head} reviewer=Claude "
+                   f"session={session} verdict=PASS\n"
+                   "Reviewed exact migration evidence, compatible recovery and residual operational risk.")
+    digest = hashlib.sha256(report_body.encode()).hexdigest()
+    owner_body = (f"FZ03 AI REVIEW ACCEPTED pr=1200 head={head} "
+                  f"implementer={'Claude' if self_review else 'Codex'} reviewer=Claude "
+                  f"session={session} review_comment_id=41 review_sha256={digest}")
+    issue_url = "https://api.github.com/repos/Synergie-ITCI/.github/issues/1200"
+    comments = [
+        {"id": 41, "body": report_body + (" changed" if tampered_report else ""),
+         "issue_url": issue_url, "created_at": "2027-01-02T10:00:00Z",
+         "updated_at": "2027-01-02T10:02:00Z" if edited_report else "2027-01-02T10:00:00Z"},
+        {"id": 42, "body": owner_body.replace(head, "7" * 40) if stale_owner else owner_body,
+         "user": {"login": "SaurabhVermaIN", "id": 52234089 if owner_valid else 1},
+         "issue_url": issue_url, "created_at": "2027-01-02T10:01:00Z",
+         "updated_at": "2027-01-02T10:02:00Z" if edited_owner else "2027-01-02T10:01:00Z"},
+    ]
+    if missing_owner:
+        comments.pop()
+    if duplicate_owner:
+        comments.append({**comments[-1], "id": 43})
 
     def api(path):
         if path.endswith("/git/ref/heads/main"):
@@ -57,14 +82,15 @@ def api_for(row, *, approved=True, live=None, reviewed_head=None, later_change_r
             return {"status": "ahead", "behind_by": 0}
         if "/files?" in path:
             return [{"filename": assurance.POLICY_PATH}]
-        if "/reviews?" in path:
-            reviews = [{"id": 1, "submitted_at": "2027-01-01T10:00:00Z",
-                        "state": "APPROVED" if approved else "COMMENTED", "commit_id": "8" * 40,
-                        "user": {"id": 22}}]
-            if later_change_request:
-                reviews.append({"id": 2, "submitted_at": "2027-01-01T11:00:00Z",
-                                "state": "CHANGES_REQUESTED", "commit_id": "8" * 40, "user": {"id": 22}})
-            return reviews
+        if "/check-runs?" in path:
+            rows = [
+                {"id": 1, "name": name, "head_sha": head, "status": "completed",
+                 "conclusion": "success" if ci_ok else "failure", "app": {"slug": "github-actions"}}
+                for name in ("pr-qa / Pull Request Quality Assurance", "Architecture Governance")
+            ]
+            return {"total_count": len(rows), "check_runs": rows}
+        if "/comments?" in path:
+            return comments
         raise AssertionError(path)
     return api
 
@@ -123,13 +149,24 @@ class EquivalentAssuranceTests(unittest.TestCase):
                 with self.assertRaisesRegex(assurance.AssuranceRefused, "conflicting"):
                     assurance.bundled_rows()
 
-    def test_exact_independent_review_and_live_row(self):
+    def test_exact_owner_accepted_ai_review_and_live_row(self):
         row = record()
         assurance.verify_live_review(row, api_for(row))
-        with self.assertRaisesRegex(assurance.AssuranceRefused, "Independent approval"):
-            assurance.verify_live_review(row, api_for(row, approved=False))
-        with self.assertRaisesRegex(assurance.AssuranceRefused, "Independent approval"):
-            assurance.verify_live_review(row, api_for(row, later_change_request=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "Owner AI review acceptance identity"):
+            assurance.verify_live_review(row, api_for(row, owner_valid=False))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "self-review"):
+            assurance.verify_live_review(row, api_for(row, self_review=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "body, hash"):
+            assurance.verify_live_review(row, api_for(row, tampered_report=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "body, hash"):
+            assurance.verify_live_review(row, api_for(row, edited_report=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "edit state"):
+            assurance.verify_live_review(row, api_for(row, edited_owner=True))
+        for options in ({"missing_owner": True}, {"duplicate_owner": True}, {"stale_owner": True}):
+            with self.subTest(options=options), self.assertRaisesRegex(assurance.AssuranceRefused, "One exact-head"):
+                assurance.verify_live_review(row, api_for(row, **options))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "central CI"):
+            assurance.verify_live_review(row, api_for(row, ci_ok=False))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "removed"):
             assurance.verify_live_review(row, api_for(row, live=[]))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "reviewed PR head"):
