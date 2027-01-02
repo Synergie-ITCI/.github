@@ -14,13 +14,20 @@ PR QA is mandatory technical evidence. GitHub Branch Protection and repository r
 
 The Executive Release Authority is the only reviewer whose approval may satisfy the protected-branch approval requirement for pull requests authored by other users.
 
+Technical review may be performed by an independent Claude, Codex, ChatGPT or
+Dot session. Its exact-head findings and session provenance are evidence for
+the Executive Release Authority to assess; an AI review is not a GitHub
+approving-review event and does not authorize a protected merge or production
+deployment. The existing authenticated owner approval, required CI, branch
+rules and production gates remain separate.
+
 Pull requests authored by the verified GitHub identity `SaurabhVermaIN` are exempt from the independent human-review requirement. All automated quality, security, branch-promotion, environment, and production controls remain mandatory.
 
 ## Non-Negotiable Controls
 
 - Every pull request must complete Enterprise PR QA.
 - QA results must remain truthful and visible.
-- No developer other than the verified GitHub identity `SaurabhVermaIN` may merge without an independent human approval.
+- No developer other than the verified GitHub identity `SaurabhVermaIN` may merge without the Executive Release Authority's existing authenticated approval.
 - Non-authority reviewers may provide feedback, but their approval must not satisfy protected-branch approval.
 - GitHub Branch Protection and repository rulesets remain authoritative.
 - Administrator bypass must never be automatic or used as the normal implementation of this policy.
@@ -33,7 +40,7 @@ For pull requests opened by any developer other than the Executive Release Autho
 
 1. Enterprise PR QA runs.
 2. Findings are reported as PASS, WARNING, or FAIL.
-3. The Executive Release Authority reviews the PR and QA evidence.
+3. The Executive Release Authority reviews the PR, QA and any independent AI technical-review evidence.
 4. `SaurabhVermaIN`, or the active Executive Release Authority role, approves if the PR is acceptable.
 5. GitHub permits merge only when all required checks and reviews are satisfied.
 

@@ -34,7 +34,7 @@ The reviewer must establish each of these facts from the exact evidence:
 
 The sanitized review is posted on the central evidence PR as an unedited comment:
 
-`FZ03 INDEPENDENT AI REVIEW pr=<PR> head=<40-hex SHA> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> verdict=PASS`
+`SYNERGIE INDEPENDENT AI REVIEW pr=<PR> head=<40-hex SHA> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> verdict=PASS`
 
 The review findings follow on the next line. After inspecting the original
 review session and evidence, Saurabh personally posts the existing owner
@@ -42,7 +42,7 @@ acceptance comment, naming the implementer, distinct reviewer, session, review
 comment ID, exact head and SHA-256 of the review comment body. The executor
 expects this single-line owner comment on the same PR:
 
-`FZ03 AI REVIEW ACCEPTED pr=<PR> head=<40-hex SHA> implementer=<Codex|Claude> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> review_comment_id=<ID> review_sha256=<64-hex SHA>`
+`SYNERGIE AI REVIEW ACCEPTED pr=<PR> head=<40-hex SHA> implementer=<Codex|Claude> reviewer=<Claude|Codex|ChatGPT|Dot> session=<session ID> review_comment_id=<ID> review_sha256=<64-hex SHA>`
 
 The implementer and reviewer must differ. The executor
 reads both GitHub comments and refuses missing, edited, duplicate, stale,

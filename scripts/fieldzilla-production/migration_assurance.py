@@ -145,7 +145,7 @@ def verify_live_review(row: dict, api) -> None:
              and isinstance(content.get("content"), str) and len(content["content"]) < 250_000,
              "Equivalent-evidence policy is unavailable")
         try:
-            value = json.loads(base64.b64decode(content["content"], validate=True))
+            value = json.loads(base64.b64decode(content["content"].replace("\n", ""), validate=True))
         except (ValueError, TypeError, binascii.Error):
             raise AssuranceRefused("Equivalent-evidence policy is unreadable") from None
         need(isinstance(value, list), "Equivalent-evidence policy is not a list")
@@ -192,9 +192,28 @@ def verify_live_review(row: dict, api) -> None:
         check.get("head_sha") == head
         and check.get("status") == "completed"
         and check.get("conclusion") == "success"
-        and check.get("app", {}).get("slug") == "github-actions"
+        and (check.get("app") or {}).get("slug") == "github-actions"
         for check in latest.values()),
         "Required central CI did not pass at the exact evidence PR head")
+    expected_workflows = {
+        "pr-qa / Pull Request Quality Assurance": ".github/workflows/pr-qa-self.yml",
+        "Architecture Governance": ".github/workflows/architecture-governance.yml",
+    }
+    for name, check in latest.items():
+        details = check.get("details_url")
+        match = re.fullmatch(
+            r"https://github\.com/Synergie-ITCI/\.github/actions/runs/([1-9][0-9]*)/job/[1-9][0-9]*",
+            details if isinstance(details, str) else "",
+        )
+        need(match is not None, "Central CI run identity is unavailable")
+        run = api(f"repos/{CENTRAL}/actions/runs/{match[1]}")
+        need(isinstance(run, dict)
+             and run.get("path") == expected_workflows[name]
+             and run.get("head_sha") == head
+             and run.get("event") == "pull_request"
+             and run.get("status") == "completed"
+             and run.get("conclusion") == "success",
+             "Central CI run did not execute the required workflow at the exact head")
     verify_bound_ai_review(row, head, api)
 
 
@@ -212,13 +231,13 @@ def verify_bound_ai_review(row: dict, head: str, api) -> None:
     else:
         raise AssuranceRefused("AI review comment history exceeds bounded readback")
 
-    prefix = f"FZ03 AI REVIEW ACCEPTED pr={row['review_pr']} head={head} "
+    prefix = f"SYNERGIE AI REVIEW ACCEPTED pr={row['review_pr']} head={head} "
     accepted = [item for item in comments if isinstance(item, dict)
                 and isinstance(item.get("body"), str) and item["body"].startswith(prefix)]
     need(len(accepted) == 1, "One exact-head owner AI review acceptance is required")
     owner = accepted[0]
-    need(owner.get("user", {}).get("login") == "SaurabhVermaIN"
-         and owner.get("user", {}).get("id") == 52234089
+    need((owner.get("user") or {}).get("login") == "SaurabhVermaIN"
+         and (owner.get("user") or {}).get("id") == 52234089
          and owner.get("issue_url") == issue_url
          and owner.get("created_at") == owner.get("updated_at"),
          "Owner AI review acceptance identity or edit state differs")
@@ -233,12 +252,13 @@ def verify_bound_ai_review(row: dict, head: str, api) -> None:
     reports = [item for item in comments if isinstance(item, dict) and item.get("id") == comment_id]
     need(len(reports) == 1, "Bound independent AI review comment is absent")
     report = reports[0]
-    report_prefix = (f"FZ03 INDEPENDENT AI REVIEW pr={row['review_pr']} head={head} "
+    report_prefix = (f"SYNERGIE INDEPENDENT AI REVIEW pr={row['review_pr']} head={head} "
                      f"reviewer={reviewer} session={session} verdict=PASS\n")
     body = report.get("body")
     need(isinstance(body, str) and body.startswith(report_prefix)
          and len(body) > len(report_prefix) + 40
          and hashlib.sha256(body.encode()).hexdigest() == digest
+         and (report.get("user") or {}).get("id") == 52234089
          and report.get("issue_url") == issue_url
          and report.get("created_at") == report.get("updated_at")
          and isinstance(report.get("created_at"), str)

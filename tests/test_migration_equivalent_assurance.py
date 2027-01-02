@@ -41,20 +41,23 @@ def evidence(row):
 
 def api_for(row, *, live=None, reviewed_head=None, owner_valid=True, tampered_report=False,
             self_review=False, ci_ok=True, missing_owner=False, duplicate_owner=False,
-            edited_owner=False, edited_report=False, stale_owner=False):
+            edited_owner=False, edited_report=False, stale_owner=False, wrapped_base64=False,
+            missing_owner_user=False, missing_ci_app=False, wrong_ci_workflow=False,
+            wrong_report_user=False):
     live = [row] if live is None else live
     head = "8" * 40
     session = "457dce81-db7d-40c2-81ad-c1d71e506ac2"
-    report_body = (f"FZ03 INDEPENDENT AI REVIEW pr=1200 head={head} reviewer=Claude "
+    report_body = (f"SYNERGIE INDEPENDENT AI REVIEW pr=1200 head={head} reviewer=Claude "
                    f"session={session} verdict=PASS\n"
                    "Reviewed exact migration evidence, compatible recovery and residual operational risk.")
     digest = hashlib.sha256(report_body.encode()).hexdigest()
-    owner_body = (f"FZ03 AI REVIEW ACCEPTED pr=1200 head={head} "
+    owner_body = (f"SYNERGIE AI REVIEW ACCEPTED pr=1200 head={head} "
                   f"implementer={'Claude' if self_review else 'Codex'} reviewer=Claude "
                   f"session={session} review_comment_id=41 review_sha256={digest}")
     issue_url = "https://api.github.com/repos/Synergie-ITCI/.github/issues/1200"
     comments = [
         {"id": 41, "body": report_body + (" changed" if tampered_report else ""),
+         "user": {"id": 1 if wrong_report_user else 52234089},
          "issue_url": issue_url, "created_at": "2027-01-02T10:00:00Z",
          "updated_at": "2027-01-02T10:02:00Z" if edited_report else "2027-01-02T10:00:00Z"},
         {"id": 42, "body": owner_body.replace(head, "7" * 40) if stale_owner else owner_body,
@@ -66,6 +69,8 @@ def api_for(row, *, live=None, reviewed_head=None, owner_valid=True, tampered_re
         comments.pop()
     if duplicate_owner:
         comments.append({**comments[-1], "id": 43})
+    if missing_owner_user:
+        comments[-1]["user"] = None
 
     def api(path):
         if path.endswith("/git/ref/heads/main"):
@@ -73,8 +78,9 @@ def api_for(row, *, live=None, reviewed_head=None, owner_valid=True, tampered_re
         if "/contents/" in path:
             contents = (live if "?ref=" + "9" * 40 in path else
                         ([row] if reviewed_head is None else reviewed_head))
+            encoded = json.dumps(contents).encode()
             return {"type": "file", "encoding": "base64",
-                    "content": base64.b64encode(json.dumps(contents).encode()).decode()}
+                    "content": (base64.encodebytes(encoded) if wrapped_base64 else base64.b64encode(encoded)).decode()}
         if path.endswith("/pulls/1200"):
             return {"state": "closed", "merged": True, "base": {"ref": "main"},
                     "head": {"sha": "8" * 40}, "merge_commit_sha": "7" * 40, "user": {"id": 11}}
@@ -84,11 +90,18 @@ def api_for(row, *, live=None, reviewed_head=None, owner_valid=True, tampered_re
             return [{"filename": assurance.POLICY_PATH}]
         if "/check-runs?" in path:
             rows = [
-                {"id": 1, "name": name, "head_sha": head, "status": "completed",
-                 "conclusion": "success" if ci_ok else "failure", "app": {"slug": "github-actions"}}
-                for name in ("pr-qa / Pull Request Quality Assurance", "Architecture Governance")
+                {"id": index, "name": name, "head_sha": head, "status": "completed",
+                 "conclusion": "success" if ci_ok else "failure",
+                 "details_url": f"https://github.com/Synergie-ITCI/.github/actions/runs/{100 + index}/job/{200 + index}",
+                 "app": None if missing_ci_app else {"slug": "github-actions"}}
+                for index, name in enumerate(("pr-qa / Pull Request Quality Assurance", "Architecture Governance"), 1)
             ]
             return {"total_count": len(rows), "check_runs": rows}
+        if "/actions/runs/" in path:
+            return {"path": (".github/workflows/architecture-governance.yml" if path.endswith("/102") else
+                             ".github/workflows/wrong.yml" if wrong_ci_workflow else
+                             ".github/workflows/pr-qa-self.yml"),
+                    "head_sha": head, "event": "pull_request", "status": "completed", "conclusion": "success"}
         if "/comments?" in path:
             return comments
         raise AssertionError(path)
@@ -152,14 +165,19 @@ class EquivalentAssuranceTests(unittest.TestCase):
     def test_exact_owner_accepted_ai_review_and_live_row(self):
         row = record()
         assurance.verify_live_review(row, api_for(row))
+        assurance.verify_live_review(row, api_for(row, wrapped_base64=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "Owner AI review acceptance identity"):
             assurance.verify_live_review(row, api_for(row, owner_valid=False))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "Owner AI review acceptance identity"):
+            assurance.verify_live_review(row, api_for(row, missing_owner_user=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "self-review"):
             assurance.verify_live_review(row, api_for(row, self_review=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "body, hash"):
             assurance.verify_live_review(row, api_for(row, tampered_report=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "body, hash"):
             assurance.verify_live_review(row, api_for(row, edited_report=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "body, hash"):
+            assurance.verify_live_review(row, api_for(row, wrong_report_user=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "edit state"):
             assurance.verify_live_review(row, api_for(row, edited_owner=True))
         for options in ({"missing_owner": True}, {"duplicate_owner": True}, {"stale_owner": True}):
@@ -167,6 +185,10 @@ class EquivalentAssuranceTests(unittest.TestCase):
                 assurance.verify_live_review(row, api_for(row, **options))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "central CI"):
             assurance.verify_live_review(row, api_for(row, ci_ok=False))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "central CI"):
+            assurance.verify_live_review(row, api_for(row, missing_ci_app=True))
+        with self.assertRaisesRegex(assurance.AssuranceRefused, "required workflow"):
+            assurance.verify_live_review(row, api_for(row, wrong_ci_workflow=True))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "removed"):
             assurance.verify_live_review(row, api_for(row, live=[]))
         with self.assertRaisesRegex(assurance.AssuranceRefused, "reviewed PR head"):
