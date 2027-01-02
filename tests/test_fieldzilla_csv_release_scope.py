@@ -362,7 +362,7 @@ class AuditWindowTests(Scope):
 
 
 class CallerTests(unittest.TestCase):
-    V2 = {path: v2 for path, (_v1, v2) in c.GATE_D_CALLER_REPIN.items()}
+    V3 = {path: v3 for path, (_v1, v3) in c.GATE_D_CALLER_REPIN.items()}
 
     def jobs(self, pending=None, *, builder_tag=None, extra=""):
         pending = pending or bound()
@@ -392,7 +392,7 @@ class CallerTests(unittest.TestCase):
     HEAD = "name: hosting\non:\n  workflow_dispatch: {}\njobs:\n  old-job:\n    if: github.ref == 'refs/heads/main'\n    uses: x/y/.github/workflows/z.yml@pr-qa-v1-rc1\n"
 
     def compare(self, **over):
-        files = [{"filename": p, "status": "modified", "sha": b} for p, b in self.V2.items()]
+        files = [{"filename": p, "status": "modified", "sha": b} for p, b in self.V3.items()]
         files.extend({"filename": p, "status": status, "sha": blob} for p, (status, blob) in c.GATE_D_PREPARED_FILES.items())
         files.append({"filename": c.GATE_D_HOSTING_PATH, "status": "modified", "sha": "4" * 40})
         return {"status": "ahead", "total_commits": 5, "files": files, **over}
@@ -402,8 +402,22 @@ class CallerTests(unittest.TestCase):
         caller = merge + self.jobs() if caller is None else caller
         c.gate_d_caller_delta(compare or self.compare(), hosting_at_merge=merge, hosting_at_caller=caller, pending=bound())
 
-    def test_exact_v2_callers_plus_bound_hosting_jobs_pass(self):
+    def test_exact_v3_callers_plus_bound_hosting_jobs_pass(self):
         self.delta()
+
+    def test_v2_callers_cannot_activate_v3_assurance(self):
+        old = {
+            ".github/workflows/fieldzilla-production-accepted.yml": "b376102cfb98f2fcb43c4fcb293e2581f5f74432",
+            ".github/workflows/fieldzilla-production-recover-accepted.yml": "3be1b162494d39cc3d5024e4005f1c6aa04e5786",
+        }
+        compare = self.compare()
+        for row in compare["files"]:
+            if row["filename"] in old:
+                row["sha"] = old[row["filename"]]
+        with self.assertRaisesRegex(ValueError, "Gate D caller delta differs"):
+            self.delta(compare)
+        with self.assertRaisesRegex(ValueError, "fieldzilla-exec-v3"):
+            c.gate_d_caller_rule({**self.V3, **old, **{p: b for p, (_s, b) in c.GATE_D_PREPARED_FILES.items()}})
 
     def test_wrong_callers_are_refused(self):  # C4
         for mutate in (lambda f: f.pop(0), lambda f: f[0].update(sha=c.GATE_D_CALLER_REPIN[f[0]["filename"]][0]), lambda f: f[1].update(status="added"),
@@ -424,16 +438,16 @@ class CallerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.delta(compare)
 
-    def test_v1_callers_build_and_v2_callers_gate_d_do_not_conflict(self):  # C4
+    def test_v1_callers_build_and_v3_callers_gate_d_do_not_conflict(self):  # C4
         gh_v1 = dict(c.CALLER_BLOBS)
         with self.assertRaises(ValueError):
-            c.gate_d_caller_rule(gh_v1)                                  # Gate D main must hold the v2 callers ...
-        c.gate_d_caller_rule({**self.V2, **{p: blob for p, (_status, blob) in c.GATE_D_PREPARED_FILES.items()}})
+            c.gate_d_caller_rule(gh_v1)                                  # Gate D main must hold the v3 callers ...
+        c.gate_d_caller_rule({**self.V3, **{p: blob for p, (_status, blob) in c.GATE_D_PREPARED_FILES.items()}})
         rehearsed = {**c.CALLER_BLOBS, ".github/workflows/other.yml": "f" * 40}
         c.tree_delta({"apps": c.APPS_TREE, "scripts": c.SCRIPTS_TREE, ".github": "1"}, {"apps": c.APPS_TREE, "scripts": c.SCRIPTS_TREE, ".github": "2"}, rehearsed, {**rehearsed, **c.REHEARSAL_FILE_BLOBS})
         with self.assertRaises(ValueError):                              # ... while the release TREE keeps the certified v1 bytes
             c.tree_delta({"apps": c.APPS_TREE, "scripts": c.SCRIPTS_TREE, ".github": "1"}, {"apps": c.APPS_TREE, "scripts": c.SCRIPTS_TREE, ".github": "2"}, rehearsed,
-                         {**rehearsed, **c.REHEARSAL_FILE_BLOBS, **self.V2})
+                         {**rehearsed, **c.REHEARSAL_FILE_BLOBS, **self.V3})
 
     def test_hosting_has_no_circular_blob_pin_and_is_content_checked(self):  # C7
         self.assertFalse(hasattr(c, "GATE_D_HOSTING_BLOB"))

@@ -1,9 +1,8 @@
 """Facts for compatible_expansion.verify that the runner derives itself (never from the manifest's say-so).
 
 Source heads come from the source trees of the already runtime-verified running API and Worker builds (prior_source_sha and
-worker_source_sha are proven against the live images by the existing snapshot). The database head and the staging receipt must be
-supplied by their own reviewed steps (migration_step.read_head, a hash-pinned receipt artifact): until they exist the facts are
-incomplete and compatible_expansion refuses, so an expansion cannot be enabled by accident."""
+worker_source_sha are proven against the live images by the existing snapshot). The database head and either an R2 receipt or
+an independently reviewed equivalent-evidence record must be supplied by their own reviewed steps. Missing facts refuse."""
 from __future__ import annotations
 
 import base64
@@ -14,6 +13,7 @@ import json
 import zipfile
 
 import availability_proof
+import migration_assurance
 import migration_command
 from compatible_expansion import NotCompatible, RECEIPT_ARTIFACT_NAME, schema_head
 from staging_receipt import canonical
@@ -124,6 +124,23 @@ def collect(manifest: dict, github_api, repository: str, release_head_sha: str =
     """Source-time facts (database head is proven later, at execution, by check_db_state). The staging receipt is read from the manifest the
     owner approves by hash, canonicalised, hashed, and its run is re-read from GitHub. NotCompatible if the evidence is absent."""
     evidence = manifest.get("compatible_expansion")
+    if isinstance(evidence, dict) and evidence.get("rehearsal_tier") == migration_assurance.ROUTE:
+        try:
+            row = migration_assurance.record_for(evidence)
+            migration_assurance.need(row["repository"] == repository
+                                     and row["promotion_pr"] == manifest.get("promotion_pr")
+                                     and row["release_head_sha"] == manifest.get("head_sha")
+                                     and row["running_api_digest"] == manifest.get("prior_api_digest")
+                                     and row["worker_digest"] == manifest.get("worker_digest"),
+                                     "Equivalent evidence differs from the exact release or running images")
+            migration_assurance.verify_live_review(row, github_api)
+        except migration_assurance.AssuranceRefused as error:
+            raise NotCompatible(str(error)) from None
+        return {"api_schema_head": schema_head(versions_at(github_api, repository, manifest["prior_source_sha"])),
+                "worker_schema_head": schema_head(versions_at(github_api, repository, manifest["worker_source_sha"])),
+                "api_source_sha": manifest["prior_source_sha"], "worker_source_sha": manifest["worker_source_sha"],
+                "db_head": None, "api_digest": manifest["prior_api_digest"], "worker_digest": manifest["worker_digest"],
+                "equivalent_record": row}
     if not isinstance(evidence, dict) or not isinstance(evidence.get("staging_receipt"), dict):
         raise NotCompatible("Runtime facts (source heads, digests, staging receipt and run) are missing: the expansion cannot be enabled")
     receipt = evidence["staging_receipt"]

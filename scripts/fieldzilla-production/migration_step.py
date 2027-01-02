@@ -15,6 +15,7 @@ import re
 import time
 
 import migration_command
+import migration_assurance
 from compatible_expansion import NotCompatible, check_db_state
 
 CLUSTER = "fieldzilla-production"
@@ -43,8 +44,9 @@ class MigrationStop(RuntimeError):
     pass
 
 
-# H1: the production path runs ONLY a certified R2 (real staging) rehearsal. R1 (disposable CI Postgres, old SOURCE) is a precursor and can never unlock production,
-# whatever residuals the manifest acknowledges. The constant is deliberately a literal here, not read from the manifest or from compatible_expansion.
+# R2 is the default. A separately reviewed, exact equivalent-evidence policy may
+# certify a non-destructive expansion when every operational risk has been closed.
+# An R1/local run alone never unlocks production.
 PRODUCTION_TIER = "staging"
 # Verbatim copies of release_binder (central main): the runner's own role, its boundary, its single inline policy. The runner compares them with release_binder at run time.
 ROLE_NAME, POLICY_NAME = "SynergieFieldzillaProductionApiOnlyDeploy", "FieldzillaPr1026ApiOnlyDeploy"
@@ -54,10 +56,19 @@ PASSROLE_APPROVED = {"arn:aws:iam::918870682888:role/SynergieFieldzillaProductio
 LOG_ARN = "arn:aws:logs:ap-south-1:918870682888:log-group:%s:log-stream:%s/%s/%s"
 
 
-def require_certified_tier(evidence) -> None:
-    """Refuse every tier but a certified R2 BEFORE any AWS call, task start or receipt consumption."""
-    if not isinstance(evidence, dict) or evidence.get("rehearsal_tier") != PRODUCTION_TIER or evidence.get("acknowledged_residuals") != []:
-        raise MigrationStop("Production execution requires a certified staging (R2) rehearsal with no acknowledged residuals; an R1/CI-Postgres rehearsal never unlocks it; nothing was run")
+def require_certified_tier(evidence, *, review_api=None) -> None:
+    """Refuse uncertified routes before any AWS call, task start or receipt consumption."""
+    if isinstance(evidence, dict) and evidence.get("rehearsal_tier") == PRODUCTION_TIER and evidence.get("acknowledged_residuals") == []:
+        return
+    if isinstance(evidence, dict) and evidence.get("rehearsal_tier") == migration_assurance.ROUTE:
+        try:
+            row = migration_assurance.record_for(evidence)
+            migration_assurance.need(review_api is not None, "Independent review readback is unavailable")
+            migration_assurance.verify_live_review(row, review_api)
+        except migration_assurance.AssuranceRefused as error:
+            raise MigrationStop(str(error)) from None
+        return
+    raise MigrationStop("Production execution requires certified R2 or an exact independently reviewed equivalent-evidence record; R1/local evidence alone never unlocks it; nothing was run")
 
 
 def _now_stamp() -> str:
@@ -309,11 +320,11 @@ def once(consume):
     return authorize
 
 
-def online_migrate(aws, manifest: dict, *, authorize, probe, sleep=time.sleep, clock=time.monotonic, now_ms=lambda: int(time.time() * 1000)) -> dict:
+def online_migrate(aws, manifest: dict, *, authorize, probe, review_api=None, sleep=time.sleep, clock=time.monotonic, now_ms=lambda: int(time.time() * 1000)) -> dict:
     """attest(before) -> authorize -> bounded upgrade of exactly one revision -> attest(after) -> post-checks. Never downgrades, never stops a service.
     F1: the whole alembic_version ledger is compared (two rows in production). F2: the bounds are proven by the command's own SHOW readback, read back here."""
     e = manifest["compatible_expansion"]
-    require_certified_tier(e)                                          # H1(a): before any AWS call
+    require_certified_tier(e, review_api=review_api)                    # before any AWS call
     td = verify_migration_td(aws("ecs", "describe-task-definition", {"taskDefinition": e["migration_task_definition"], "include": ["TAGS"]}), e, manifest)
     iam_gate(aws, e, td)                                               # H1(b): before the first run-task and before the receipt is consumed
     kw = {"sleep": sleep, "clock": clock}
